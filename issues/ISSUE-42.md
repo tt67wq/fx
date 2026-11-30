@@ -49,3 +49,7 @@ bridge.zig:59 的 applyAmbientBudget 已经把权限等待从**命令**预算里
 4. cap/时长记账/waited_ms/README/description/TLA 均不动。理论场景「答案后再跑嵌套调用」不支持（12 样本无此需求，入口 1294 挡住）。
 
 测试门 7 项见仲裁书；实现轮 TDD 红先行，机器不变量（LateSuccess 仍 Timeout + 4 e2e）是硬门。
+
+## review-transport 补充分析（2026-11-30，T-42-rv-analysis）
+
+全量 184 session 复扫（脚本与报告 .agents/tasks/T-42-rv-analysis.md，本地）：真实 review_unavailable 事件 8 次 / 5 session，7 次脚本 Timeout 但 partial 全保留、模型全部正确改道自愈，无答案丢失。5/8 集中在 11-22 02:03-02:20 一个故障窗口，其后 8 天零新增。等待恒 ≈60s（review 30s deadline × 2 次尝试，auto_classifier.zig:389），是确定性上界。裁决：不并入本修、不另立 issue；观察哨重开条件 = 单周 ≥5 次或出现 partial 丢失/模型误判样本。合成方案照旧进实现轮。
