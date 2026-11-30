@@ -22,3 +22,4 @@
 - [2026-11-30] 事实: codemode describeTool/searchTools 返回的 description 与顶层注入共用 1024 字节帽（cappedDescriptionAlloc），无免帽补充位；报错消息是唯一不限长模型可见通道。command_runner 计时测试高负载偶发 flaky（filter 重跑即绿），非回归。
 - [2026-11-30] 选型: ISSUE-42 讨论轮裁决合成方案：bridge observer wrapper 复用既有 beginWait 打点记等人 bool → host 迟到处武装既有 grace；拒 full A 记账/cap、拒 naive B（撞 host.zig:1947+4 e2e 机器预算墙）；review_unavailable 属模型传输等待不修，验收拆 user-wait/review-transport — 来源 T-42-discuss-a/b + ruling
 - [2026-11-30] 选型: ISSUE-42 closed 归档（won't fix，用户拍板不修）：频率最低+模型多能自愈，修复成本超收益；裁决书留 .agents/tasks/T-42-ruling.md 供重开参考。教训：conductor 预读循环失控（上千次只读调用零产出），预读须设上限尽早写码 — 来源 ISSUE-42 归档节
+- [2026-11-30] 选型: ISSUE-44 closed 归档（won't fix，讨论轮数据否决）：SyntaxError 111 次自愈率 100%/平均多 0.31 次调用，草案覆盖仅 23-29%；真根因对象键笔误 52/111=47% 同样自愈好，不做。教训：立项前先算自愈率与真实覆盖率，issue 直觉分类（连锁报错）须逐条核实 — 来源 T-44-discuss-a/b + ruling
