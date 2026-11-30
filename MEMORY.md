@@ -21,4 +21,4 @@
 - [2026-11-30] 落地: ISSUE-39+43 closed（合并批，性价比第3）。报错侧 host.zig 三检测（nested_result_seen bool 门 + failingLine 行级扫描 + face guard），共享常量 "tool results are synchronous JSON strings, not promises; use JSON.parse(r) first"；描述侧压缩 6 处腾 111B 装两新句净 0（1023B/131 词，帽 1024）。3 文件 +187/-5。TDD 恰三红→绿 + pi2 独立复核 approve + 检测还原抽查 + 实机三类定向提示 LIVE_ALL_OK。of null 变体留扩展点。观察指标：形状陷阱 74 次/误前缀 12 次基线下轮归零趋势。
 - [2026-11-30] 事实: codemode describeTool/searchTools 返回的 description 与顶层注入共用 1024 字节帽（cappedDescriptionAlloc），无免帽补充位；报错消息是唯一不限长模型可见通道。command_runner 计时测试高负载偶发 flaky（filter 重跑即绿），非回归。
 - [2026-11-30] 选型: ISSUE-42 讨论轮裁决合成方案：bridge observer wrapper 复用既有 beginWait 打点记等人 bool → host 迟到处武装既有 grace；拒 full A 记账/cap、拒 naive B（撞 host.zig:1947+4 e2e 机器预算墙）；review_unavailable 属模型传输等待不修，验收拆 user-wait/review-transport — 来源 T-42-discuss-a/b + ruling
-- [2026-11-30] 选型: ISSUE-42 暂缓降级：实现轮 conductor 预读循环失控（上千次只读调用零产出）被用户叫停；拆 T-42-a 红测/b 最小实现/c 口径钉死三小任务，排 ISSUE-44 之后，重启条件=用户点名或 user-wait 新增样本 — 来源 ISSUE-42 暂缓节
+- [2026-11-30] 选型: ISSUE-42 closed 归档（won't fix，用户拍板不修）：频率最低+模型多能自愈，修复成本超收益；裁决书留 .agents/tasks/T-42-ruling.md 供重开参考。教训：conductor 预读循环失控（上千次只读调用零产出），预读须设上限尽早写码 — 来源 ISSUE-42 归档节

@@ -1,6 +1,6 @@
 # ISSUE-42 — 等人/等权限的时间计入 codemode 脚本预算：交互完成后脚本仍被判超时，答案白给
 
-- **状态**: open（暂缓：方案已裁决，实现未开始；已拆成三个小任务，见下）
+- **状态**: closed（2026-11-30 归档，won't fix：用户判定不值得修。讨论轮裁决与分析保留在正文供将来参考；代码零改动）
 - **发现时间**: 2026-11-26
 - **来源**: 全量 169 个 session 日志分析（11-19 后超预算 1.5 倍以上的失败 12 次：ask_user_question 等待 7 次、权限等待 5 次）
 - **关联模块**: src/tools/codemode/host.zig:271（deadline 固定墙钟）、src/tools/codemode/host.zig:693（interruptHandler）、src/tools/codemode/bridge.zig:59（applyAmbientBudget 注释声称 permission wait 不吃命令预算，但脚本 deadline 本身照走）
@@ -74,3 +74,7 @@ bridge.zig:59 的 applyAmbientBudget 已经把权限等待从**命令**预算里
 - 下轮 session 分析发现 user-wait overshoot 新增样本（基线 7 次 ask + 5 次权限里的真·人工 deny 部分）。
 
 本轮产物保留：仲裁书 .agents/tasks/T-42-ruling.md、分析 .agents/tasks/T-42-rv-analysis.md（本地不入库）。worker fx-pi1/fx-pi2 与 worktree 已回收，重启时按 conductor 流程重建。
+
+## 归档决定（2026-11-30，用户拍板）
+
+用户判定此问题没必要修，直接归档。频率最低（12 样本 / 约 8 session），review-transport 分析显示多数超时场景模型能自愈，修复成本（deadline 语义 + 7 项测试门 + 真机验证）超过收益。上文「暂缓与任务拆分」节保留作历史参考，不再排期。若将来 user-wait 丢答案样本显著增多，可参照仲裁书重开。
