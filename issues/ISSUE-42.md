@@ -1,6 +1,6 @@
 # ISSUE-42 — 等人/等权限的时间计入 codemode 脚本预算：交互完成后脚本仍被判超时，答案白给
 
-- **状态**: open（待立项）
+- **状态**: open（讨论轮完毕，方案已裁决，待实现）
 - **发现时间**: 2026-11-26
 - **来源**: 全量 169 个 session 日志分析（11-19 后超预算 1.5 倍以上的失败 12 次：ask_user_question 等待 7 次、权限等待 5 次）
 - **关联模块**: src/tools/codemode/host.zig:271（deadline 固定墙钟）、src/tools/codemode/host.zig:693（interruptHandler）、src/tools/codemode/bridge.zig:59（applyAmbientBudget 注释声称 permission wait 不吃命令预算，但脚本 deadline 本身照走）
@@ -38,3 +38,14 @@ bridge.zig:59 的 applyAmbientBudget 已经把权限等待从**命令**预算里
 ## 性价比排名（2026-11-26）
 
 第 6 / 6。12 次 / 约 8 个 session，频率最低但单次伤害最重（用户答案被扔）。deadline 语义评审 + TLA 核对成本高，单独排期，不建议砍掉。
+
+## 讨论轮裁决（2026-11-30，T-42-discuss-a/b + conductor 仲裁）
+
+双 worker 论证 + conductor 实核，仲裁书 .agents/tasks/T-42-ruling.md（本地不入库）。结论：拒 full A（记账/cap/文案对实测过度设计）、拒 naive B（host 返回边界分不清人等迟到与机器预算耗尽迟到，宽限一切会撞坏 host.zig:1947 单测 + 4 个预算耗尽 e2e）。采合成最小方案：
+
+1. bridge 每次嵌套 call 给 check.observer 包计数 wrapper，复用既有等人打点（permission_prompter.zig:34 approval / ask_user_question.zig:124 question，WaitKind 四值），记「本次是否进过等人 wait」bool，经 argument_error 同款回调交 host。worker_runtime 零改动。
+2. host 迟到返回处（host.zig:1366/1369）：bool 真 → 武装既有 grace（now+500ms）收尾、不置 timed_out；bool 假 → 现状 Timeout。drain/interruptHandler/入口检查不改。
+3. 口径纠正：review_unavailable 60s 是 auto review 模型传输超时（beginModelWithSchemas，无 wait_start），属机器等待，本修不覆盖那 5 个样本。验收口径改为「user-wait overshoot 归零；review-transport 另计」。
+4. cap/时长记账/waited_ms/README/description/TLA 均不动。理论场景「答案后再跑嵌套调用」不支持（12 样本无此需求，入口 1294 挡住）。
+
+测试门 7 项见仲裁书；实现轮 TDD 红先行，机器不变量（LateSuccess 仍 Timeout + 4 e2e）是硬门。
