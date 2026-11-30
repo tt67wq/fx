@@ -821,6 +821,112 @@ test "codemode calling a missing tools method shows the call shape" {
     );
 }
 
+// ISSUE-39: a nested tool result is a JSON string; reading a field on it
+// fails with "of undefined". The directed line names JSON.parse.
+test "codemode shape trap on a nested result names JSON.parse" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var fake = FakeBackend{};
+    host.setToolBackend(.{ .ctx = &fake, .call = FakeBackend.call });
+
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\const r = tools.call("read_file", "{}");
+        \\r.missing.x;
+    ));
+    const message = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(
+        "TypeError: cannot read property 'x' of undefined. " ++
+            "tool results are synchronous JSON strings, not promises; use JSON.parse(r) first",
+        message,
+    );
+}
+
+// ISSUE-43: searchTools is a global; the tools. prefix form must get the
+// directed hint, not the generic tools.call advice that misleads here.
+test "codemode tools.searchTools misprefix names the global form" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+
+    try std.testing.expectError(error.ScriptError, host.eval("tools.searchTools(\"x\");"));
+    const message = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(
+        "TypeError: not a function. " ++
+            "searchTools is a global function; call it without the tools. prefix",
+        message,
+    );
+}
+
+// ISSUE-43: tool results are synchronous; .then on one gets the shared
+// synchronous-JSON-string line instead of the generic call-shape advice.
+test "codemode then on a nested result names the synchronous shape" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var fake = FakeBackend{};
+    host.setToolBackend(.{ .ctx = &fake, .call = FakeBackend.call });
+
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\tools.call("read_file", "{}").then(function(){});
+    ));
+    const message = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(
+        "TypeError: not a function. " ++
+            "tool results are synchronous JSON strings, not promises; use JSON.parse(r) first",
+        message,
+    );
+}
+
+// ISSUE-39 negative: an ordinary undefined read with no nested call in
+// this eval must not collect the JSON-string hint.
+test "codemode undefined read without a nested call keeps the bare message" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+
+    try std.testing.expectError(error.ScriptError, host.eval("var o; o.x;"));
+    const message = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(
+        "TypeError: cannot read property 'x' of undefined",
+        message,
+    );
+}
+
+// ISSUE-43 negative: a needle in a comment on another line, or a longer
+// identifier on the failing line, must not trigger the directed hint.
+test "codemode misprefix needle off the failing line keeps the generic shape" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    const generic =
+        "TypeError: not a function. " ++
+        "if the callee was a tool, use tools.call(\"name\", args); " ++
+        "tools.list() names the callable tools";
+
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\// do not write tools.searchTools here
+        \\tools.fetch({});
+    ));
+    const commented = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(generic, commented);
+
+    try std.testing.expectError(error.ScriptError, host.eval("tools.storeX = 1; tools.fetch({});"));
+    const boundary = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(generic, boundary);
+}
+
+// ISSUE-43 negative: .then on a plain string with no nested call keeps the
+// generic advice; the synchronous hint is gated on a real tool result.
+test "codemode then without a nested call keeps the generic shape" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+
+    try std.testing.expectError(error.ScriptError, host.eval("var s = \"x\"; s.then(function(){});"));
+    const message = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(
+        "TypeError: not a function. " ++
+            "if the callee was a tool, use tools.call(\"name\", args); " ++
+            "tools.list() names the callable tools",
+        message,
+    );
+}
+
 test "codemode tools.call unknown name suggests close tool names" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();

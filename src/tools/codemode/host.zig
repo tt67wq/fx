@@ -112,6 +112,9 @@ pub const Host = struct {
     /// The script source of the eval in flight, borrowed for the eval's
     /// lifetime. The SyntaxError escape-leak scan reads it; empty otherwise.
     current_script: []const u8 = &.{},
+    /// Whether a nested tool call returned a result during this eval; gates
+    /// the shape-trap and .then hints (ISSUE-39/43). Reset at eval start.
+    nested_result_seen: bool = false,
     /// Cancel source shared with the caller, typically
     /// &worker.worker_cancel_requested. Read only from the interrupt handler
     /// and eval, both on the host's own thread; the writer is any thread.
@@ -261,6 +264,7 @@ pub const Host = struct {
         self.timed_out = false;
         self.grace_deadline_ms = 0;
         self.cancelled_flag = false;
+        self.nested_result_seen = false;
         if (self.last_script_error) |message| {
             self.allocator.free(message);
             self.last_script_error = null;
@@ -615,7 +619,7 @@ pub const Host = struct {
         defer c.JS_FreeCString(ctx, ptr);
         const stack = exceptionStack(self, ctx, exception);
         defer if (stack) |bytes| self.allocator.free(bytes);
-        self.last_script_error = annotatedExceptionMessage(self.allocator, ptr[0..len], stack orelse "", self.current_script) catch null;
+        self.last_script_error = annotatedExceptionMessage(self.allocator, ptr[0..len], stack orelse "", self.current_script, self.nested_result_seen, self.tool_face) catch null;
     }
 };
 
@@ -644,10 +648,35 @@ fn enginePosition(stack: []const u8) []const u8 {
     return rest;
 }
 
+/// The script line the engine blamed, read from enginePosition's "line:col".
+/// Empty when the stack carries no usable position, so the ISSUE-43 line
+/// scans degrade to the generic hint instead of guessing.
+fn failingLine(script: []const u8, stack: []const u8) []const u8 {
+    const position = enginePosition(stack);
+    var line_no: usize = 0;
+    for (position) |ch| {
+        if (!std.ascii.isDigit(ch)) break;
+        line_no = line_no * 10 + (ch - '0');
+    }
+    if (line_no == 0 or line_no > script.len) return "";
+    var start: usize = 0;
+    var line: usize = 1;
+    while (line < line_no) : (line += 1) {
+        const nl = std.mem.findScalar(u8, script[start..], '\n') orelse return "";
+        start += nl + 1;
+    }
+    const len = std.mem.findScalar(u8, script[start..], '\n') orelse script.len - start;
+    return script[start .. start + len];
+}
+
 /// Composes the model-visible exception text: the engine's own message
 /// plus, for the mistake classes ISSUE-25 catalogued, one line naming the
 /// correction. Everything else keeps its text untouched.
-fn annotatedExceptionMessage(alloc: Allocator, base: []const u8, stack: []const u8, script: []const u8) ![]u8 {
+/// ISSUE-39/43 shared hint: one sentence covers both the string shape and
+/// the synchronous (no .then) shape of a nested tool result.
+const synchronous_result_hint = "tool results are synchronous JSON strings, not promises; use JSON.parse(r) first";
+
+fn annotatedExceptionMessage(alloc: Allocator, base: []const u8, stack: []const u8, script: []const u8, nested_result_seen: bool, face: []const bindings.Tool) ![]u8 {
     if (std.mem.startsWith(u8, base, "SyntaxError:")) {
         const position = enginePosition(stack);
         // ISSUE-31 A: a residual JSON escape (backslash-quote at code token
@@ -682,10 +711,51 @@ fn annotatedExceptionMessage(alloc: Allocator, base: []const u8, stack: []const 
         );
     }
     if (std.mem.eql(u8, base, "TypeError: not a function")) {
+        const line = failingLine(script, stack);
+        // ISSUE-43: a global written as tools.X gets the directed line; the
+        // generic tools.call advice would send it to an unknown tool. The
+        // face guard keeps a real same-named tool on the generic path.
+        const misprefixed = [_]struct { needle: []const u8, global: []const u8 }{
+            .{ .needle = "tools.searchTools", .global = "searchTools" },
+            .{ .needle = "tools.describeTool", .global = "describeTool" },
+            .{ .needle = "tools.text", .global = "text" },
+            .{ .needle = "tools.store", .global = "store" },
+            .{ .needle = "tools.load", .global = "load" },
+        };
+        for (misprefixed) |entry| {
+            var rest = line;
+            while (std.mem.find(u8, rest, entry.needle)) |at| {
+                const after = at + entry.needle.len;
+                const boundary_ok = after >= rest.len or
+                    !(std.ascii.isAlphanumeric(rest[after]) or rest[after] == '_' or rest[after] == '$');
+                if (boundary_ok and bindings.findIn(face, entry.global) == null) {
+                    return alloc.print(
+                        "{s}. {s} is a global function; call it without the tools. prefix",
+                        .{ base, entry.global },
+                    );
+                }
+                rest = rest[after..];
+            }
+        }
+        // ISSUE-43: .then/.catch on a synchronous nested result shares the
+        // ISSUE-39 string-shape hint.
+        if (nested_result_seen and
+            (std.mem.find(u8, line, ".then") != null or std.mem.find(u8, line, ".catch") != null))
+        {
+            return alloc.print("{s}. {s}", .{ base, synchronous_result_hint });
+        }
         return alloc.print(
             "{s}. if the callee was a tool, use tools.call(\"name\", args); tools.list() names the callable tools",
             .{base},
         );
+    }
+    // ISSUE-39: reading a field on a nested result (a JSON string) fails
+    // with "of undefined"; the flag keeps ordinary undefined bugs quiet.
+    if (nested_result_seen and
+        std.mem.startsWith(u8, base, "TypeError: cannot read property '") and
+        std.mem.endsWith(u8, base, " of undefined"))
+    {
+        return alloc.print("{s}. {s}", .{ base, synchronous_result_hint });
     }
     return alloc.dupe(u8, base);
 }
@@ -1298,6 +1368,7 @@ fn toolsCallCallback(ctx: ?*c.JSContext, _: c.JSValue, argc: c_int, argv: [*c]c.
     };
     if (io_mod.milliTimestamp() >= host.deadline_ms) host.timed_out = true;
     defer host.allocator.free(result);
+    host.nested_result_seen = true;
     return c.JS_NewStringLen(context, result.ptr, result.len);
 }
 

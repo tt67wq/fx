@@ -1,6 +1,6 @@
 # ISSUE-39 — codemode 嵌套工具结果是 JSON 字符串，模型当对象用，单类失败 74 次居首
 
-- **状态**: open（待立项）
+- **状态**: closed（已修复，与 ISSUE-43 合并批落地）
 - **发现时间**: 2026-11-26
 - **来源**: 全量 169 个 session 日志分析（~/.fx/sessions/v2/，11-19 修复批次后本类 74 次失败，另有约 2076 个脚本写防御性 JSON.parse）
 - **关联模块**: src/tools/codemode/host.zig:1301（toolsCallCallback 返回 JS_NewStringLen）、src/tools/codemode/shell.zig:27（encodeResultJson）、src/builtins/tools.zig:745（codemode_description）
@@ -36,8 +36,8 @@ Last nested output before failure (run_command, ok, 204ms): {"state":"completed"
 
 ## 处置
 
-- [ ] 决策 A/B（倾向 B 先行，A 视兼容评估另议）
-- [ ] 落地 + 定向报错的单测（红→绿）
+- [x] 决策 A/B：裁决 B 提示先行（A 破坏约 2076 个防御性 parse 脚本，不做）
+- [x] 落地 + 定向报错单测：host.zig 检测1 + 描述新句；TDD 红绿 + 独立复核 approve（.agents/tasks/T-3943-*）
 - [ ] 观察指标：下轮 session 分析本类失败次数与防御性 parse 占比是否下降
 
 ## 性价比排名（2026-11-26）
