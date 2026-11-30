@@ -1,6 +1,6 @@
 # ISSUE-42 — 等人/等权限的时间计入 codemode 脚本预算：交互完成后脚本仍被判超时，答案白给
 
-- **状态**: open（讨论轮完毕，方案已裁决，待实现）
+- **状态**: open（暂缓：方案已裁决，实现未开始；已拆成三个小任务，见下）
 - **发现时间**: 2026-11-26
 - **来源**: 全量 169 个 session 日志分析（11-19 后超预算 1.5 倍以上的失败 12 次：ask_user_question 等待 7 次、权限等待 5 次）
 - **关联模块**: src/tools/codemode/host.zig:271（deadline 固定墙钟）、src/tools/codemode/host.zig:693（interruptHandler）、src/tools/codemode/bridge.zig:59（applyAmbientBudget 注释声称 permission wait 不吃命令预算，但脚本 deadline 本身照走）
@@ -53,3 +53,24 @@ bridge.zig:59 的 applyAmbientBudget 已经把权限等待从**命令**预算里
 ## review-transport 补充分析（2026-11-30，T-42-rv-analysis）
 
 全量 184 session 复扫（脚本与报告 .agents/tasks/T-42-rv-analysis.md，本地）：真实 review_unavailable 事件 8 次 / 5 session，7 次脚本 Timeout 但 partial 全保留、模型全部正确改道自愈，无答案丢失。5/8 集中在 11-22 02:03-02:20 一个故障窗口，其后 8 天零新增。等待恒 ≈60s（review 30s deadline × 2 次尝试，auto_classifier.zig:389），是确定性上界。裁决：不并入本修、不另立 issue；观察哨重开条件 = 单周 ≥5 次或出现 partial 丢失/模型误判样本。合成方案照旧进实现轮。
+
+## 暂缓与任务拆分（2026-11-30，用户决定）
+
+实现轮当天启动后中止：conductor 预读测试装置耗时过长（上千次只读调用），没有写出任何测试，也没有派发 worker。用户判定继续推进的成本不值，先暂缓。方案裁决与两份分析仍然有效，代码零改动。
+
+重启时不再按「一次写齐 7 项测试门」推进，拆成三个可独立验收的小任务，按序做，做完一个再派下一个：
+
+| 任务 | 内容 | 验收 |
+|---|---|---|
+| T-42-a 红测先行 | 只写仲裁书测试门 1：host.zig 仿 grace 系列加等人迟到主案 + 无 wait 对偶；bridge.zig 用 TestCodemodeRuntime + grep ask 规则 + 睡眠 stub prompter 造真实等人等待 | `zig build test` 恰好这两案红，其余全绿 |
+| T-42-b 最小实现 | observer wrapper 记等人 bool 经回调交 host，迟到处武装既有 grace、不置 timed_out；机器预算路径逐字不动 | T-42-a 转绿 + 测试门 2/3/4/5/7 全绿 |
+| T-42-c 口径钉死 | 补测试门 6（review 模型请求过预算仍 Timeout）+ ISSUE-42 验收口径核对 + 二进制真机验证 | 门 6 绿 + ./zig-out/bin/fx 实机交互确认 + CI 精确 commit 全绿 |
+
+优先级降级：从「单独排期尽快做」降为「队列尾部，等 ISSUE-44 之后再议」。伤害面不变（12 样本 / 约 8 session，用户答案被扔），但频率最低，且 review-transport 分析证明多数超时场景模型能自愈。
+
+重启条件（满足其一）：
+
+- 用户点名要做。
+- 下轮 session 分析发现 user-wait overshoot 新增样本（基线 7 次 ask + 5 次权限里的真·人工 deny 部分）。
+
+本轮产物保留：仲裁书 .agents/tasks/T-42-ruling.md、分析 .agents/tasks/T-42-rv-analysis.md（本地不入库）。worker fx-pi1/fx-pi2 与 worktree 已回收，重启时按 conductor 流程重建。
