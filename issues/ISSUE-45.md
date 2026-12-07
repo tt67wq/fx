@@ -1,6 +1,6 @@
 # ISSUE-45 — /compact 忙时被直接丢弃，无法排队
 
-- 状态: open（讨论轮进行中）
+- 状态: open（讨论轮完毕，用户拍板实现，实现轮进行中）
 - 优先级: P2（体验改进，非正确性缺陷）
 - 来源: 用户会话观察 + conductor 定点调查（2026-12-05）
 
@@ -30,3 +30,14 @@
 ## 讨论轮
 
 T-45-discuss-a（正方：论证方案 1 可实现设计）/ T-45-discuss-b（反方：质疑必要性与时序风险）。产物与裁决见 .agents/tasks/（不入库）。
+
+## 用户裁决（2026-12-07）：实现方案 1
+
+conductor 初裁 won't fix 被用户推翻，理由成立：真实伤害不是「省一次重敲」，而是**遗忘成本**——忙时不能排队，回合结束后忘记压缩，下次想对话时才发现上下文占用高，被迫在交互时间点等待压缩。排队机制在意图产生的当下捕获意图，nudge（只提醒不承接）替代不了。日志零痕迹不构成否决：日志格式无拒绝事件 kind，且用户为直接证言。
+
+实现口径（按裁决书合成）：
+- 方案 1 延迟建任务：忙时存 worker 意图字段，finishProcessing 解锁后发事件，主线程走现有快照+认证+入队。
+- 物化仅在 worker 空闲且提示词队列为空（提示词优先，避开 queued_history 陈旧坑）；takeNextWorkLocked 硬优先不动。
+- 新增 Phase.queued，footer 显示「Compaction queued」。
+- 意图不持久化（resume 后丢失，显式口径）；cooperative host 同路径覆盖（finishProcessing 公共收口）。
+- 清理点 5 处：clearQueuedPromptsLocked / Esc / requestStop / finalization failure / 物化成功。
