@@ -1,6 +1,6 @@
 # ISSUE-46: FreeHand 借鉴点评估与收纳
 
-状态: open（讨论轮进行中）
+状态: closed（讨论轮完毕，裁决已出，有价值者已收纳为 ISSUE-47/48/49/50）
 优先级: P2（优化机会，非缺陷）
 来源: 用户要求读 microsoft/FreeHand 后评估可取思想用于 fx（2026-12-07）
 
@@ -19,6 +19,19 @@ conductor 初评四个候选借鉴点（详见报告页 freehand-fx-20261207-174
 
 worker 讨论验证/否决各候选，把有价值的收纳为独立 issue（含证据锚点、改动量级、验收口径），无价值的写明否决理由。不写产品代码。
 
-## 裁决记录
+## 裁决记录（2026-12-07，详见 .agents/tasks/T-46-ruling.md）
 
-（讨论轮收齐后由 conductor 填写）
+| 候选 | 裁决 | 去向 |
+|---|---|---|
+| 1 每回合模型侧状态行 | 立项实现候选 | ISSUE-47（P2，待用户拍板） |
+| 2 截断保两端 | 主路径已对齐；MCP 无存储回退面小缺口 | ISSUE-48（P3，~10 行可选） |
+| 3 trace 物理分离 | 否决隔离（频率 0.46% 良性、chmod 已就位、隔离破坏 resume/replay/Ctrl+O；FreeHand trace 只是被动不注入非访问边界） | 审计基线留档 T-46-discuss-b proposal |
+| 4 模型自管上下文 | 缓做偏否决（可编辑 transcript 拆掉权限 reviewer 证据链，架构级不兼容） | 重开条件三条见裁决书第四节 |
+| 新 trust 门控 | 低优先，测量先行 | ISSUE-49（P3） |
+| 新 AGENTS.md v2 布局文档修正 | docs 级 | ISSUE-50（P3） |
+| description 人话字段 | 否决（审批场景社会工程面） | 不立项 |
+| nohup detach / lossless trace | fx 已覆盖/更强等价物 | 不立项 |
+
+整体前提：FreeHand +5.1/-49% 证据不可外推 fx（容器一次性任务/仅前沿模型/工具面承载权限契约）。存活候选仅 1、2。
+
+统计复核：conductor 独立重扫 218 个 log.jsonl，25 会话含 fx/sessions 字样 721 行，22 会话有压缩事件，与反方报告一致（718 vs 721 差 3 行属分类口径）。
