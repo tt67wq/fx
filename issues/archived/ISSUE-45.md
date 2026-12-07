@@ -1,6 +1,6 @@
 # ISSUE-45 — /compact 忙时被直接丢弃，无法排队
 
-- 状态: open（讨论轮完毕，用户拍板实现，实现轮进行中）
+- 状态: closed（won't fix，用户取消实现）
 - 优先级: P2（体验改进，非正确性缺陷）
 - 来源: 用户会话观察 + conductor 定点调查（2026-12-05）
 
@@ -31,7 +31,7 @@
 
 T-45-discuss-a（正方：论证方案 1 可实现设计）/ T-45-discuss-b（反方：质疑必要性与时序风险）。产物与裁决见 .agents/tasks/（不入库）。
 
-## 用户裁决（2026-12-07）：实现方案 1
+## 用户裁决（2026-12-07）：先拍板实现，后取消
 
 conductor 初裁 won't fix 被用户推翻，理由成立：真实伤害不是「省一次重敲」，而是**遗忘成本**——忙时不能排队，回合结束后忘记压缩，下次想对话时才发现上下文占用高，被迫在交互时间点等待压缩。排队机制在意图产生的当下捕获意图，nudge（只提醒不承接）替代不了。日志零痕迹不构成否决：日志格式无拒绝事件 kind，且用户为直接证言。
 
@@ -41,3 +41,10 @@ conductor 初裁 won't fix 被用户推翻，理由成立：真实伤害不是�
 - 新增 Phase.queued，footer 显示「Compaction queued」。
 - 意图不持久化（resume 后丢失，显式口径）；cooperative host 同路径覆盖（finishProcessing 公共收口）。
 - 清理点 5 处：clearQueuedPromptsLocked / Esc / requestStop / finalization failure / 物化成功。
+
+
+## 归档（2026-12-07）
+
+用户最终决定不做（"算了，我不想做了"）。实现轮中止：fx-pi1 已在 worktree 分支产出红测 commit 248d35e8c + 实现 commit 53514762e（6 文件 +367/-11，未 push、未合 main），随分支删除一并丢弃；main 无任何产品代码改动，无需回滚。worker tab 已先行消失（疑似 fx 会话崩溃连带，MEMORY 2026-11-27 已知模式），worktree 与分支已回收。
+
+讨论产物保留本地供重开参考：.agents/tasks/T-45-discuss-a/proposal.md、T-45-discuss-b/proposal.md、T-45-ruling.md（含合成技术方案与用户遗忘成本论据）。重开条件不变：真实用户 busy 拒绝频率数据（可先加 3 行计数日志）或伤害大于「一次重敲+遗忘成本」的变体场景。
