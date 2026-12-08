@@ -5938,6 +5938,38 @@ fn processQueuedPromptInner(
         .images = job.images,
     };
 
+    // T-47 (ISSUE-47): one model-side context status line per turn, from the
+    // same calibration the footer reads. Saved empty (D95) so the line never
+    // replays into later turns.
+    if (agent.request_token_calibration) |*calibration| {
+        if (std.mem.eql(u8, calibration.modelSlice(), job.model)) {
+            const compact_at = compactor.Size.of(request_capabilities, config.auto_compact_percent, config.auto_compact_tokens).compact_at_tokens;
+            // shortcut: a quarter of the compact point is an empirical floor, revisit if the note proves noisy.
+            if (compact_at) |point| {
+                const exact = calibration.cost.exact_input_tokens;
+                if (exact >= point / 4) {
+                    if (request_capabilities.context_window) |window| {
+                        if (window > 0) {
+                            var exact_buf: [32]u8 = undefined;
+                            var window_buf: [32]u8 = undefined;
+                            const text = try arena.print("[fx] context {s} / {s} tokens ({d}%)", .{
+                                formatContextTokenCount(&exact_buf, exact),
+                                formatContextTokenCount(&window_buf, window),
+                                @min(exact, window) * 100 / window,
+                            });
+                            try within_turn_suffix.append(arena, .{
+                                .role = .system,
+                                .content = text,
+                                .context_note = true,
+                                .context_note_saved_text = "",
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     var stop_state = CommonStopState{};
     processQueuedPromptLoop(
         deps,
@@ -6388,6 +6420,30 @@ fn maybeNudgeContextPressure(
 /// The sizes compaction works with for `model`, including what `agent`
 /// measured of its recent requests: their fixed part, and how far fx's token
 /// estimate ran from the provider's count.
+/// Thousands-separated token count for the model-side context status note.
+fn formatContextTokenCount(buf: []u8, value: usize) []const u8 {
+    var digits: [24]u8 = undefined;
+    const raw = std.mem.print(&digits, "{d}", .{value}) catch return "";
+    var len: usize = 0;
+    for (raw, 0..) |c, i| {
+        if (i > 0 and (raw.len - i) % 3 == 0) {
+            buf[len] = ',';
+            len += 1;
+        }
+        buf[len] = c;
+        len += 1;
+    }
+    return buf[0..len];
+}
+
+test "formatContextTokenCount groups thousands" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("999", formatContextTokenCount(&buf, 999));
+    try std.testing.expectEqualStrings("8,000", formatContextTokenCount(&buf, 8_000));
+    try std.testing.expectEqualStrings("128,000", formatContextTokenCount(&buf, 128_000));
+    try std.testing.expectEqualStrings("1,000,000", formatContextTokenCount(&buf, 1_000_000));
+}
+
 pub fn compactionSize(agent: *const runtime_agent.Agent, capabilities: model_capabilities.Capabilities, percent: u8, tokens: ?usize, model: []const u8) compactor.Size {
     var size = compactor.Size.of(capabilities, percent, tokens);
     size.fixed_tokens = agent.request_fixed_tokens;

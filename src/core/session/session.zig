@@ -2449,6 +2449,8 @@ fn appendContextNoteChatMessages(
     while (index.* < notes.len) : (index.* += 1) {
         const note = notes[index.*];
         if (step_index) |count| if (note.after_tool_step_count != count) break;
+        // D95: a note saved with empty text (the T-47 status line) never replays.
+        if (note.text.len == 0) continue;
         try messages.append(alloc, .{ .role = .system, .content = note.text, .context_note = true, .context_note_sources = note.sources });
     }
 }
