@@ -275,13 +275,11 @@ fn serialize_capped(
     var best: []const u8 = "";
     while (low <= high) {
         const mid = low + (high - low) / 2;
-        const inner = try tool_result_limits.truncateText(arena, .{
-            .text = truncation_source,
-            .max_bytes = mid,
-            .marker = marker,
-            .trace_scope = "mcp",
-            .trace_label = tool_name,
-        });
+        // ISSUE-48: keep head and tail like every other capped surface; the
+        // binary search still fits the envelope to the byte budget.
+        var inner_out: std.Io.Writer.Allocating = .init(arena);
+        try text_utils.writeHeadTailBounded(&inner_out.writer, truncation_source, mid, marker, .down);
+        const inner = inner_out.written();
         const candidate = try build_truncated_envelope(
             arena,
             server_name,
@@ -638,7 +636,7 @@ test "no-store capped tool result keeps head and tail" {
     const head = "HEAD_MARKER_ALPHA";
     const tail = "TAIL_MARKER_OMEGA";
     const large_text = head ++ text_utils.repeat("x", 4000) ++ tail;
-    const response = "{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"result\\\":{\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"" ++ large_text ++ "\\\"}]}}";
+    const response = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"" ++ large_text ++ "\"}]}}";
     var result = try extract(alloc, .{
         .server_name = "filesystem",
         .tool_name = "mcp__filesystem__dump",
