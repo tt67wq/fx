@@ -28,3 +28,11 @@ fx 模型看不到自己的上下文占用：压力 nudge 只走用户侧 UI（o
 ## 风险
 
 每条 ~30 token；阈值以下零注入已缓解短会话负收益。真实收益需数据证明，否则归档。
+
+## 实现记录（2026-12-08，T-47 TDD 轮）
+
+- 改动 +58/-0 两文件：orchestrator.zig 回合开始注入（calibration 同源、model 守卫、compact_at/4 阈值、D95 空 saved_text）+ session.zig 投影跳过空 note；千分位函数带单测
+- 三签：conductor 窄跑 exit 0 + fx-pi2 独立评审 approve（review.md commit 678f4da5d）+ 真机 tmux 三回合 notes 0/1/1（fake gateway usage=200000，请求体 /tmp/t47_tui/bodies.jsonl conductor 复核）
+- 全量 zig build test：fx-pi2 亲跑 exit 0（约 12 分钟），conductor 合入前复跑 exit 0。此前 conductor 4 次"挂起"实为误判：zig build test 成功时静默无输出，0% CPU 的 /bin/sh 是 MCP 孤儿清理 helper 设计性空闲（src/mcp/io/process.zig:71），非卡死
+- 已知边界：resume 新进程清校准（agent.zig:143），resume 后首回合无状态行，属守卫设计内
+- 收益埋点义务保留：后续会话分析核注入回合模型是否收敛，无收益数据按教训归档重开评估
