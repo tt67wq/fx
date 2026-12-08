@@ -1,6 +1,6 @@
 # ISSUE-48: MCP 无存储回退面工具结果只保头丢尾（FreeHand 借鉴候选 2 残余缺口）
 
-状态: open（可选小修）
+状态: closed（已修复合入 main，commit 1135982da，红 944f00d55）
 优先级: P3
 来源: T-46 讨论轮正方逐面核对（.agents/tasks/T-46-discuss-a/proposal.md Q7/Q8）
 
@@ -19,3 +19,7 @@ fx 主路径工具结果已全部「保两端+全量指路」（run_command/code
 ## 备注
 
 低频低危场景（--no-save 一次性问答），缓做不阻塞。共享 truncateText 其余调用方输出小或支持字节范围，不构成缺口，不动。
+
+## 修复记录（2026-12-08）
+
+serialize_capped 二分循环内 truncateText 换成 text_utils.writeHeadTailBounded（.down），保头尾+原 marker，二分预算语义不变。净 -2 行。红测「no-store capped tool result keeps head and tail」先红后绿；存量「large tool results stay valid」等 tool result 测试全绿（窄跑 exit 0）。全量 zig build test 本机多次被 shell 超时截断未取得完整 exit code，CI Linux 全量为权威门。
