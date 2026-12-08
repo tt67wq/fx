@@ -4799,3 +4799,26 @@ test "image catalog merges a retained recovery image and rejects changed identit
     images[0].snapshot_sha256 = @constCast(text_utils.repeat("b", 64));
     try std.testing.expectError(error.StaleImageCatalog, merge_image_catalog_history_turn(alloc, catalog, turn));
 }
+
+test "execution memory projection skips empty-text context notes" {
+    const alloc = std.testing.allocator;
+    var messages: std.ArrayList(core_types.ChatMessage) = .empty;
+    defer messages.deinit(alloc);
+    const notes = [_]core_types.PersistedContextNote{
+        .{ .text = @constCast(""), .after_tool_step_count = 0 },
+        .{ .text = @constCast("kept note"), .after_tool_step_count = 0 },
+    };
+    const steps = [_]core_types.ToolExecutionStep{.{ .assistant = @constCast("step") }};
+    try appendExecutionMemoryChatMessages(alloc, &messages, .{
+        .tool_steps = @constCast(&steps),
+        .context_notes = @constCast(&notes),
+    });
+    var saw_kept = false;
+    for (messages.items) |msg| {
+        if (msg.context_note) {
+            try std.testing.expect(msg.content != null and msg.content.?.len > 0);
+            if (std.mem.eql(u8, msg.content.?, "kept note")) saw_kept = true;
+        }
+    }
+    try std.testing.expect(saw_kept);
+}

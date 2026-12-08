@@ -10171,3 +10171,83 @@ test "context nudge re-arms after a successful compaction" {
     try t30RunOnAgent(&gateway3, &hooks, config, job3, &agent);
     try std.testing.expectEqual(@as(usize, 2), hooks.interactive_notices.items.len);
 }
+
+// T-47 (ISSUE-47): a per-turn context status note for the model. Above the
+// threshold the next turn's first request carries exactly one status note
+// with the last request's exact input tokens; the saved turn stores an empty
+// note text (D95), so old status lines never replay into later turns.
+const t47_status_marker = "[fx] context ";
+fn t47CountStatus(body: []const u8) usize {
+    return std.mem.count(u8, body, t47_status_marker);
+}
+
+test "context status note reports exact input tokens above the threshold and saves empty" {
+    const alloc = std.testing.allocator;
+    const overrides = [_]ModelCapabilityOverride{.{ .model = t30_nudge_model, .capabilities = t30Caps() }};
+    var hooks = FakeAgentRuntimeDeps.init(alloc);
+    defer hooks.deinit();
+    hooks.available_capability_overrides = &overrides;
+    var agent: t30_runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    var fixture = PromptFixture{};
+    const config = fixture.config();
+
+    // Turn 1: no calibration yet, so no status note even though the reply
+    // reports usage above the threshold (compact_at 12800, quarter 3200).
+    const completions1 = [_]FakeCompletion{.{ .content = "Done", .usage = .{ .input_tokens = 8000 } }};
+    var gateway1 = FakeGateway.init(alloc, &completions1);
+    defer gateway1.deinit();
+    const job1 = fixture.job();
+    try t30RunOnAgent(&gateway1, &hooks, config, job1, &agent);
+    try std.testing.expectEqual(@as(usize, 0), t47CountStatus(gateway1.request_bodies.items[0]));
+
+    // Turn 2 on the same agent: calibration now holds 8000 exact input
+    // tokens, above the 3200 threshold. The first request carries exactly
+    // one status note naming that count.
+    var history2 = try types.dupeHistoryTurn(alloc, hooks.history_turns.items[hooks.history_turns.items.len - 1]);
+    defer types.freeHistoryTurn(alloc, history2);
+    const completions2 = [_]FakeCompletion{.{ .content = "Done again", .usage = .{ .input_tokens = 8000 } }};
+    var gateway2 = FakeGateway.init(alloc, &completions2);
+    defer gateway2.deinit();
+    var job2 = fixture.job();
+    job2.history = @as(*[1]HistoryTurn, &history2)[0..];
+    try t30RunOnAgent(&gateway2, &hooks, config, job2, &agent);
+    try std.testing.expectEqual(@as(usize, 1), t47CountStatus(gateway2.request_bodies.items[0]));
+    try expectBodyContains(&gateway2, 0, "8,000");
+    // The saved turn stores the note with empty text: old status lines do
+    // not replay into later turns.
+    const saved = hooks.history_turns.items[hooks.history_turns.items.len - 1].assistant.execution;
+    var empty_notes: usize = 0;
+    for (saved.context_notes) |note| {
+        if (note.text.len == 0) empty_notes += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), empty_notes);
+}
+
+test "context status note stays silent below the threshold" {
+    const alloc = std.testing.allocator;
+    const overrides = [_]ModelCapabilityOverride{.{ .model = t30_nudge_model, .capabilities = t30Caps() }};
+    var hooks = FakeAgentRuntimeDeps.init(alloc);
+    defer hooks.deinit();
+    hooks.available_capability_overrides = &overrides;
+    var agent: t30_runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    var fixture = PromptFixture{};
+    const config = fixture.config();
+
+    const completions1 = [_]FakeCompletion{.{ .content = "Done", .usage = .{ .input_tokens = 1000 } }};
+    var gateway1 = FakeGateway.init(alloc, &completions1);
+    defer gateway1.deinit();
+    const job1 = fixture.job();
+    try t30RunOnAgent(&gateway1, &hooks, config, job1, &agent);
+
+    var history2 = try types.dupeHistoryTurn(alloc, hooks.history_turns.items[hooks.history_turns.items.len - 1]);
+    defer types.freeHistoryTurn(alloc, history2);
+    const completions2 = [_]FakeCompletion{.{ .content = "Done again", .usage = .{ .input_tokens = 1000 } }};
+    var gateway2 = FakeGateway.init(alloc, &completions2);
+    defer gateway2.deinit();
+    var job2 = fixture.job();
+    job2.history = @as(*[1]HistoryTurn, &history2)[0..];
+    try t30RunOnAgent(&gateway2, &hooks, config, job2, &agent);
+    try std.testing.expectEqual(@as(usize, 0), t47CountStatus(gateway2.request_bodies.items[0]));
+}
