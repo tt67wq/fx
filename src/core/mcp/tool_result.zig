@@ -632,3 +632,23 @@ test "large tool results stay valid, bounded, and verbatim" {
         parsed.value.object.get("result").?.object.get("truncated").?.bool,
     );
 }
+
+test "no-store capped tool result keeps head and tail" {
+    const alloc = std.testing.allocator;
+    const head = "HEAD_MARKER_ALPHA";
+    const tail = "TAIL_MARKER_OMEGA";
+    const large_text = head ++ text_utils.repeat("x", 4000) ++ tail;
+    const response = "{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"result\\\":{\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"" ++ large_text ++ "\\\"}]}}";
+    var result = try extract(alloc, .{
+        .server_name = "filesystem",
+        .tool_name = "mcp__filesystem__dump",
+        .response = response,
+        .max_tool_result_bytes = 1024,
+        .protocol = .legacy,
+    });
+    defer result.deinit(alloc);
+
+    try std.testing.expect(result.model_output.len <= 1024);
+    try std.testing.expect(std.mem.find(u8, result.model_output, head) != null);
+    try std.testing.expect(std.mem.find(u8, result.model_output, tail) != null);
+}
