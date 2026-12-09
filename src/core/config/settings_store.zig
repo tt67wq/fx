@@ -112,6 +112,8 @@ pub const UserSettingsPatch = struct {
     update_channel: ?update_target.Channel = null,
     startup_scrollback: ?bool = null,
     prompt_history_enabled: ?bool = null,
+    /// Bare model ID for next-prompt suggestions; written under prompt_suggestions.model.
+    prompt_suggestion_model: ?[]const u8 = null,
     statusline_item: ?StatuslineItemPatch = null,
     session_titles: ?bool = null,
     response_language: ?bool = null,
@@ -147,6 +149,7 @@ pub const UserSettingsPatch = struct {
             self.update_channel == null and
             self.startup_scrollback == null and
             self.prompt_history_enabled == null and
+            self.prompt_suggestion_model == null and
             self.statusline_item == null and
             self.session_titles == null and
             self.response_language == null and
@@ -1010,6 +1013,7 @@ fn validateUserPatch(patch: UserSettingsPatch) !void {
         if (tokens > std.math.maxInt(i64)) return error.InvalidSettingsFormat;
         if (tokens > 0 and !compactor.isValidTokens(tokens)) return error.InvalidSettingsFormat;
     }
+    if (patch.prompt_suggestion_model) |model| try validateModel(model);
     if (patch.remove) |path| {
         if (!removablePath(path)) return error.InvalidSettingsFormat;
     }
@@ -1297,6 +1301,17 @@ fn applyUserPatchToRoot(
         application.changed = try putBool(arena, &prompt_history.object, "enabled", enabled) or application.changed;
     }
 
+    if (patch.prompt_suggestion_model) |model| {
+        var suggestions = if (root.object.getPtr("prompt_suggestions")) |value| blk: {
+            if (value.* != .object) return error.InvalidSettingsFormat;
+            break :blk value;
+        } else blk: {
+            try root.object.put(arena, "prompt_suggestions", .{ .object = .empty });
+            break :blk root.object.getPtr("prompt_suggestions").?;
+        };
+        application.changed = try putString(arena, &suggestions.object, "model", model) or application.changed;
+    }
+
     if (patch.statusline_item) |item_patch| {
         const statusline = try renamedGroup(arena, &root.object, "statusLine", "status_line", &application.changed);
         application.changed = try putBool(arena, statusline, @tagName(item_patch.item), item_patch.enabled) or application.changed;
@@ -1497,7 +1512,7 @@ fn cleanupLegacyWorkspacePreferences(
 
 /// The settings paths a patch from `fx config set` or `unset` writes that the
 /// `/settings` cleanup above doesn't already cover.
-fn configWrittenPaths(patch: UserSettingsPatch) [10]?[]const u8 {
+fn configWrittenPaths(patch: UserSettingsPatch) [11]?[]const u8 {
     return .{
         if (patch.theme != null) "theme" else null,
         if (patch.auto_upgrade != null) "auto_upgrade" else null,
@@ -1508,6 +1523,7 @@ fn configWrittenPaths(patch: UserSettingsPatch) [10]?[]const u8 {
         if (patch.provider_strict != null) "provider_strict" else null,
         if (patch.context != null) "context" else null,
         if (patch.response_language != null) "response_language" else null,
+        if (patch.prompt_suggestion_model != null) "prompt_suggestions.model" else null,
         patch.remove,
     };
 }
@@ -4631,4 +4647,34 @@ test "workspace directory add compacts saved aliases before applying effective c
     defer alloc.free(retained_identity);
     try std.testing.expectEqualStrings(shared, retained_identity);
     try std.testing.expectEqualStrings(added, directories[1].string);
+}
+
+test "prompt suggestion model patch writes the nested key and unset clears it" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+
+    var root = try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), "{}", .{});
+    const first = try applyUserPatchToRoot(arena.allocator(), &root, .{ .prompt_suggestion_model = "cheap-model" });
+    try std.testing.expect(first.changed);
+    try std.testing.expectEqualStrings("cheap-model", root.object.get("prompt_suggestions").?.object.get("model").?.string);
+
+    const again = try applyUserPatchToRoot(arena.allocator(), &root, .{ .prompt_suggestion_model = "cheap-model" });
+    try std.testing.expect(!again.changed);
+
+    try std.testing.expect((try applyUserPatchToRoot(arena.allocator(), &root, .{ .remove = "prompt_suggestions.model" })).changed);
+    try std.testing.expect(!root.object.contains("prompt_suggestions"));
+
+    try std.testing.expectError(
+        error.InvalidSettingsFormat,
+        applyUserPatchToRoot(arena.allocator(), &root, .{ .prompt_suggestion_model = "bad\tmodel" }),
+    );
+    var stale = try std.json.parseFromSliceLeaky(
+        std.json.Value,
+        arena.allocator(),
+        "{\"workspaces\":{\"/Users/example/proj\":{\"prompt_suggestions\":{\"model\":\"old-model\"}}}}",
+        .{},
+    );
+    try std.testing.expect((try applyUserPatchToRoot(arena.allocator(), &stale, .{ .prompt_suggestion_model = "cheap-model" })).changed);
+    try std.testing.expect(!stale.object.contains("workspaces"));
 }

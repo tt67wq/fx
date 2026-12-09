@@ -1,6 +1,6 @@
 # ISSUE-51: 回合结束后 ghost text 建议下一条 prompt（SuPi prompt-suggestions 借鉴）
 
-状态: open（口径已拍板，待实现轮）
+状态: closed（T-51 三轮实现+评审合入 main）
 优先级: P2（opt-in，默认关）
 来源: SuPi supi-prompt-suggestions 包调研（/tmp/supi-read，commit 8cd931c）+ 用户拍板
 
@@ -29,3 +29,25 @@
 - 输入态机是最高风险面：按 AGENTS.md 先在 resize_tests.zig 落红测再修
 - 每回合一次小请求计费：默认 disabled 零默认成本；选便宜模型可控
 - Tab 链尾插入不得改变任何现有 Tab 行为（存量测试钉死）
+
+## 落地记录（2026-12-09，T-51）
+
+- 实现：0af0d7677（请求核+配置+输入态+接线+渲染，11 文件 +543）→ 81ca00e67（B1 竞态修复，3 文件 +98）→ config set/unset 支持（cli_config Writable + settings_store patch，conductor 补）
+- 评审：fx-pi2 两轮。第一轮 changes-requested 抓 B1：poll 用 stream.active 判新回合，但 stream 复位滞后于任务创建（主循环 poll 先于 tick），约 1/5 回合建议被静默取消且无痕。修法：turn_started_ms > task.started_at_ms 区分真新回合；cancelled/unavailable 全 reason 补 trace。第二轮 approve：独立还原恰红 2 条 B1 测试，真机 6 回合 6 成 0 丢失
+- 触发点偏差（已仲裁）：appendFinishedPrompt 而非 turn_finished——后者早于 history 落账，lastAssistantReply 会拿上一回合
+- Esc 红测补 flushPendingEscape（已仲裁）：单发 0x1b 在 decoder pending，真实主循环 30ms 后 flush 才投递
+
+## 使用口径（N1 转文档）
+
+- `fx config set prompt_suggestions.model <裸模型 ID>`（同 FX_MODEL 口径，当前 provider 的模型 ID，不带连接前缀；带前缀会 provider_error 静默降级）；unset 关闭；也可手编 ~/.fx/settings.json
+- 选非 reasoning 便宜模型：64 token 输出上限内 reasoning 模型只出思考不出 content（finish_reason=length），建议不显示
+- 失败全程静默 + trace（event=prompt_suggestion generated/accepted/dismissed/unavailable），无用户侧警告（拍板口径未要求）
+
+## 验收埋点义务（重开/归档条件）
+
+攒样本核接受率（accepted/generated）。无收益按 MEMORY 教训归档。注意 unavailable 事件 run() 与 threadMain 各打一条，统计失败数去重。
+
+## 教训（进 MEMORY）
+
+- 本 checkout -Dtest-filter 窄跑命中缓存实际跑 0 测试（种 expect(false) 也不红）——红绿证据一律全量 zig build test；conductor 早期窄跑绿同样存疑，评审全量复证兜底
+- stream.active 不是「回合进行中」的可靠判据：复位滞后于 UI 事件，跨 tick 比较须用 turn_started_ms 时间戳

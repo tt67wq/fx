@@ -133,6 +133,7 @@ const Writable = enum {
     max_agent_steps,
     max_tool_result_bytes,
     @"prompt_history.enabled",
+    @"prompt_suggestions.model",
     provider_strict,
     response_language,
     session_titles,
@@ -215,6 +216,12 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
             patch.auto_compact_percent = percent;
             return .{ .patch = patch, .value = .{ .integer = percent } };
         },
+        .@"prompt_suggestions.model" => {
+            settings_store.validateModel(raw) catch
+                return invalid(problem, "a bare model ID for the current provider, such as claude-haiku-4-5");
+            patch.prompt_suggestion_model = raw;
+            return .{ .patch = patch, .value = .{ .string = raw } };
+        },
         .auto_compact_tokens => {
             const tokens_help = "a whole number of tokens; 0 means use the percentage, or at least " ++ std.fmt.comptimePrint("{d}", .{compactor.min_tokens});
             const tokens = std.fmt.parseUnsigned(usize, raw, 10) catch
@@ -246,7 +253,7 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
         .@"status_line.session" => patch.statusline_item = .{ .item = .session, .enabled = enabled },
         .@"status_line.workspace" => patch.statusline_item = .{ .item = .workspace, .enabled = enabled },
         .ultrafast_mode => patch.ultrafast_mode = enabled,
-        .effort, .update_channel, .theme, .max_agent_steps, .max_tool_result_bytes, .auto_compact_percent, .auto_compact_tokens => unreachable,
+        .effort, .update_channel, .theme, .max_agent_steps, .max_tool_result_bytes, .auto_compact_percent, .auto_compact_tokens, .@"prompt_suggestions.model" => unreachable,
     }
     return .{ .patch = patch, .value = .{ .bool = enabled } };
 }
@@ -1068,4 +1075,17 @@ test "a step count past a JSON integer is shown, not cast" {
     defer arena_state.deinit();
     const effective = try integer(arena_state.allocator(), std.math.maxInt(usize));
     try std.testing.expectEqualStrings("18446744073709551615", effective.value.number_string);
+}
+
+test "config set and unset change prompt_suggestions.model" {
+    var problem: WriteProblem = .none;
+    const set = try changeForTest(&.{ "set", "prompt_suggestions.model", "cheap-model" }, &problem);
+    try std.testing.expectEqualStrings("cheap-model", set.patch.prompt_suggestion_model.?);
+    try std.testing.expectEqualStrings("cheap-model", set.value.?.string);
+
+    const removed = try changeForTest(&.{ "unset", "prompt_suggestions.model" }, &problem);
+    try std.testing.expectEqualStrings("prompt_suggestions.model", removed.patch.remove.?);
+
+    const options = try parseForTest(&.{ "set", "prompt_suggestions.model", "bad\tmodel" });
+    try std.testing.expectError(error.InvalidConfigValue, change(options, &problem));
 }
