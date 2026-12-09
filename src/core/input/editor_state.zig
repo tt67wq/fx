@@ -419,8 +419,9 @@ test "suggestion state installs only into an empty composer and clears on edit" 
     try std.testing.expect(state.suggestionText() == null);
     try std.testing.expect(state.hiddenSuggestionText() == null);
 
-    // A non-empty composer refuses installation.
+    // A non-empty composer refuses installation, so nothing is kept hidden.
     try state.insertSlice(alloc, "y");
     try state.installSuggestion(alloc, "Run it.");
     try std.testing.expect(state.suggestionText() == null);
+    try std.testing.expect(state.hiddenSuggestionText() == null);
 }

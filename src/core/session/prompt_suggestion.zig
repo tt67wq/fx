@@ -174,12 +174,18 @@ pub fn run(alloc: Allocator, request: Request) !Outcome {
         },
     ) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
-        if (request.cancel_flag.load(.seq_cst)) return .{ .unavailable = .{ .reason = .cancelled } };
+        if (request.cancel_flag.load(.seq_cst)) {
+            debug_trace.logf("session", "event=prompt_suggestion result=unavailable reason=cancelled", .{});
+            return .{ .unavailable = .{ .reason = .cancelled } };
+        }
         debug_trace.logf("session", "event=prompt_suggestion result=unavailable err={s}", .{@errorName(err)});
         return .{ .unavailable = .{ .reason = .transport_error, .detail = @errorName(err) } };
     };
     defer result.deinit(alloc);
-    if (request.cancel_flag.load(.seq_cst)) return .{ .unavailable = .{ .reason = .cancelled } };
+    if (request.cancel_flag.load(.seq_cst)) {
+        debug_trace.logf("session", "event=prompt_suggestion result=unavailable reason=cancelled", .{});
+        return .{ .unavailable = .{ .reason = .cancelled } };
+    }
     const completion = switch (result) {
         .failed => |failure| {
             debug_trace.logf(
@@ -351,6 +357,11 @@ pub const Task = struct {
                 self.status = .unavailable;
                 self.failure_reason = failure.reason;
                 self.failure_detail = failure.detail;
+                debug_trace.logf(
+                    "session",
+                    "event=prompt_suggestion result=unavailable reason={s} detail={s} session={s}",
+                    .{ @tagName(failure.reason), failure.detail, self.session_id },
+                );
             },
         }
         self.finished_at_ms = io_mod.milliTimestamp();

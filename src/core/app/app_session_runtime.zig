@@ -2353,7 +2353,15 @@ pub fn Runtime(comptime App: type) type {
             if (comptime !@hasField(App, "prompt_suggestion_model")) return false;
             const task = app.input_runtime.prompt_suggestion_task;
             // A new turn drops the ghost text and cancels a result in flight.
-            if (agent.stream.active) {
+            // The stream flag outlives the turn that ended, because the loop
+            // polls before the worker's idle state reaches it, so only a turn
+            // that began after the task counts as a new one.
+            const turn_began_after_task = if (task) |running|
+                agent.stream.turn_started_ms > running.started_at_ms
+            else
+                true;
+            const new_turn = agent.stream.active and turn_began_after_task;
+            if (new_turn) {
                 app.input_runtime.edit_state.dismissSuggestion(app.alloc);
                 if (task) |running| running.cancel();
             }
@@ -2361,7 +2369,7 @@ pub fn Runtime(comptime App: type) type {
             if (!finished.isDone()) return false;
             app.input_runtime.prompt_suggestion_task = null;
             defer finished.destroy();
-            if (agent.stream.active) return false;
+            if (new_turn) return false;
             const suggestion = finished.takeSuggestion() orelse return false;
             defer std.heap.c_allocator.free(suggestion);
             try app.input_runtime.edit_state.installSuggestion(app.alloc, suggestion);
@@ -10220,4 +10228,77 @@ test "a new turn drops installed ghost text" {
     try std.testing.expect(!try Runtime(PromptSuggestionFakeApp).pollPromptSuggestion(&app, (&app).agent()));
     try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
     try std.testing.expect(app.input_runtime.edit_state.hiddenSuggestionText() == null);
+}
+
+test "a suggestion in flight outlives the stale stream flag of the turn that ended" {
+    const alloc = std.testing.allocator;
+    var app: PromptSuggestionFakeApp = .{ .alloc = alloc };
+    defer app.deinit();
+
+    const task = try prompt_suggestion.Task.create(.{
+        .session_id = "sess",
+        .model = "test/suggest-model",
+        .source_tail = "Should I commit?",
+        .stream_provider = app.agentStreamProvider(),
+    });
+    task.started_at_ms = 2_000;
+    app.input_runtime.prompt_suggestion_task = task;
+
+    // The loop polls before the worker's idle state reaches the stream, so the
+    // finished turn's flag is still set with its own, older, start time.
+    app.agent().stream.active = true;
+    app.agent().stream.turn_started_ms = 1_000;
+
+    _ = try Runtime(PromptSuggestionFakeApp).pollPromptSuggestion(&app, (&app).agent());
+
+    try std.testing.expect(!task.cancel_requested.load(.acquire));
+    try std.testing.expect(app.input_runtime.prompt_suggestion_task == task);
+}
+
+test "a finished suggestion installs while the ended turn's stream flag lingers" {
+    const alloc = std.testing.allocator;
+    var app: PromptSuggestionFakeApp = .{ .alloc = alloc };
+    defer app.deinit();
+
+    const task = try prompt_suggestion.Task.create(.{
+        .session_id = "sess",
+        .model = "test/suggest-model",
+        .source_tail = "Should I commit?",
+        .stream_provider = app.agentStreamProvider(),
+    });
+    task.started_at_ms = 2_000;
+    task.suggestion = try std.heap.c_allocator.dupe(u8, "Commit.");
+    task.status = .generated;
+    task.done.store(true, .release);
+    app.input_runtime.prompt_suggestion_task = task;
+
+    app.agent().stream.active = true;
+    app.agent().stream.turn_started_ms = 1_000;
+
+    try std.testing.expect(try Runtime(PromptSuggestionFakeApp).pollPromptSuggestion(&app, (&app).agent()));
+    try std.testing.expectEqualStrings("Commit.", app.input_runtime.edit_state.suggestionText().?);
+}
+
+test "a turn that began after the suggestion cancels it and clears the ghost text" {
+    const alloc = std.testing.allocator;
+    var app: PromptSuggestionFakeApp = .{ .alloc = alloc };
+    defer app.deinit();
+    try app.input_runtime.edit_state.installSuggestion(alloc, "Commit.");
+
+    const task = try prompt_suggestion.Task.create(.{
+        .session_id = "sess",
+        .model = "test/suggest-model",
+        .source_tail = "Should I commit?",
+        .stream_provider = app.agentStreamProvider(),
+    });
+    task.started_at_ms = 2_000;
+    app.input_runtime.prompt_suggestion_task = task;
+
+    app.agent().stream.active = true;
+    app.agent().stream.turn_started_ms = 2_001;
+
+    _ = try Runtime(PromptSuggestionFakeApp).pollPromptSuggestion(&app, (&app).agent());
+
+    try std.testing.expect(task.cancel_requested.load(.acquire));
+    try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
 }
