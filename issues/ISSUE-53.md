@@ -1,6 +1,6 @@
 # ISSUE-53: conductor 回报/check 产物 pass-fail 首行约定（icm-architect 借鉴）
 
-状态: open（讨论轮 T-52 进行中）
+状态: open（缓做，T-52 裁决通过但用户 2026-12-09 拍板先不动）
 优先级: P3（流程规范，非产品代码）
 来源: github.com/RinDig/icm-architect 调研（/tmp/icm-read，commit 8bc2f56）+ 用户拍板立项
 
@@ -31,3 +31,12 @@ icm-architect 的 check 约定给了最小结构：
 
 - 形式主义：首行 pass 容易写，证据造假同样容易；约定须配「pass 必要条件」否则只是装饰
 - skill 资产与仓库约定的双写漂移（一个事实一个家）
+
+## 裁决（T-52，2026-12-09）
+
+双方共识做最小形态，用户拍板缓做。方案已定，重开即执行：
+1. conductor skill templates/task.md.example 加一行：review.md / test-report.md 首行 `pass sha=<被审 SHA> exit=<验收 exit code>` 或 `fail: <why>`
+2. recover.py 约 10 行：artifact_ok 通过后读首行，fail → REDISPATCH 带原因；存在性兜底路径同样读首行
+3. 回报行不改（已自发收敛）；fx 仓库零改动；约定单一事实源放 conductor skill
+
+真洞（conductor 逐行核实）：recover.py:28-36 artifact_ok 存在性兜底 + :84-92 FINAL_SIGN——changes-requested 的 review.md 只要存在于分支就会被补签。pass 必要条件：全量 exit code（窄跑不算）、SHA 匹配、证据日志存在。首行只是早信号，三签门不松。裁决书 .agents/tasks/T-52-ruling.md。

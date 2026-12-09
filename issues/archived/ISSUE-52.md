@@ -1,6 +1,6 @@
 # ISSUE-52: System map 式仓库审计图（icm-architect 借鉴）
 
-状态: open（讨论轮 T-52 进行中）
+状态: closed（won't fix，T-52 讨论轮裁决，用户 2026-12-09 拍板归档）
 优先级: P3（工具性，非产品行为）
 来源: github.com/RinDig/icm-architect 调研（/tmp/icm-read，commit 8bc2f56）+ 用户拍板立项
 
@@ -33,3 +33,11 @@ icm-architect 的 System map 形态给了结构化方案：
 
 - 过度结构化：icm 自己的克制阶梯说「一条保存 prompt 能搞定就别建工作区」；fx 是单人 CLI 项目，五形态全套过重
 - 维护负担转嫁给 conductor/worker 每轮流程
+
+## 裁决（T-52，2026-12-09）
+
+不建 map/。反方实测否决（conductor 抽查复现）：仓库文档 path:line 引用 26 天漂移 63%；弱检查（文件存在+行号在范围）通过率 99%，会给腐烂卡发假绿徽章；接线事故 2 次/3 周、自愈率 100%、代价 1 commit，全量测试已是免费机器核的 effects 索引；正方自己也声明完整 map 论据撑不住。裁决书 .agents/tasks/T-52-ruling.md。
+
+替代组合：A 一次性 ghost 清单（pi2 脚本约 40 行，86 个零引用 pub 声明，生成不维护不设 CI 门，未执行）；B 缺边界的簇按需补 check-*-boundary.sh；C 事故继续 MEMORY 一行。
+
+重开条件（任一）：① 边界脚本 ≥8 个仍跨簇误判；② 接线/ghost 事故 ≥2 次/周且一次未被测试/评审抓到；③ 有人明确认领每 PR 卡片维护。
