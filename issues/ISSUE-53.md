@@ -1,0 +1,33 @@
+# ISSUE-53: conductor 回报/check 产物 pass-fail 首行约定（icm-architect 借鉴）
+
+状态: open（讨论轮 T-52 进行中）
+优先级: P3（流程规范，非产品代码）
+来源: github.com/RinDig/icm-architect 调研（/tmp/icm-read，commit 8bc2f56）+ 用户拍板立项
+
+## 问题
+
+conductor 轮的 worker 回报与评审产物格式自由：done 一行文本、review.md 结构随 worker 发挥。核验时 conductor 要通读全文找结论，且多次踩坑（MEMORY：worker 报告须附 exit code、空日志声明绿属报告不规范、声明级锚点须逐条核）。
+
+icm-architect 的 check 约定给了最小结构：
+- 每步止于一个 check（人/脚本/小模型），非人检查写 check.md  beside 产物
+- 首行严格 `pass` 或 `fail: <why>`，fail 停线，错误不向下游放大
+- 检查是具体动作（谁读什么/跑什么命令），不是模糊的「review」
+
+## 讨论轮要回答的问题（T-52-discuss-a/b）
+
+1. 把首行 pass/fail 约定引入 conductor 哪些产物？候选：worker done 回报行、review.md、test-report.md、全量测试日志摘要。逐个评估收益与改动面（conductor skill 文本 vs fx 仓库内约定）
+2. 机器可核验性：首行 pass 但正文证据缺失怎么办（T-51 教训：声明≠事实）？pass 的必要条件清单（exit code、SHA、锚点）要不要进首行格式（如 `pass sha=<sha> exit=0`）？
+3. 与现有三签门（acceptance_cmd exit 0 ∧ test-report PASS ∧ review approve+SHA）的关系：是收紧格式还是新增门？会不会只是把已有纪律换个写法（诚实评估增量）
+4. fail 停线语义在 conductor DAG 里怎么落：fail 回报触发什么（重派？blocked？落 issue?）
+5. 改动落点：conductor skill 是 ~/.claude/skills/ 用户资产，fx 仓库只能改 .agents/tasks/ 契约模板与 MEMORY 约定——边界怎么划
+
+## 验收口径（若实现）
+
+- 下一轮 conductor 派发即用新格式，conductor 核验只读首行+抽查证据即可判 pass/fail
+- 一次真实 fail 案例走停线路径（不放大到下游）
+- 格式不增加 worker 负担（一行约定，不是新报告模板）
+
+## 风险
+
+- 形式主义：首行 pass 容易写，证据造假同样容易；约定须配「pass 必要条件」否则只是装饰
+- skill 资产与仓库约定的双写漂移（一个事实一个家）
