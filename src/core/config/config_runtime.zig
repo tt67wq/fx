@@ -88,6 +88,9 @@ pub const Settings = struct {
     /// Optional review-model override for automatic permission review. Owned by
     /// this Settings; freed in deinit. Null keeps the provider's default.
     review_model: ?[]const u8 = null,
+    /// Optional model for next-prompt ghost-text suggestions. Owned by this
+    /// Settings; freed in deinit. Null keeps suggestions off.
+    prompt_suggestion_model: ?[]const u8 = null,
     statusline_context: ?bool = null,
     statusline_session: ?bool = null,
     statusline_workspace: ?bool = null,
@@ -111,6 +114,7 @@ pub const Settings = struct {
         if (self.providers) |*providers| providers.deinit(alloc);
         self.permission_rules.deinit(alloc);
         if (self.review_model) |value| alloc.free(value);
+        if (self.prompt_suggestion_model) |value| alloc.free(value);
         if (self.codemode_python) |value| alloc.free(value);
         if (self.theme) |value| alloc.free(value);
         if (self.provider_order) |order| {
@@ -1819,6 +1823,21 @@ fn parseProfileOnlyFields(
                 return error.InvalidReviewModelValue;
             };
             settings.review_model = try alloc.dupe(u8, trimmed);
+        }
+    }
+
+    if (root.object.get("prompt_suggestions")) |suggestions_value| {
+        if (suggestions_value != .object) return error.InvalidPromptSuggestionsType;
+        if (suggestions_value.object.get("model")) |model_value| {
+            if (model_value != .string) return error.InvalidPromptSuggestionModelType;
+            const trimmed = std.mem.trim(u8, model_value.string, " \t\r\n");
+            if (trimmed.len > 0) {
+                settings_store.validateModel(trimmed) catch {
+                    debug_trace.logf("core", "ignoring invalid prompt_suggestions.model value", .{});
+                    return error.InvalidPromptSuggestionModelValue;
+                };
+                settings.prompt_suggestion_model = try alloc.dupe(u8, trimmed);
+            }
         }
     }
 
@@ -4005,12 +4024,12 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"model\":\"profile/model\",\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"statusLine\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"review_model\":\"profile/review\",\"auto_upgrade\":false,\"update_channel\":\"dev\",\"fast_mode\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\",\"startup_scrollback\":false}\n",
+        "{\"model\":\"profile/model\",\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"statusLine\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"review_model\":\"profile/review\",\"auto_upgrade\":false,\"update_channel\":\"dev\",\"fast_mode\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\",\"startup_scrollback\":false,\"prompt_suggestions\":{\"model\":\"profile/cheap\"}}\n",
     );
     try writeFixtureFile(
         tmp.dir,
         "workspace/.fx.json",
-        "{\"model\":\"project/model\",\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"statusLine\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"review_model\":\"project/review\",\"auto_upgrade\":true,\"update_channel\":\"stable\",\"fast_mode\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"startup_scrollback\":true,\"max_agent_steps\":17}\n",
+        "{\"model\":\"project/model\",\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"statusLine\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"review_model\":\"project/review\",\"auto_upgrade\":true,\"update_channel\":\"stable\",\"fast_mode\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"startup_scrollback\":true,\"prompt_suggestions\":{\"model\":\"project/cheap\"},\"max_agent_steps\":17}\n",
     );
 
     const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
@@ -4028,6 +4047,7 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try std.testing.expectEqual(false, result.settings.statusline_context.?);
     try std.testing.expectEqual(types.ToolChoice.none, result.settings.first_call_tool_choice.?);
     try std.testing.expectEqualStrings("profile/review", result.settings.review_model.?);
+    try std.testing.expectEqualStrings("profile/cheap", result.settings.prompt_suggestion_model.?);
     try std.testing.expectEqual(false, result.settings.auto_upgrade.?);
     try std.testing.expectEqual(update_target.Channel.dev, result.settings.update_channel.?);
     try std.testing.expectEqual(false, result.settings.fast_mode.?);
@@ -4037,7 +4057,7 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try std.testing.expectEqual(@as(usize, 1), result.settings.permission_rules.rules.len);
     try expectPermissionRule(result.settings.permission_rules.rules[0], "bash", "profile *", .allow);
 
-    try std.testing.expectEqual(@as(usize, 14), result.diagnostics.len);
+    try std.testing.expectEqual(@as(usize, 15), result.diagnostics.len);
     inline for (&.{
         "model",
         "permission_mode",
@@ -4053,6 +4073,7 @@ test "project profile-only settings are ignored and diagnosed by key" {
         "slash_menu_categories",
         "effort",
         "startup_scrollback",
+        "prompt_suggestions",
     }) |key| {
         try expectIgnoredProjectKey(result.diagnostics, key);
     }
@@ -5197,4 +5218,23 @@ test "the settings list names every value the settings enums accept" {
     for (std.meta.tags(types.CredentialSource)) |source| {
         if (types.parseCredentialSource(@tagName(source)) != null) try std.testing.expect(listed.has("credential_source", @tagName(source)));
     }
+}
+
+test "prompt_suggestions.model parses in the profile and stays out of project defaults" {
+    var profile = try parseSettingsJson(std.testing.allocator, "{\"prompt_suggestions\":{\"model\":\"gateway/cheap\"}}");
+    defer profile.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("gateway/cheap", profile.prompt_suggestion_model.?);
+
+    var unset = try parseSettingsJson(std.testing.allocator, "{}");
+    defer unset.deinit(std.testing.allocator);
+    try std.testing.expect(unset.prompt_suggestion_model == null);
+
+    var project = try parseSettingsJsonForLayer(std.testing.allocator, "{\"prompt_suggestions\":{\"model\":\"project/cheap\"}}", .project);
+    defer project.deinit(std.testing.allocator);
+    try std.testing.expect(project.prompt_suggestion_model == null);
+
+    try std.testing.expectError(
+        error.InvalidPromptSuggestionModelType,
+        parseSettingsJson(std.testing.allocator, "{\"prompt_suggestions\":{\"model\":7}}"),
+    );
 }

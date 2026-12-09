@@ -138,6 +138,7 @@ pub const keys = [_]Key{
     .{ .name = "permission", .where = .profile, .kind = .object, .map = true, .description = "Permission rules; manage them with /permissions" },
     .{ .name = "permission_mode", .where = .profile, .kind = .string, .values = &.{ "ask", "auto", "full-access", "yolo" }, .description = "How fx handles tool calls that need permission; yolo is an older name for full-access" },
     .{ .name = "prompt_history", .where = .profile, .kind = .switches, .children = &.{"enabled"}, .child_descriptions = &.{"Save prompts and slash commands for input history"}, .description = "Input history" },
+    .{ .name = "prompt_suggestions", .where = .profile, .kind = .switches, .children = &.{"model"}, .child_descriptions = &.{"The model that writes next-prompt suggestions; unset keeps them off"}, .child_kinds = &.{.string}, .description = "Ghost-text suggestions for your next prompt" },
     .{ .name = "provider", .where = .profile, .kind = .string, .description = "The service for model requests: gateway or a name under providers" },
     .{ .name = "provider_order", .where = .project_safe, .kind = .strings, .max_items = 8, .description = "Preferred AI Gateway providers, in order" },
     .{ .name = "provider_strict", .where = .project_safe, .kind = .boolean, .description = "Send AI Gateway requests only to the providers in provider_order" },

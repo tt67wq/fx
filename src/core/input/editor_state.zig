@@ -363,3 +363,33 @@ test "range deletion clamps offsets and preserves cursor position" {
     try std.testing.expect(!deleteRange(&buffer, &cursor, 99, 100));
     try std.testing.expectEqualStrings("abeta", buffer.items);
 }
+
+test "suggestion state installs only into an empty composer and clears on edit" {
+    const alloc = std.testing.allocator;
+    var state = State{};
+    defer state.deinit(alloc);
+
+    try state.installSuggestion(alloc, "Commit.");
+    try std.testing.expectEqualStrings("Commit.", state.suggestionText().?);
+    // Ghost text never occupies the real input buffer.
+    try std.testing.expectEqual(@as(usize, 0), state.input.items.len);
+
+    // Typing hides the suggestion but keeps it for an empty-composer return.
+    try state.insertSlice(alloc, "x");
+    try std.testing.expect(state.suggestionText() == null);
+    try std.testing.expectEqualStrings("Commit.", state.hiddenSuggestionText().?);
+
+    // Clearing the composer brings the hidden suggestion back.
+    state.clearRetainingCapacity();
+    try std.testing.expectEqualStrings("Commit.", state.suggestionText().?);
+
+    // Dismiss drops it for good.
+    state.dismissSuggestion(alloc);
+    try std.testing.expect(state.suggestionText() == null);
+    try std.testing.expect(state.hiddenSuggestionText() == null);
+
+    // A non-empty composer refuses installation.
+    try state.insertSlice(alloc, "y");
+    try state.installSuggestion(alloc, "Run it.");
+    try std.testing.expect(state.suggestionText() == null);
+}

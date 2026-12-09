@@ -15723,3 +15723,50 @@ test "app input bridge loads the most recent durable history in chronological or
     try std.testing.expectEqualStrings("prompt-1", app.input_runtime.composer_history.entryText(0).?);
     try std.testing.expectEqualStrings("prompt-100", app.input_runtime.composer_history.entryText(99).?);
 }
+
+test "app_input_runtime Tab and Right Arrow accept a visible prompt suggestion after the completion chain" {
+    const alloc = std.testing.allocator;
+
+    for ([_]enum { tab, right }{ .tab, .right }) |key| {
+        var app = try RoutingFakeApp.init(alloc);
+        defer app.deinit();
+
+        // Empty composer, idle stream: install a suggestion.
+        try app.input_runtime.edit_state.installSuggestion(alloc, "Commit.");
+        try std.testing.expectEqualStrings("Commit.", app.input_runtime.edit_state.suggestionText().?);
+
+        switch (key) {
+            .tab => try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100),
+            .right => try Runtime(RoutingFakeApp).routeComposerShortcutAction(
+                &app,
+                (&app).agent(),
+                .{ .move = .{ .kind = .character_right } },
+                4096,
+            ),
+        }
+
+        // Accepted: inserted, not sent; suggestion consumed.
+        try std.testing.expectEqualStrings("Commit.", app.input_runtime.edit_state.input.items);
+        try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
+    }
+}
+
+test "app_input_runtime typing hides a prompt suggestion and Esc dismisses it" {
+    const alloc = std.testing.allocator;
+    var app = try RoutingFakeApp.init(alloc);
+    defer app.deinit();
+
+    try app.input_runtime.edit_state.installSuggestion(alloc, "Commit.");
+    try feedRoutingBytes(&app, "x");
+    try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
+    try std.testing.expectEqualStrings("x", app.input_runtime.edit_state.input.items);
+
+    // Clearing the composer brings the hidden suggestion back.
+    try feedRoutingBytes(&app, "\x7f");
+    try std.testing.expectEqualStrings("Commit.", app.input_runtime.edit_state.suggestionText().?);
+
+    // Esc dismisses it for good.
+    try Runtime(RoutingFakeApp).handleByte(&app, 0x1b, 4096, 100);
+    try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
+    try std.testing.expect(app.input_runtime.edit_state.hiddenSuggestionText() == null);
+}
