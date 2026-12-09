@@ -226,6 +226,23 @@ pub fn Runtime(comptime App: type) type {
             );
         }
 
+        /// Inserts the visible ghost text into the composer without sending it,
+        /// and consumes the suggestion. False when none is visible.
+        fn acceptPromptSuggestion(app: *App, agent: *AppAgent, max_input_len: usize) !bool {
+            const suggestion = app.input_runtime.edit_state.suggestionText() orelse return false;
+            switch (try insertComposerSliceBounded(app, agent, suggestion, max_input_len, false)) {
+                .inserted => {},
+                .inactive => return false,
+                .limit_exceeded => {
+                    try input_limit_feedback.report(App, app, .composer, 1);
+                    return true;
+                },
+            }
+            app.input_runtime.edit_state.dismissSuggestion(app.alloc);
+            debug_trace.logf("session", "event=prompt_suggestion accepted", .{});
+            return true;
+        }
+
         pub fn clearPendingImages(app: *App, agent: *AppAgent) void {
             app.input_runtime.vertical_navigation.reset();
             app.input_runtime.entities.image_tokens.clearRetainingCapacity();
@@ -296,6 +313,10 @@ pub fn Runtime(comptime App: type) type {
                                         return;
                                     },
                                 }
+                            }
+                            if (!intent.extend_selection and try acceptPromptSuggestion(app, agent, max_input_len)) {
+                                app.shell.render_requests.request(.footer);
+                                return;
                             }
                             _ = app.input_runtime.moveInputCursor(intent);
                         },
@@ -1383,6 +1404,8 @@ pub fn Runtime(comptime App: type) type {
                                 }
                                 app.shell.render_requests.request(.footer);
                             }
+                        } else if (try acceptPromptSuggestion(app, agent, max_input_len)) {
+                            app.shell.render_requests.request(.footer);
                         }
                     }
                 },
@@ -2812,6 +2835,16 @@ pub fn Runtime(comptime App: type) type {
 
         fn resolveEscape(app: *App, agent: *AppAgent, was_cancel_pending: bool, now: i64) !void {
             if (try full_transcript_rt.routeAction(app, agent, .escape)) return;
+            // Esc drops a ghost-text suggestion for good, ahead of every other
+            // Esc meaning.
+            if (app.input_runtime.edit_state.suggestionText() != null or
+                app.input_runtime.edit_state.hiddenSuggestionText() != null)
+            {
+                app.input_runtime.edit_state.dismissSuggestion(app.alloc);
+                debug_trace.logf("session", "event=prompt_suggestion dismissed", .{});
+                app.shell.render_requests.request(.footer);
+                return;
+            }
             // Ahead of the prompts: the open agent list shows `agent` only as
             // a preview, and Esc goes back from it.
             if (try backAgentsMenu(app)) {
@@ -15765,8 +15798,10 @@ test "app_input_runtime typing hides a prompt suggestion and Esc dismisses it" {
     try feedRoutingBytes(&app, "\x7f");
     try std.testing.expectEqualStrings("Commit.", app.input_runtime.edit_state.suggestionText().?);
 
-    // Esc dismisses it for good.
+    // Esc dismisses it for good. A lone Esc byte stays pending in the
+    // decoder until the loop flushes it, which is what delivers .escape.
     try Runtime(RoutingFakeApp).handleByte(&app, 0x1b, 4096, 100);
+    try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
     try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
     try std.testing.expect(app.input_runtime.edit_state.hiddenSuggestionText() == null);
 }

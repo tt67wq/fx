@@ -230,6 +230,8 @@ pub const StartupState = struct {
     /// Resolved review-model override for automatic permission review. Owned;
     /// empty keeps the reviewer's compiled default.
     review_model: []u8 = &.{},
+    /// Resolved `prompt_suggestions.model`. Owned; null keeps ghost text off.
+    prompt_suggestion_model: ?[]u8 = null,
     first_call_tool_choice: types.ToolChoice = .auto,
     statusline_context: bool = false,
     statusline_session: bool = false,
@@ -254,6 +256,7 @@ pub const StartupState = struct {
         if (self.selected_model.len > 0) alloc.free(self.selected_model);
         if (self.configured_model.len > 0) alloc.free(self.configured_model);
         if (self.review_model.len > 0) alloc.free(self.review_model);
+        if (self.prompt_suggestion_model) |model| alloc.free(model);
         if (self.provider_order.len > 0) {
             for (self.provider_order) |slug| alloc.free(@constCast(slug));
             alloc.free(self.provider_order);
@@ -377,6 +380,13 @@ pub const StartupState = struct {
     pub fn takeReviewModel(self: *StartupState) []u8 {
         const value = self.review_model;
         self.review_model = &.{};
+        return value;
+    }
+
+    /// Moves the owned suggestion model out; caller owns the bytes.
+    pub fn takePromptSuggestionModel(self: *StartupState) ?[]u8 {
+        const value = self.prompt_suggestion_model;
+        self.prompt_suggestion_model = null;
         return value;
     }
 };
@@ -868,6 +878,7 @@ pub fn resolveSettings(alloc: Allocator, state: *StartupState, detailed: *const 
     state.theme = if (settings.theme) |value| try alloc.dupe(u8, value) else null;
     state.effort = settings.effort orelse .auto;
     state.review_model = try alloc.dupe(u8, settings.review_model orelse "");
+    state.prompt_suggestion_model = if (settings.prompt_suggestion_model) |model| try alloc.dupe(u8, model) else null;
     state.first_call_tool_choice = settings.first_call_tool_choice orelse .auto;
     state.provider_strict = settings.provider_strict orelse false;
     if (settings.provider_order) |order| {

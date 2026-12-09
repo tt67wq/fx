@@ -31,10 +31,41 @@ pub const State = struct {
     input: std.ArrayList(u8) = .empty,
     cursor: usize = 0,
     selection_anchor: ?usize = null,
+    /// Ghost text for the next prompt, owned here. It shows only while the
+    /// composer is empty, so typing hides it without losing it.
+    suggestion: ?[]u8 = null,
 
     pub fn deinit(self: *State, alloc: Allocator) void {
+        self.dismissSuggestion(alloc);
         self.input.deinit(alloc);
         self.* = .{};
+    }
+
+    /// Installs ghost text into an empty composer; a non-empty composer
+    /// refuses it.
+    pub fn installSuggestion(self: *State, alloc: Allocator, text: []const u8) Allocator.Error!void {
+        if (self.input.items.len != 0) return;
+        const owned = try alloc.dupe(u8, text);
+        self.dismissSuggestion(alloc);
+        self.suggestion = owned;
+    }
+
+    /// The ghost text an empty composer shows.
+    pub fn suggestionText(self: *const State) ?[]const u8 {
+        if (self.input.items.len != 0) return null;
+        return self.suggestion;
+    }
+
+    /// The ghost text a non-empty composer hides but keeps.
+    pub fn hiddenSuggestionText(self: *const State) ?[]const u8 {
+        if (self.input.items.len == 0) return null;
+        return self.suggestion;
+    }
+
+    /// Drops the ghost text for good.
+    pub fn dismissSuggestion(self: *State, alloc: Allocator) void {
+        if (self.suggestion) |owned| alloc.free(owned);
+        self.suggestion = null;
     }
 
     pub fn setText(self: *State, alloc: Allocator, text: []const u8) Allocator.Error!void {

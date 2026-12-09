@@ -582,6 +582,7 @@ pub fn Runtime(comptime App: type) type {
             agent.effort = startup.effort;
             if (comptime @hasField(App, "instances")) try app.instances.seed.captureAgent(app.alloc, agent, permission_mode);
             if (comptime @hasField(App, "review_model")) app.review_model = startup.takeReviewModel();
+            if (comptime @hasField(App, "prompt_suggestion_model")) app.prompt_suggestion_model = startup.takePromptSuggestionModel();
             app.shell.setCommandOutputRenderPolicy(
                 app_render_runtime.Runtime(App).shellStyles(),
             );

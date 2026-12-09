@@ -44,6 +44,7 @@ const captured_command = @import("../tooling/captured_command.zig");
 const tool_result_errors = @import("../tooling/tool_result_errors.zig");
 const session_display_metadata = @import("../session/session_display_metadata.zig");
 const session_title_generation = @import("../session/session_title_generation.zig");
+const prompt_suggestion = @import("../session/prompt_suggestion.zig");
 const session_adapter = @import("../session/session_adapter.zig");
 const session_store = @import("../session/session_store.zig");
 const session_catalog_cache = @import("../session/session_catalog_cache.zig");
@@ -1757,6 +1758,12 @@ pub fn Runtime(comptime App: type) type {
             if (comptime agents.hasAgentField(App, "child_run")) {
                 @import("app_agents_runtime.zig").Runtime(App).commitChildTurn(app, agent, finished);
             }
+            // The reply is in the session only now, so this is where a
+            // completed turn of the agent on screen can suggest the next
+            // prompt. Only the interactive app runs this path.
+            if (finished.terminal_outcome == .completed and agent == agents.screenAgentOf(app)) {
+                maybeStartPromptSuggestion(app, agent, true);
+            }
         }
 
         pub fn appendHistoryTurnForVisualEpoch(
@@ -2294,6 +2301,70 @@ pub fn Runtime(comptime App: type) type {
             try setCachedSessionTitle(app, agent, title);
             invalidateSessionPickerCaches(agent);
             debug_trace.logf("session", "event=title_generation_apply result=installed session={s}", .{task.session_id});
+            return true;
+        }
+
+        /// Starts background next-prompt suggestion generation for a completed
+        /// turn. Fire-and-forget: every gate failure is a silent no-op. The
+        /// generated suggestion is applied by `pollPromptSuggestion`.
+        /// `interactive_tui` is the caller's: print and JSON runs never start one.
+        pub fn maybeStartPromptSuggestion(app: *App, agent: *AppAgent, interactive_tui: bool) void {
+            if (comptime !@hasField(App, "prompt_suggestion_model")) return;
+            if (comptime !agents.hasAgentField(App, "session")) return;
+            if (comptime !@hasField(App, "auth")) return;
+            if (comptime !@hasDecl(App, "agentStreamProvider")) return;
+
+            const model = app.prompt_suggestion_model orelse return;
+            const reply = agent.session.lastAssistantReply() orelse return;
+            const source_tail = prompt_suggestion.sourceTail(reply) orelse return;
+            if (!prompt_suggestion.shouldGenerate(.{
+                .model_configured = true,
+                .turn_completed = true,
+                .editor_empty = app.input_runtime.edit_state.input.items.len == 0,
+                .interactive_tui = interactive_tui,
+                .task_running = app.input_runtime.prompt_suggestion_task != null,
+            })) return;
+            const credential = app.auth.gatewayCredential() orelse return;
+
+            const task = prompt_suggestion.Task.create(.{
+                .session_id = activeSessionId(agent) orelse "",
+                .model = model,
+                .source_tail = source_tail,
+                .api_key = credential.api_key,
+                .gateway_team = credential.gateway_team,
+                .account_id = app.auth.accountId(),
+                .credential_source = credential.source,
+                .stream_provider = app.agentStreamProvider(),
+            }) catch |err| {
+                debug_trace.logf("session", "event=prompt_suggestion result=unavailable reason=create err={s}", .{@errorName(err)});
+                return;
+            };
+            task.spawn() catch |err| {
+                debug_trace.logf("session", "event=prompt_suggestion result=unavailable reason=spawn err={s}", .{@errorName(err)});
+                task.destroy();
+                return;
+            };
+            app.input_runtime.prompt_suggestion_task = task;
+        }
+
+        /// Applies a finished background suggestion on the main loop. Returns
+        /// true when the composer gained ghost text.
+        pub fn pollPromptSuggestion(app: *App, agent: *AppAgent) !bool {
+            if (comptime !@hasField(App, "prompt_suggestion_model")) return false;
+            const task = app.input_runtime.prompt_suggestion_task;
+            // A new turn drops the ghost text and cancels a result in flight.
+            if (agent.stream.active) {
+                app.input_runtime.edit_state.dismissSuggestion(app.alloc);
+                if (task) |running| running.cancel();
+            }
+            const finished = task orelse return false;
+            if (!finished.isDone()) return false;
+            app.input_runtime.prompt_suggestion_task = null;
+            defer finished.destroy();
+            if (agent.stream.active) return false;
+            const suggestion = finished.takeSuggestion() orelse return false;
+            defer std.heap.c_allocator.free(suggestion);
+            try app.input_runtime.edit_state.installSuggestion(app.alloc, suggestion);
             return true;
         }
 
@@ -10038,4 +10109,115 @@ test "a failed history delivery is kept for shutdown, and later turns still save
     var restored = try reopenSaved(&app);
     defer restored.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), restored.history.len);
+}
+
+const PromptSuggestionFakeApp = struct {
+    alloc: Allocator,
+    prompt_suggestion_model: ?[]u8 = null,
+    input_runtime: core_input_runtime.Runtime = .{},
+    main_agent: struct {
+        session: session_runtime.SessionRuntime = .{ .max_history_turns = 8 },
+        session_persistence: Persistence = .{},
+        stream: types.StreamState = .{},
+    } = .{},
+    auth: TitleGenerationFakeApp.TitleTestAuth = .{},
+    stream_content: []const u8 = "Commit.",
+
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
+    }
+
+    pub fn agentStreamProvider(self: *PromptSuggestionFakeApp) @import("../agent/stream_provider.zig").Provider {
+        return .{ .context = self, .stream_fn = suggestionStream };
+    }
+
+    fn suggestionStream(raw: ?*anyopaque, _: Allocator, request: @import("../agent/stream_provider.zig").ModelRequest) anyerror!@import("../agent/stream_provider.zig").Result {
+        const self: *PromptSuggestionFakeApp = @ptrCast(@alignCast(raw.?));
+        try std.testing.expectEqualStrings("test/suggest-model", request.model);
+        try std.testing.expectEqualStrings("Should I commit?", request.messages[0].content.?);
+        try request.admission.admit();
+        return .{ .completed = .{ .completion = .{
+            .content = self.stream_content,
+            .finish_reason = .stop,
+        }, .ownership = .borrowed } };
+    }
+
+    fn deinit(self: *PromptSuggestionFakeApp) void {
+        self.input_runtime.deinit(self.alloc);
+        self.agent().session.deinit(self.alloc);
+        self.agent().session_persistence.deinit(self.alloc);
+        if (self.prompt_suggestion_model) |model| self.alloc.free(model);
+    }
+
+    fn appendReply(self: *PromptSuggestionFakeApp, reply: []const u8) !void {
+        try self.agent().session.appendHistoryEntry(self.alloc, .{ .assistant = .{
+            .user = .{ .text = @constCast("what now?") },
+            .assistant = @constCast(reply),
+            .execution = .{},
+        } });
+    }
+};
+
+test "prompt suggestion generation installs ghost text into an empty composer" {
+    const alloc = std.testing.allocator;
+    var app: PromptSuggestionFakeApp = .{ .alloc = alloc, .prompt_suggestion_model = try alloc.dupe(u8, "test/suggest-model") };
+    defer app.deinit();
+    try app.appendReply("Should I commit?");
+
+    Runtime(PromptSuggestionFakeApp).maybeStartPromptSuggestion(&app, (&app).agent(), true);
+    try std.testing.expect(app.input_runtime.prompt_suggestion_task != null);
+
+    var waited_ms: i64 = 0;
+    while (app.input_runtime.prompt_suggestion_task != null) {
+        if (waited_ms > 10_000) return error.PromptSuggestionTimedOut;
+        io_mod.sleep(10 * std.time.ns_per_ms);
+        waited_ms += 10;
+        _ = try Runtime(PromptSuggestionFakeApp).pollPromptSuggestion(&app, (&app).agent());
+    }
+
+    try std.testing.expectEqualStrings("Commit.", app.input_runtime.edit_state.suggestionText().?);
+    // Ghost text never occupies the composer.
+    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
+}
+
+test "prompt suggestion generation stays off without a model, a completed turn gate, or an empty composer" {
+    const alloc = std.testing.allocator;
+
+    // No model configured.
+    var off: PromptSuggestionFakeApp = .{ .alloc = alloc };
+    defer off.deinit();
+    try off.appendReply("Should I commit?");
+    Runtime(PromptSuggestionFakeApp).maybeStartPromptSuggestion(&off, (&off).agent(), true);
+    try std.testing.expect(off.input_runtime.prompt_suggestion_task == null);
+
+    var app: PromptSuggestionFakeApp = .{ .alloc = alloc, .prompt_suggestion_model = try alloc.dupe(u8, "test/suggest-model") };
+    defer app.deinit();
+    try app.appendReply("Should I commit?");
+
+    // A non-interactive run never starts one.
+    Runtime(PromptSuggestionFakeApp).maybeStartPromptSuggestion(&app, (&app).agent(), false);
+    try std.testing.expect(app.input_runtime.prompt_suggestion_task == null);
+
+    // A composer that already holds text refuses it.
+    try app.input_runtime.edit_state.insertSlice(alloc, "x");
+    Runtime(PromptSuggestionFakeApp).maybeStartPromptSuggestion(&app, (&app).agent(), true);
+    try std.testing.expect(app.input_runtime.prompt_suggestion_task == null);
+
+    // An agent without a reply to work from starts nothing.
+    var silent: PromptSuggestionFakeApp = .{ .alloc = alloc, .prompt_suggestion_model = try alloc.dupe(u8, "test/suggest-model") };
+    defer silent.deinit();
+    Runtime(PromptSuggestionFakeApp).maybeStartPromptSuggestion(&silent, (&silent).agent(), true);
+    try std.testing.expect(silent.input_runtime.prompt_suggestion_task == null);
+}
+
+test "a new turn drops installed ghost text" {
+    const alloc = std.testing.allocator;
+    var app: PromptSuggestionFakeApp = .{ .alloc = alloc, .prompt_suggestion_model = try alloc.dupe(u8, "test/suggest-model") };
+    defer app.deinit();
+    try app.input_runtime.edit_state.installSuggestion(alloc, "Commit.");
+
+    app.agent().stream.active = true;
+    try std.testing.expect(!try Runtime(PromptSuggestionFakeApp).pollPromptSuggestion(&app, (&app).agent()));
+    try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
+    try std.testing.expect(app.input_runtime.edit_state.hiddenSuggestionText() == null);
 }

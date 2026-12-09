@@ -198,6 +198,165 @@ pub fn run(alloc: Allocator, request: Request) !Outcome {
 
 fn ignoreEvent(_: *anyopaque, _: stream_provider.Event) void {}
 
+/// One background suggestion call with owned inputs. The thread is bounded by
+/// `default_timeout_ms`; `destroy` cancels, joins, and frees, so it is safe
+/// before `spawn` returns and after completion. All fields are written before
+/// `done` is published and read after it (or after join).
+pub const Task = struct {
+    /// Terminal state of the attempt, readable once `done` is set.
+    pub const Status = enum { pending, generated, unavailable };
+
+    /// Borrowed; a caller installing this must join the task before releasing it.
+    observer: ?*observation.Observer = null,
+    thread: ?std.Thread = null,
+    done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    cancel_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    session_id: []u8,
+    model: []u8,
+    source_tail: []u8,
+    api_key: ?[]u8 = null,
+    gateway_team: ?[]u8 = null,
+    account_id: ?[]u8 = null,
+    credential_source: ?types.CredentialSource = null,
+    stream_provider: stream_provider.Provider,
+    suggestion: ?[]u8 = null,
+    failure: ?anyerror = null,
+    started_at_ms: i64 = 0,
+    finished_at_ms: i64 = 0,
+    status: Status = .pending,
+    /// Set when status == .unavailable; both are static and never freed.
+    failure_reason: ?FailureReason = null,
+    failure_detail: []const u8 = "",
+
+    pub const Init = struct {
+        observer: ?*observation.Observer = null,
+        session_id: []const u8,
+        model: []const u8,
+        source_tail: []const u8,
+        api_key: ?[]const u8 = null,
+        gateway_team: ?[]const u8 = null,
+        account_id: ?[]const u8 = null,
+        credential_source: ?types.CredentialSource = null,
+        stream_provider: stream_provider.Provider,
+    };
+
+    /// Copies every input; the task owns its copies. Uses c_allocator because
+    /// the task outlives the caller's scope and is joined from any surface.
+    pub fn create(init: Init) !*Task {
+        const alloc = std.heap.c_allocator;
+        const session_id = try alloc.dupe(u8, init.session_id);
+        errdefer alloc.free(session_id);
+        const model = try alloc.dupe(u8, init.model);
+        errdefer alloc.free(model);
+        const source_tail = try alloc.dupe(u8, init.source_tail);
+        errdefer alloc.free(source_tail);
+        const api_key: ?[]u8 = if (init.api_key) |value| try alloc.dupe(u8, value) else null;
+        errdefer if (api_key) |value| alloc.free(value);
+        const gateway_team: ?[]u8 = if (init.gateway_team) |value| try alloc.dupe(u8, value) else null;
+        errdefer if (gateway_team) |value| alloc.free(value);
+        const account_id: ?[]u8 = if (init.account_id) |value| try alloc.dupe(u8, value) else null;
+        errdefer if (account_id) |value| alloc.free(value);
+
+        const task = try alloc.create(Task);
+        task.* = .{
+            .observer = init.observer,
+            .session_id = session_id,
+            .model = model,
+            .source_tail = source_tail,
+            .api_key = api_key,
+            .gateway_team = gateway_team,
+            .account_id = account_id,
+            .credential_source = init.credential_source,
+            .stream_provider = init.stream_provider,
+        };
+        return task;
+    }
+
+    pub fn spawn(self: *Task) !void {
+        self.started_at_ms = io_mod.milliTimestamp();
+        self.thread = try std.Thread.spawn(.{}, threadMain, .{self});
+    }
+
+    pub fn isDone(self: *const Task) bool {
+        return self.done.load(.acquire);
+    }
+
+    /// Joins the worker thread once; bounded by the task deadline from spawn.
+    /// Clears the handle so `destroy` never double-joins.
+    pub fn join(self: *Task) void {
+        if (self.thread) |thread| {
+            thread.join();
+            self.thread = null;
+        }
+    }
+
+    pub fn cancel(self: *Task) void {
+        self.cancel_requested.store(true, .release);
+    }
+
+    /// Cancels, joins, frees every owned copy, and destroys the task.
+    pub fn destroy(self: *Task) void {
+        self.cancel();
+        if (self.thread) |thread| thread.join();
+        const alloc = std.heap.c_allocator;
+        alloc.free(self.session_id);
+        alloc.free(self.model);
+        alloc.free(self.source_tail);
+        if (self.api_key) |key| {
+            std.crypto.secureZero(u8, key);
+            alloc.free(key);
+        }
+        if (self.gateway_team) |team| alloc.free(team);
+        if (self.account_id) |id| alloc.free(id);
+        if (self.suggestion) |suggestion| alloc.free(suggestion);
+        alloc.destroy(self);
+    }
+
+    /// Takes the finished suggestion out of the task; caller owns it.
+    pub fn takeSuggestion(self: *Task) ?[]u8 {
+        const suggestion = self.suggestion orelse return null;
+        self.suggestion = null;
+        return suggestion;
+    }
+
+    fn threadMain(self: *Task) void {
+        defer self.done.store(true, .release);
+        const alloc = std.heap.c_allocator;
+        const outcome = run(alloc, .{
+            .observer = self.observer,
+            .stream_provider = self.stream_provider,
+            .model = self.model,
+            .api_key = self.api_key orelse "",
+            .credential_source = self.credential_source,
+            .account_id = self.account_id,
+            .gateway_team = self.gateway_team,
+            .session_id = self.session_id,
+            .source_tail = self.source_tail,
+            .cancel_flag = &self.cancel_requested,
+        }) catch |err| {
+            self.failure = err;
+            self.status = .unavailable;
+            self.failure_detail = @errorName(err);
+            self.finished_at_ms = io_mod.milliTimestamp();
+            debug_trace.logf("session", "event=prompt_suggestion result=unavailable session={s} err={s}", .{ self.session_id, @errorName(err) });
+            return;
+        };
+        switch (outcome) {
+            .generated => |suggestion| {
+                self.suggestion = suggestion;
+                self.status = .generated;
+                debug_trace.logf("session", "event=prompt_suggestion generated session={s}", .{self.session_id});
+            },
+            .unavailable => |failure| {
+                self.status = .unavailable;
+                self.failure_reason = failure.reason;
+                self.failure_detail = failure.detail;
+            },
+        }
+        self.finished_at_ms = io_mod.milliTimestamp();
+    }
+};
+
 test "shouldGenerate requires a configured model, a completed turn, and an empty interactive composer" {
     const base = Gate{
         .model_configured = true,
@@ -385,4 +544,82 @@ test "run honors an already-set cancel flag" {
         },
         .unavailable => |failure| try std.testing.expectEqual(FailureReason.cancelled, failure.reason),
     }
+}
+
+test "Task owns copies of its inputs and destroy is safe before spawn" {
+    const Fake = struct {
+        fn stream(_: ?*anyopaque, _: Allocator, request: stream_provider.ModelRequest) anyerror!stream_provider.Result {
+            try request.admission.admit();
+            return .{ .failed = .{ .kind = .rate_limited } };
+        }
+    };
+    var session_buf = [_]u8{ 's', 'e', 's', 's' };
+    var model_buf = [_]u8{ 't', 'e', 's', 't' };
+    var tail_buf = [_]u8{ 't', 'a', 'i', 'l' };
+    const task = try Task.create(.{
+        .session_id = &session_buf,
+        .model = &model_buf,
+        .source_tail = &tail_buf,
+        .api_key = "key",
+        .stream_provider = .{ .stream_fn = Fake.stream },
+    });
+    defer task.destroy();
+
+    @memset(&session_buf, 'x');
+    try std.testing.expectEqualStrings("sess", task.session_id);
+    try std.testing.expectEqualStrings("test", task.model);
+    try std.testing.expectEqualStrings("tail", task.source_tail);
+    try std.testing.expectEqualStrings("key", task.api_key.?);
+    try std.testing.expectEqual(Task.Status.pending, task.status);
+    try std.testing.expect(!task.isDone());
+}
+
+test "Task spawns, joins, and hands the generated suggestion to the caller" {
+    const Fake = struct {
+        fn stream(_: ?*anyopaque, _: Allocator, request: stream_provider.ModelRequest) anyerror!stream_provider.Result {
+            try request.admission.admit();
+            return .{ .completed = .{ .completion = .{
+                .content = "\"Commit.\"",
+                .finish_reason = .stop,
+            }, .ownership = .borrowed } };
+        }
+    };
+    const task = try Task.create(.{
+        .session_id = "sess",
+        .model = "test/suggest",
+        .source_tail = "Should I commit?",
+        .api_key = "key",
+        .stream_provider = .{ .stream_fn = Fake.stream },
+    });
+    defer task.destroy();
+    try task.spawn();
+    task.join();
+
+    try std.testing.expect(task.isDone());
+    try std.testing.expectEqual(Task.Status.generated, task.status);
+    const suggestion = task.takeSuggestion().?;
+    defer std.heap.c_allocator.free(suggestion);
+    try std.testing.expectEqualStrings("Commit.", suggestion);
+    try std.testing.expect(task.takeSuggestion() == null);
+}
+
+test "Task destroy cancels and joins a running attempt" {
+    const Fake = struct {
+        fn stream(_: ?*anyopaque, _: Allocator, request: stream_provider.ModelRequest) anyerror!stream_provider.Result {
+            try request.admission.admit();
+            return .{ .completed = .{ .completion = .{
+                .content = "Commit.",
+                .finish_reason = .stop,
+            }, .ownership = .borrowed } };
+        }
+    };
+    const task = try Task.create(.{
+        .session_id = "sess",
+        .model = "test/suggest",
+        .source_tail = "Should I commit?",
+        .api_key = "key",
+        .stream_provider = .{ .stream_fn = Fake.stream },
+    });
+    try task.spawn();
+    task.destroy();
 }

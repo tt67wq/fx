@@ -2175,6 +2175,11 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
         target.review_model = value;
         incoming.review_model = null;
     }
+    if (incoming.prompt_suggestion_model) |value| {
+        if (target.prompt_suggestion_model) |old| alloc.free(old);
+        target.prompt_suggestion_model = value;
+        incoming.prompt_suggestion_model = null;
+    }
 
     if (incoming.statusline_context) |value| target.statusline_context = value;
     if (incoming.statusline_session) |value| target.statusline_session = value;
@@ -5138,9 +5143,16 @@ test "the settings list gives the types, values, and bounds the settings parser 
         // the workspace map, retired keys, and `$schema`, which editors read.
         if (key.workspace_only or key.kind == .workspaces or key.where == .retired or key.where == .editor) continue;
         const layer: SettingsLayer = if (key.where == .project_safe) .project else .profile;
+        // A switches group's first child decides what a wrong and a right value
+        // look like; a group that lists no kinds has only switches.
+        const child_kind: settings_keys.Kind = if (key.child_kinds.len > 0) key.child_kinds[0] else .boolean;
+        const child_is_string = child_kind == .string or child_kind == .string_or_null;
         const wrong = switch (key.kind) {
             .string, .string_or_null => try alloc.dupe(u8, "5"),
-            .switches => try alloc.print("{{\"{s}\": \"wrong\"}}", .{key.children[0]}),
+            .switches => if (child_is_string)
+                try alloc.print("{{\"{s}\": 5}}", .{key.children[0]})
+            else
+                try alloc.print("{{\"{s}\": \"wrong\"}}", .{key.children[0]}),
             .refused => try alloc.dupe(u8, "true"),
             else => try alloc.dupe(u8, "\"wrong\""),
         };
@@ -5155,7 +5167,10 @@ test "the settings list gives the types, values, and bounds the settings parser 
                 .string => try alloc.print("\"{s}\"", .{if (key.values.len > 0) key.values[0] else "dark"}),
                 .string_or_null => try alloc.dupe(u8, "\"auto\""),
                 .strings => try alloc.dupe(u8, "[]"),
-                .switches => try alloc.print("{{\"{s}\": true}}", .{key.children[0]}),
+                .switches => if (child_is_string)
+                    try alloc.print("{{\"{s}\": \"dark\"}}", .{key.children[0]})
+                else
+                    try alloc.print("{{\"{s}\": true}}", .{key.children[0]}),
                 else => try alloc.dupe(u8, "{}"),
             };
             defer alloc.free(right);

@@ -776,6 +776,10 @@ pub fn Runtime(comptime App: type) type {
                 .file_completions_failed = file_view.status == .unavailable,
                 .inline_completion_suffix = if (inline_completion) |completion|
                     completion.suffix()
+                else if (app.input_runtime.edit_state.suggestionText()) |suggestion|
+                    // An empty composer's ghost text, dim like an inline
+                    // completion.
+                    suggestion
                 else
                     "",
                 .auth_picker = app.auth.pickerView(),

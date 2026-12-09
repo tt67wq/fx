@@ -18,6 +18,7 @@ const composer_history = @import("composer_history.zig");
 const composer_stash = @import("composer_stash.zig");
 const edit_history = @import("edit_history.zig");
 const editor_state = @import("editor_state.zig");
+const prompt_suggestion = @import("../session/prompt_suggestion.zig");
 const gesture_state = @import("gesture_state.zig");
 const horizontal_navigation = @import("horizontal_navigation.zig");
 const input_action = @import("input_action.zig");
@@ -57,6 +58,9 @@ pub const Runtime = struct {
     /// catalog's query box, then for its inline effort and fast stages. Holds
     /// the draft the composer is restored to when that flow ends.
     model_picker_draft: ?composer_stash.State = null,
+    /// The next-prompt suggestion generation in flight, owned here and
+    /// harvested by the app's main loop.
+    prompt_suggestion_task: ?*prompt_suggestion.Task = null,
 
     pub fn initInto(self: *Runtime) void {
         const runtime_info = @typeInfo(Runtime).@"struct";
@@ -80,6 +84,7 @@ pub const Runtime = struct {
         self.kill_ring.deinit(alloc);
         self.edit_history.deinit(alloc);
         if (self.model_picker_draft) |*draft| draft.deinit(alloc);
+        if (self.prompt_suggestion_task) |task| task.destroy();
     }
 
     pub fn composerStashView(self: *Runtime) composer_stash.State.ComposerView {

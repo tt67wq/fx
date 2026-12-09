@@ -587,6 +587,9 @@ const App = struct {
     /// Resolved `session_titles` preference: generate a model-written session
     /// title from the first prompt of a fresh session.
     session_title_generation: bool = true,
+    /// Resolved `prompt_suggestions.model`: the model that writes next-prompt
+    /// ghost text; null keeps the feature off. Owned.
+    prompt_suggestion_model: ?[]u8 = null,
     /// Resolved `response_language` preference: accept a root turn's reply
     /// only in the prompt's language.
     enforce_response_language: bool = true,
@@ -1039,6 +1042,7 @@ const App = struct {
         self.workspace_identity.deinit(self.alloc);
         if (self.workspace_root.len > 0) self.alloc.free(self.workspace_root);
         if (self.review_model.len > 0) self.alloc.free(self.review_model);
+        if (self.prompt_suggestion_model) |model| self.alloc.free(model);
         shutdown_trace.mark("complete");
         if (was_interactive) app_lifecycle.writeLastShutdownReport(self.alloc, &shutdown_trace);
     }
@@ -3239,6 +3243,9 @@ const App = struct {
 
         try SessionAppRuntime.pollSessionPicker(self, self.screenAgent());
         if (try SessionAppRuntime.pollSessionTitleGeneration(self, self.screenAgent())) {
+            RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
+        }
+        if (try SessionAppRuntime.pollPromptSuggestion(self, self.screenAgent())) {
             RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
         }
         if (self.shell.transcript_archive_request) |back| {
