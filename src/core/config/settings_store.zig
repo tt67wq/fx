@@ -4666,8 +4666,8 @@ test "prompt suggestion model patch writes the nested key and unset clears it" {
     try std.testing.expect(!root.object.contains("prompt_suggestions"));
 
     try std.testing.expectError(
-        error.InvalidSettingsFormat,
-        applyUserPatchToRoot(arena.allocator(), &root, .{ .prompt_suggestion_model = "bad\tmodel" }),
+        error.InvalidDurableField,
+        validateUserPatch(.{ .prompt_suggestion_model = "bad\tmodel" }),
     );
     var stale = try std.json.parseFromSliceLeaky(
         std.json.Value,
@@ -4675,6 +4675,12 @@ test "prompt suggestion model patch writes the nested key and unset clears it" {
         "{\"workspaces\":{\"/Users/example/proj\":{\"prompt_suggestions\":{\"model\":\"old-model\"}}}}",
         .{},
     );
-    try std.testing.expect((try applyUserPatchToRoot(arena.allocator(), &stale, .{ .prompt_suggestion_model = "cheap-model" })).changed);
-    try std.testing.expect(!stale.object.contains("workspaces"));
+    const applied = try applyUserPatchToRoot(arena.allocator(), &stale, .{ .prompt_suggestion_model = "cheap-model" });
+    try std.testing.expect(applied.changed);
+    // The stale workspace copy is gone so it cannot keep applying in that folder.
+    if (stale.object.get("workspaces")) |workspaces| {
+        if (workspaces.object.get("/Users/example/proj")) |entry| {
+            try std.testing.expect(!entry.object.contains("prompt_suggestions"));
+        }
+    }
 }

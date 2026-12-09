@@ -956,8 +956,15 @@ test "fx config set writes each key with the type the settings list gives it" {
         errdefer std.debug.print("key {s}\n", .{path});
         const dot = comptime std.mem.findScalar(u8, path, '.');
         const key = settings_keys.find(path[0 .. dot orelse path.len]).?;
-        // Every child of an object setting is a switch.
-        const kind: settings_keys.Kind = if (dot != null) .boolean else key.kind;
+        // A child takes its declared kind; switches children default to bool.
+        const kind: settings_keys.Kind = if (dot != null) blk: {
+            const child = path[dot.? + 1 ..];
+            for (key.children, 0..) |name, i| {
+                if (std.mem.eql(u8, name, child))
+                    break :blk if (i < key.child_kinds.len) key.child_kinds[i] else .boolean;
+            }
+            break :blk .boolean;
+        } else key.kind;
         var buffer: [32]u8 = undefined;
         const sample: []const u8 = switch (kind) {
             .boolean => "true",
