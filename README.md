@@ -2,7 +2,7 @@
 
 fx is a terminal coding agent. It reads your workspace, plans, edits files, runs commands, and verifies its own work, with permission checks on every sensitive action.
 
-This is a fork of [vercel-labs/fx](https://github.com/vercel-labs/fx). It adds a JavaScript sandbox for multi-step tool work and an optional shell output-compression hook, and drops the embedding surfaces the upstream carries for external hosts. fx here runs as a terminal application only.
+This is a fork of [vercel-labs/fx](https://github.com/vercel-labs/fx). It adds a JavaScript sandbox for multi-step tool work, an optional shell output-compression hook, opt-in ghost-text suggestions for your next prompt, and a few session controls (an absolute compaction cap, a model-side context status line, and a reply-language switch), and drops the embedding surfaces the upstream carries for external hosts. fx here runs as a terminal application only.
 
 ## Codemode (experimental)
 
@@ -38,6 +38,27 @@ Like codemode, rtk is off by default:
   }
 }
 ```
+
+## Next-prompt suggestions (opt-in)
+
+After a turn finishes normally, fx can ask a small model for your likely next prompt and show it as dim ghost text in the empty composer. Press Tab or Right Arrow to insert the suggestion without sending it; Esc dismisses it, and typing hides it. Tab keeps its existing meanings first: menus, completions, and inline completion all win over accepting a suggestion.
+
+The feature is off until you pick a model, and the model ID uses the same bare form as `FX_MODEL` (no provider prefix):
+
+```bash
+fx config set prompt_suggestions.model <model-id>
+fx config unset prompt_suggestions.model   # turn it off
+```
+
+The request sends only a fixed instruction plus the tail of the last assistant message (at most 8000 bytes), never tool results or file contents, and allows 64 output tokens within a 20 second budget. Pick a cheap non-reasoning model: a reasoning model can spend the whole budget thinking and produce no visible suggestion. When the model answers NONE, the budget runs out, or the request fails, fx stays silent; `FX_TRACE=1 FX_TRACE_SCOPES=session` logs each outcome as a `prompt_suggestion` event in `~/.fx/logs/trace.log`.
+
+## Session controls
+
+Two profile settings and one automatic behavior added in this fork:
+
+* `auto_compact_tokens` caps where automatic compaction starts, regardless of the model's window size: `fx config set auto_compact_tokens 300000` or `FX_AUTO_COMPACT_TOKENS`. fx compacts at the lower of this cap and the percentage-based point, so long sessions on large-window models compact earlier. Values below 50000 are refused; 0 keeps the percentage-based behavior.
+* `response_language` controls the reply-language guard. With the default on, fx asks the model to answer in the language of your prompt and retries once when a reply comes back in a different language; a second mismatch fails the turn. `fx config set response_language false` accepts replies in any language.
+* Once a turn's input reaches a quarter of the compaction point, the turn's first model request carries one `[fx] context N / M tokens (P%)` status line built from the same calibration the footer reads, so the model sees the context pressure you see. The line is never saved into history and never replays into later turns; below the threshold or after a model change the turn stays silent. This behavior has no switch.
 
 ## Differences from upstream
 
