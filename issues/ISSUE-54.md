@@ -1,6 +1,6 @@
 # ISSUE-54: prompt_suggestions 对自定义 provider（auth:none 连接）永远不生效（ISSUE-51 落地偏差）
 
-状态: open（先记录，用户 2026-12-09 拍板暂不改代码）
+状态: open（先记录，用户 2026-12-09 拍板暂不改代码；2026-12-11 复核发现核心前提不成立，见文末）
 优先级: P2（opt-in 功能对自定义连接用户静默失效，与 ISSUE-51 口径冲突）
 来源: 用户实配 prompt_suggestions.model 后 ghost text 不出现，本地排查定位
 
@@ -45,3 +45,20 @@ src/core/app/app_session_runtime.zig:2327
 ## 记录（2026-12-09）
 
 - 排查中将配置值从带前缀的 magpie/deepseek-flash 修正为裸 ID deepseek/deepseek-flash（按 ISSUE-51 使用口径），修正本身不改变当前症状（gate 在前）
+
+## 复核（2026-12-11，conductor）
+
+核心断言「自定义连接不产生 selected_credential、gate 必死」在当前 main 上不成立：
+
+- `credentials.resolveForProvider`（src/core/auth/credentials.zig:360-368）对 `.configured` provider 显式返回凭证：auth:none → token ""、source .configured；bearer → 读 env。启动路径 `loadStartupStateWithKeychainRead`（app_lifecycle.zig:824）与 deferred 路径（app_bootstrap_runtime.zig:324）都走它，随后 `adoptCredential` 进 selected_credential
+- `gatewayCredentialAt`（auth_runtime.zig:1911）对 .configured 无额外门槛：needsRefreshAt 恒 false、fx_login team 检查不适用，空 token 原样返回
+- 真机证据（本机正是 auth:none magpie 自定义连接，fx status auth=configured provider）：trace.log 有完整 `prompt_suggestion generated → accepted` 链（2026-12-10 tmux 复现）；ghost text 实际显示并 Tab 接受
+- 「没出 suggestion」的真实根因已另行定位：模型对报告型结尾回 NONE 拒答（该 session turn 85 重放 3/3 NONE），属设计内静默，与本 issue 的 gate 无关
+
+仍然成立的残余点（若重开按此缩窄）：
+
+1. gate 失败路径零 trace：`gatewayCredential() orelse return`（app_session_runtime.zig:2327、title 同 :2226）静默无痕，排查成本高——补一条 unavailable trace 约 4 行
+2. config set 不预检模型 ID：带连接前缀的值到请求时才 provider_error 静默降级（讨论轮问题 5 仍有效）
+3. title generation 是否同样可用未单独真机验证（同一条凭证路径，推断可用）
+
+结论建议：按「前提不成立」归档，或缩窄为上述 1+2 的小修（合计 ~30 行）。待用户拍板。

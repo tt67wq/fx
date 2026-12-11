@@ -45,3 +45,13 @@ reasoning 内容已经流过 fx 的全链路，但用户看不到：协议层解
 ## 记录（2026-12-09）
 
 - 仅记录未实现。排查 ISSUE-54 时顺带确认链路现状：解析与事件层已有，缺 UI 渲染 + 持久化 + 设置键三截
+
+## 复核（2026-12-11，conductor）
+
+锚点全部核实，且比原记录更「半成品」：
+
+- `push_reasoning_delta` hook（deps.zig:266）全仓库无任何赋值方——只有声明和 assistant_stream.zig:262 的调用点，UI/app 侧零接线。展示功能要自己接这个 hook，不是「已有事件等消费」而是「预留了插口没人插」
+- reasoning 文本在协议层确实完整解析（chat_completions_protocol.zig:733/1042），token 进度已消费 reasoning 字节数（assistant_stream.zig:258 consumeReasoning），所以「转圈时的 thinking 计数」是真的，缺的只是文本展示
+- UI/transcript 目录 grep reasoning 零命中；session log 无持久化——与原文一致
+
+量级判断（供讨论轮参考，未实现）：最小版 = hook 接线 + transcript 一种展示形态 + 设置键，估 150-300 行；持久化/resume/折叠交互是第二档，先不做。deepseek-reasoner 真实场景成立（用户当前模型池含 reasoning 模型）。
