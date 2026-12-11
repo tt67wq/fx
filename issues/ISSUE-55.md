@@ -1,6 +1,6 @@
 # ISSUE-55: TUI 展示模型 thinking/reasoning 过程
 
-状态: open（2026-12-11 用户拍板开 conductor 讨论轮 T-55：正方 fx-pi1 最小设计 / 反方 fx-pi2 压价审查，已派发待回报）
+状态: deferred（2026-12-11 T-55 讨论轮裁决：方案就绪暂缓实现，等重开条件；裁决书 .agents/tasks/T-55-ruling.md）
 优先级: P2（用户可感知功能，建议 opt-in 默认关）
 来源: 用户需求「我想看到 think 过程」
 
@@ -55,3 +55,25 @@ reasoning 内容已经流过 fx 的全链路，但用户看不到：协议层解
 - UI/transcript 目录 grep reasoning 零命中；session log 无持久化——与原文一致
 
 量级判断（供讨论轮参考，未实现）：最小版 = hook 接线 + transcript 一种展示形态 + 设置键，估 150-300 行；持久化/resume/折叠交互是第二档，先不做。deepseek-reasoner 真实场景成立（用户当前模型池含 reasoning 模型）。
+
+
+## 讨论轮裁决（2026-12-11，T-55）
+
+双方 proposal 逐锚点亲核 + 数据独立复算后裁决：**暂缓实现，不归档**。全文见 .agents/tasks/T-55-ruling.md。
+
+### 原文勘误（本轮实证）
+- 「deepseek-reasoner 场景成立」不成立：用户数据里 deepseek 只有 deepseek-flash 且 reasoning_content 15/15 全 null；真实 reasoning 来源是 kimi/minimax/glm（11 月历史用法）。当前 prefs qwen4-max 零产出，最近 20 session 命中率 1/20=5%
+- 「session log 无 reasoning 持久化」需限定：schema 层为真，但 reasoning 文本早已藏在 provider_replay.parts_json 落盘（4.0MB/2307 条，正文 16 倍），compaction 已在计数它。「第二档持久化」的存储成本已付过
+- orchestrator.zig:1874 锚点是测试探针；生产调用 projectReplay :648/:3179/:4364/:4386/:9212/:9302/:9845
+- 转圈 thinking 文案在 footer/paint_plan.zig:1819（footer 活区），非 pacer.zig
+
+### 就绪方案（实现轮底稿）
+正方 fx-pi1 最小版：流式 inline dim 块，复用 question_resolution 同源 replaceable 机制（store.zig:3155/:3167），新 RawEntryClass.reasoning 映射现有 block kind，零新键位零 painter 改动；show_thinking profile 布尔默认关照 collapse_tool_calls 全调用面；不持久化（resume 不显示写进文档）；隔离面天然不进（compaction/review/--json 逐一源码核实）。产品 ~180±50 行 + 测试 ~165 ≈ 345 总行。接线图/设置面清单/红测清单在 .agents/tasks/T-55-discuss-a/proposal.md。
+反方硬约束三条并入：delta 借用切片必须 dupe（protocol:768）；.thinking 相位尾部几何 resize 红测（reasoning 先于 attempt_start）；密文/签名绝不渲染。真机验收须用 kimi/minimax/glm 之一。
+
+### 重开条件（任一）
+1. 最近 20 session reasoning 命中率 ≥30%（换回 kimi/minimax/glm 系）
+2. 用户明确要「现在实时看 thinking」（需求本体优先于频率）
+3. 不看 thinking 无法判断模型跑偏的具体事故
+
+可选立即项（待拍板）：A 档 debug_trace 2 行（onStreamReasoningChunk 内 logf preview），零风险攒使用数据。
