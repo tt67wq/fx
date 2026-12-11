@@ -1,6 +1,6 @@
 # ISSUE-55: TUI 展示模型 thinking/reasoning 过程
 
-状态: open（先记录，用户 2026-12-09 拍板立项）
+状态: open（2026-12-11 用户拍板开 conductor 讨论轮 T-55：正方 fx-pi1 最小设计 / 反方 fx-pi2 压价审查，已派发待回报）
 优先级: P2（用户可感知功能，建议 opt-in 默认关）
 来源: 用户需求「我想看到 think 过程」
 
