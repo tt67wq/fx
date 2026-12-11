@@ -2222,7 +2222,10 @@ pub fn Runtime(comptime App: type) type {
                 .task_running = agent.session_persistence.title_generation.task != null,
             })) return;
             const session_id = activeSessionId(agent) orelse return;
-            const credential = app.auth.gatewayCredential() orelse return;
+            const credential = app.auth.gatewayCredential() orelse {
+                debug_trace.logf("session", "event=title_generation result=unavailable reason=no_credential", .{});
+                return;
+            };
 
             const task = session_title_generation.Task.create(.{
                 .session_id = session_id,
@@ -2324,7 +2327,10 @@ pub fn Runtime(comptime App: type) type {
                 .interactive_tui = interactive_tui,
                 .task_running = app.input_runtime.prompt_suggestion_task != null,
             })) return;
-            const credential = app.auth.gatewayCredential() orelse return;
+            const credential = app.auth.gatewayCredential() orelse {
+                debug_trace.logf("session", "event=prompt_suggestion result=unavailable reason=no_credential", .{});
+                return;
+            };
 
             const task = prompt_suggestion.Task.create(.{
                 .session_id = activeSessionId(agent) orelse "",
@@ -9727,7 +9733,10 @@ const TitleGenerationFakeApp = struct {
     stream_error: ?anyerror = null,
 
     const TitleTestAuth = struct {
-        fn gatewayCredential(_: *const TitleTestAuth) ?@import("../auth/auth_runtime.zig").GatewayCredential {
+        has_credential: bool = true,
+
+        fn gatewayCredential(self: *const TitleTestAuth) ?@import("../auth/auth_runtime.zig").GatewayCredential {
+            if (!self.has_credential) return null;
             return .{ .api_key = "test-key", .gateway_team = null, .source = .ai_gateway_api_key };
         }
 
@@ -10301,4 +10310,67 @@ test "a turn that began after the suggestion cancels it and clears the ghost tex
 
     try std.testing.expect(task.cancel_requested.load(.acquire));
     try std.testing.expect(app.input_runtime.edit_state.suggestionText() == null);
+}
+
+test "a missing credential leaves a prompt_suggestion unavailable trace" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(root);
+    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "trace.log" });
+    defer alloc.free(trace_path);
+    debug_trace.resetForTest();
+    try debug_trace.configureForTest(alloc, trace_path);
+    defer debug_trace.resetForTest();
+
+    var app: PromptSuggestionFakeApp = .{ .alloc = alloc, .prompt_suggestion_model = try alloc.dupe(u8, "test/suggest-model") };
+    defer app.deinit();
+    app.auth.has_credential = false;
+    try app.appendReply("Should I commit?");
+
+    Runtime(PromptSuggestionFakeApp).maybeStartPromptSuggestion(&app, (&app).agent(), true);
+    try std.testing.expect(app.input_runtime.prompt_suggestion_task == null);
+
+    var file = try std.Io.Dir.openFileAbsolute(std.testing.io, trace_path, .{});
+    defer file.close(io_mod.getIo());
+    var read_buf: [1024]u8 = undefined;
+    var reader = file.reader(std.testing.io, &read_buf);
+    const trace = try reader.interface.allocRemaining(alloc, std.Io.Limit.limited(64 * 1024));
+    defer alloc.free(trace);
+    try std.testing.expect(std.mem.find(u8, trace, "event=prompt_suggestion result=unavailable reason=no_credential") != null);
+}
+
+test "a missing credential leaves a title_generation unavailable trace" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const paths = try testPaths(alloc, &tmp);
+    defer {
+        alloc.free(paths.home);
+        alloc.free(paths.workspace);
+    }
+    const home = try TestHome.install(alloc, paths.home);
+    defer home.deinit();
+    const trace_path = try std.Io.Dir.path.join(alloc, &.{ paths.home, "trace.log" });
+    defer alloc.free(trace_path);
+    debug_trace.resetForTest();
+    try debug_trace.configureForTest(alloc, trace_path);
+    defer debug_trace.resetForTest();
+
+    var app = try TitleGenerationFakeApp.init(alloc, paths.workspace);
+    defer app.deinit();
+    app.auth.has_credential = false;
+    try initTitleTestSession(&app, alloc, paths.workspace);
+
+    Runtime(TitleGenerationFakeApp).maybeStartSessionTitleGeneration(&app, (&app).agent(), "refactor the renderer loop");
+    try std.testing.expect(app.agent().session_persistence.title_generation.task == null);
+
+    var file = try std.Io.Dir.openFileAbsolute(std.testing.io, trace_path, .{});
+    defer file.close(io_mod.getIo());
+    var read_buf: [1024]u8 = undefined;
+    var reader = file.reader(std.testing.io, &read_buf);
+    const trace = try reader.interface.allocRemaining(alloc, std.Io.Limit.limited(64 * 1024));
+    defer alloc.free(trace);
+    try std.testing.expect(std.mem.find(u8, trace, "event=title_generation result=unavailable reason=no_credential") != null);
 }

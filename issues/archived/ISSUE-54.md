@@ -1,6 +1,6 @@
 # ISSUE-54: prompt_suggestions 对自定义 provider（auth:none 连接）永远不生效（ISSUE-51 落地偏差）
 
-状态: open（先记录，用户 2026-12-09 拍板暂不改代码；2026-12-11 复核发现核心前提不成立，见文末）
+状态: closed（2026-12-11 缩窄两条小修落地：gate 失败补 unavailable trace + config set 拒绝带连接前缀的模型 ID；核心前提「自定义连接 gate 必死」复核不成立，原 issue 主体按误归因关闭）
 优先级: P2（opt-in 功能对自定义连接用户静默失效，与 ISSUE-51 口径冲突）
 来源: 用户实配 prompt_suggestions.model 后 ghost text 不出现，本地排查定位
 
@@ -62,3 +62,24 @@ src/core/app/app_session_runtime.zig:2327
 3. title generation 是否同样可用未单独真机验证（同一条凭证路径，推断可用）
 
 结论建议：按「前提不成立」归档，或缩窄为上述 1+2 的小修（合计 ~30 行）。待用户拍板。
+
+## 缩窄实现（2026-12-11，conductor 直做）
+
+用户拍板「54 缩窄成那两条小修直接做」。改动两个文件（+119 行含测试）：
+
+1. gate 失败可观测：`maybeStartPromptSuggestion` 与 `maybeStartSessionTitleGeneration` 的 `gatewayCredential() orelse return` 改为 orelse 块内先打 `debug_trace.logf("session", "event=prompt_suggestion|title_generation result=unavailable reason=no_credential")` 再 return（app_session_runtime.zig）
+2. config set 预检：`prompt_suggestions.model` 分支在 validateModel 之后新增 `providerPrefixedModelId(raw)`——取首个 `/` 前的段查 `loadConfiguredProviders` 注册表，命中即 invalid_value 拒绝并提示用裸 ID；profile 读不到时不阻塞写入（cli_config.zig）
+
+红证据（全量 zig build test，/tmp/t54_red.log EXIT=1）：恰好 3 个新测试红、其余 10118 全绿——
+- a missing credential leaves a prompt_suggestion unavailable trace
+- a missing credential leaves a title_generation unavailable trace
+- config set refuses a provider-prefixed prompt_suggestions.model
+
+中间绿跑（green.log EXIT=1）证明前两条修复生效（10120 过），第三条红是测试夹具错而非产品错：settings.json 须在 HOME/.fx/ 下、auth 须为对象 {"type":"none"}。夹具修正后全量绿：/tmp/t54_green4.log EXIT=0（10123 测试，2 skip 为平台性跳过）。
+
+真机验证（./zig-out/bin/fx，BUILD_EXIT=0）：
+- `config set prompt_suggestions.model magpie/dewu/qwen4-max` → 拒绝，exit 2，提示「use a bare model ID without the connection-name prefix」
+- `config get prompt_suggestions.model` → dewu/qwen4-max（现值未被破坏）
+- `config set prompt_suggestions.model dewu/qwen4-max` → exit 0（already 值，幂等）
+
+trace 路径由两个新单测钉死（缺凭证时 unavailable 行落 trace.log）；ghost text 生成→显示→Tab 接受链路沿用 2026-12-10 tmux 真机证据。check-public-surface.sh EXIT=0，zig fmt --check 干净。

@@ -219,6 +219,8 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
         .@"prompt_suggestions.model" => {
             settings_store.validateModel(raw) catch
                 return invalid(problem, "a bare model ID for the current provider, such as claude-haiku-4-5");
+            if (providerPrefixedModelId(raw))
+                return invalid(problem, "a bare model ID without the connection-name prefix, such as dewu/qwen4-max rather than magpie/dewu/qwen4-max");
             patch.prompt_suggestion_model = raw;
             return .{ .patch = patch, .value = .{ .string = raw } };
         },
@@ -263,6 +265,18 @@ const theme_values = "light, dark, or the name of a theme file in ~/.fx/themes";
 fn invalid(problem: *WriteProblem, expected: []const u8) error{InvalidConfigValue} {
     problem.* = .{ .invalid_value = expected };
     return error.InvalidConfigValue;
+}
+
+/// True when `raw` starts with a configured connection name followed by `/`,
+/// the mistake that makes every suggestion request fail silently (ISSUE-54).
+/// An unreadable profile never blocks the write.
+fn providerPrefixedModelId(raw: []const u8) bool {
+    const slash = std.mem.findScalar(u8, raw, '/') orelse return false;
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+    var registry = config_runtime.loadConfiguredProviders(alloc) catch return false;
+    return registry.get(raw[0..slash]) != null;
 }
 
 fn parseSwitch(raw: []const u8) ?bool {
@@ -1095,4 +1109,35 @@ test "config set and unset change prompt_suggestions.model" {
 
     const options = try parseForTest(&.{ "set", "prompt_suggestions.model", "bad\tmodel" });
     try std.testing.expectError(error.InvalidConfigValue, change(options, &problem));
+}
+
+test "config set refuses a provider-prefixed prompt_suggestions.model" {
+    const alloc = std.testing.allocator;
+    const io_mod = @import("../shared/io.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(std.testing.io, ".fx", .default_dir);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = ".fx/settings.json", .data =
+        \\{"providers":{"magpie":{"protocol":"openai-chat-completions","base_url":"http://127.0.0.1:3425/v1","auth":{"type":"none"},"model_metadata":{"dewu/qwen4-max":{}}}}}
+    });
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    const restore = io_mod.environMap() orelse try env_settings.emptyTestEnviron();
+    var env: std.process.Environ.Map = .init(alloc);
+    defer env.deinit();
+    try env.put("HOME", home);
+    io_mod.setEnvironMap(&env);
+    defer io_mod.setEnvironMap(restore);
+
+    // The connection prefix is the mistake ISSUE-54 recorded: the request
+    // would fail silently at run time, so refuse it here.
+    var problem: WriteProblem = .none;
+    try std.testing.expectError(
+        error.InvalidConfigValue,
+        change(.{ .action = .set, .key = "prompt_suggestions.model", .value = "magpie/dewu/qwen4-max" }, &problem),
+    );
+
+    // The bare ID the provider actually serves still passes.
+    const ok = try change(.{ .action = .set, .key = "prompt_suggestions.model", .value = "dewu/qwen4-max" }, &problem);
+    try std.testing.expectEqualStrings("dewu/qwen4-max", ok.patch.prompt_suggestion_model.?);
 }
