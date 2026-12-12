@@ -1,6 +1,6 @@
 # ISSUE-59: eval 请求级录制回放，让 agent 行为 eval 无 key 进 CI
 
-状态: open（方案已写清，待讨论轮）
+状态: closed（won't fix，T-59 讨论轮裁决不做，替代小修待用户拍板）
 优先级: P2（CI 覆盖缺口，非用户可见 bug）
 来源: 2026-12-12 读 MakiLoop/hello-agent-memory（memlab labs/memlab/llm.py 的录制回放机制）
 
@@ -47,3 +47,19 @@ tests/evals 22 个 eval 文件全依赖真实模型（eval-helpers.ts:553 要 AI
 
 - /tmp/ham-read/labs/memlab/llm.py（SHA-256 key :53，回放查表 :195，模式选择 :202-213）
 - 报告页 hello-agent-memory-fx-20261212-111608.html
+
+
+## 裁决（2026-12-12，T-59 讨论轮）
+
+反方胜，不做。裁决书 .agents/tasks/T-59-ruling.md，双提案 9fa53aeae / 8248e0117。
+
+- 真实新增覆盖 0/22：9 个 DET 已被 e2e 同路径覆盖（fake gateway 58 文件在用）、10 个质量类回放无法评判、date-awareness 回放必 fail（断言运行日 vs 录制日）、eval-helpers.test.ts 本就 keyless
+- key 两难：不剥易变字段跨运行 100% miss；剥掉 date/git 后防漂移门对最该报警处失明（假绿门）
+- 维护税：tools.zig 30 天 23 commits（13 次 wording，conductor 独立复算一致），默认工具描述进每条请求，每次改动作废全部录制
+- 替代已存在：startFakeGateway 就是手写脚本版 fixture server；缺口用 e2e 请求体断言补更便宜
+
+前提修正：需模型的是 21 个不是 22；「fx 没有请求级 fixture」不成立。
+
+可选替代（待拍板）：A. eval-helpers.test.ts 进 CI（~10 行）；B. date 注入/路由规则 2 个 e2e 断言（~80-200 行）；C. 不做。
+
+重开条件：①e2e 全绿但 live 行为回归的真实事故且回放能捕获 ②DET eval ≥50 且有人认领重录 ③工具描述 churn ≤2 次/月连续两月 + key 命中率实测。正方设计（SSE 最小序列/规范化算法/sanitizer 盲区）存档 9fa53aeae 重开可用。
