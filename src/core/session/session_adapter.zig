@@ -5902,6 +5902,17 @@ test "a copy of a parent's children frees every part when memory runs out" {
     try testing.checkAllAllocationFailures(testing_allocator.no_resize, Copy.run, .{parent});
 }
 
+/// The reason of the first turn_interrupted line. ISSUE-58.
+fn firstInterruptReason(manager: *sm.Manager, id: []const u8) !sm.Reason {
+    var page = try manager.read(testing.allocator, id, .start, .forward, 1000);
+    defer page.deinit();
+    for (page.entries) |entry| {
+        const body = entry.body orelse continue;
+        if (body == .turn_interrupted) return body.turn_interrupted.reason;
+    }
+    return error.TestUnexpectedResult;
+}
+
 fn countItems(manager: *sm.Manager, id: []const u8, item_type: []const u8) !usize {
     var page = try manager.read(testing.allocator, id, .start, .forward, 1000);
     defer page.deinit();
@@ -7039,6 +7050,29 @@ test "a streamed turn that differs from its commit is superseded, never mixed" {
     s.close();
     try testing.expectEqual(@as(usize, 1), try countItems(t.store.manager, id, superseded_type));
 
+    const r = try Session.resumeSession(testing.allocator, &t.store, .{ .id = id }, "/w", .ask);
+    defer r.close();
+    var restored = try r.restore(testing.allocator);
+    defer restored.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), restored.history.len);
+    try testing.expectEqualStrings("final", restored.history[0].assistant.user.text);
+}
+
+test "a superseded stream ends as superseded, not failed" {
+    var t: TestHome = undefined;
+    try t.init();
+    defer t.deinit();
+    var model = "m".*;
+    const s = try Session.create(testing.allocator, &t.store, "/w", .ask, testSeed(&model));
+    try s.appendProgress(.{ .text = @constCast("draft") }, .{}, .{});
+    try s.commitTurn(assistantTurn("final", "answer"), types.ConversationLanguage.default());
+    const id = try testing.allocator.dupe(u8, s.id());
+    defer testing.allocator.free(id);
+    s.close();
+    try testing.expectEqual(@as(usize, 1), try countItems(t.store.manager, id, superseded_type));
+    // ISSUE-58: the rebuild is not a failure; the log must say superseded.
+    try testing.expectEqual(sm.Reason.superseded, try firstInterruptReason(t.store.manager, id));
+    // The rebuilt turn still restores as the committed answer.
     const r = try Session.resumeSession(testing.allocator, &t.store, .{ .id = id }, "/w", .ask);
     defer r.close();
     var restored = try r.restore(testing.allocator);
