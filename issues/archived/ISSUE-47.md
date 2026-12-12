@@ -1,6 +1,6 @@
 # ISSUE-47: 每回合给模型一行上下文状态（FreeHand 借鉴候选 1）
 
-状态: open（方案已裁决，待用户拍板实现轮）
+状态: closed（2026-12-08 T-47 实现合入 main，三签齐；收益埋点复查义务保留，见实现记录）
 优先级: P2
 来源: T-46 讨论轮正方提案 + conductor 裁决（.agents/tasks/T-46-ruling.md 第二节）
 

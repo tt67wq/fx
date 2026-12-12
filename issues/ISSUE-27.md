@@ -141,3 +141,7 @@ conductor 派发正反两方独立论证（fx-pi1 正方 / fx-pi2 反方），�
 **新增设计债（无参数版也要解）**：compress 的 tool call/result 本身落在 fold 边界上（auto 发生在两请求之间，无此问题）；[check:] 标记不得构成模型重压理由。
 
 **重开条件（照 P3 格式）**：≥5 个 session 出现 manual 压缩，或 ≥1 次 provider_overflow，或 read_tool_result search 使用率 ≥1%。当前实测 3、0、0。
+
+## 2026-12-12 复查（session 回顾）
+
+7 天窗 80 次 compaction 全是长对话自然触发，无月级/跨周重付证据；P2 维持挂起。/compact 排队变体已另行归档（ISSUE-45）。若做，唯一最小形仍是无参数 compress()（见 P2 讨论共识）。

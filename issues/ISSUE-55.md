@@ -1,6 +1,8 @@
 # ISSUE-55: TUI 展示模型 thinking/reasoning 过程
 
 状态: deferred（2026-12-11 T-55 讨论轮裁决：方案就绪暂缓实现，等重开条件；裁决书 .agents/tasks/T-55-ruling.md）
+
+2026-12-12 复查：reasoning 命中率 167/1516 ≈ 11%（7 天窗，回放含 reasoning 的 assistant 条数口径），未到 30% 重开线。qwen4-max thinking 已开启（ISSUE-56），新样本会继续涨，下周再统计。
 优先级: P2（用户可感知功能，建议 opt-in 默认关）
 来源: 用户需求「我想看到 think 过程」
 
