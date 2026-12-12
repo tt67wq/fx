@@ -14,7 +14,7 @@ magpie 的 fx 适配层会整段重写 `~/.fx/settings.json` 中它管理的部�
 | --- | --- | --- |
 | 12-11 22:30:18 | 整文件损坏：providers 清空、models 变成 {"gateway":"effort"} | 损坏副本 /tmp/fx_settings_corrupted_2230.json |
 | 12-11 22:42:48 | reasoning_efforts 被剥掉，其余键保留 | 无新备份产生 |
-| 12-11 22:49:57 | magpie 日志明确记录写入 | app.log: "fx: disconnected from magpie, /Users/admin/.fx/settings.json written" |
+| 12-11 22:49:57 | magpie 日志明确记录写入 | app.log: "fx: disconnected from magpie, ~/.fx/settings.json written" |
 | 12-12 02:53:04 | reasoning_efforts 再次被剥掉 | mtime 变化，字段消失 |
 
 ## 归因证据（magpie 侧）
