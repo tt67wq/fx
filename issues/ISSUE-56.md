@@ -1,6 +1,6 @@
 # ISSUE-56: magpie 重写 ~/.fx/settings.json 剥掉手工 metadata（外部问题记录）
 
-状态: open（外部归因 magpie，本仓库只做记录与可选防御；不立项实现）
+状态: open（外部归因 magpie，已上报上游 yetone/magpie#9896；本仓库只做记录，不立项实现）
 优先级: P3（个人 fork + 本地代理组合才会遇到；有手工恢复手段）
 来源: 2026-12-11 开启 qwen4-max thinking 过程中两次配置被覆盖
 
@@ -35,7 +35,7 @@ magpie 的 fx 适配层会整段重写 `~/.fx/settings.json` 中它管理的部�
 
 ## 处置
 
-- 根因在 magpie，不在本仓库。若要上游反馈，向 magpie 项目报告：fx 适配层重建 model_metadata 时应保留用户手工添加的字段（merge 而非 replace）
+- 根因在 magpie，不在本仓库。已上报：https://github.com/yetone/magpie/issues/9896（merge 而非 replace + models.dev 档位写入 + 版本门控对 fork 失效 + 22:30 整文件损坏另附）
 - 本仓库可选防御（未立项）：检测到 model_metadata 被外部剥掉关键字段时给一次 notice；成本高收益低，暂不做
 - 用户侧恢复手段：把 reasoning_efforts 写回 settings.json 即可；thinking 失效时先查该字段
 
