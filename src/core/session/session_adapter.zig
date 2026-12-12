@@ -1955,7 +1955,7 @@ pub const Session = struct {
         if (state.open_turn != null or ended.turn != state.last_turn) return null;
         switch (ended.reason) {
             .crash, .closed => {},
-            .cancel, .failed => return null,
+            .cancel, .failed, .superseded => return null,
         }
         var found: InterruptedRequest = .{ .record = null, .saved_ms = 0 };
         var record_seen = false;
@@ -2194,7 +2194,7 @@ pub const Session = struct {
         debug_trace.logf("session", "event=sessions_v2_stream_mismatch session={s} streamed={d} final={d} dropped=stale_turn", .{ self.id(), streamed.len, encoded.len });
         _ = try self.write(&.{
             .{ .item = .{ .type = superseded_type, .data = "{}" } },
-            .{ .turn_interrupted = .failed },
+            .{ .turn_interrupted = .superseded },
         });
         self.turn_open = false;
         self.clearStreamed();
@@ -4699,12 +4699,12 @@ noinline fn replay(
                     }
                     if (interrupted_item or builder.isIdle()) continue;
                     var turn = try builder.finishInterrupted(.{ .reason = switch (ended.reason) {
-                        .cancel, .closed => .cancelled,
+                        .cancel, .closed, .superseded => .cancelled,
                         .failed, .crash => .failed,
                     } });
                     turn.interrupted.stopped_by_exit = switch (ended.reason) {
                         .crash, .closed => true,
-                        .cancel, .failed => false,
+                        .cancel, .failed, .superseded => false,
                     };
                     const answered = answerRunning(alloc, &turn.interrupted, running.items, represented.items, running_text) catch |err| {
                         types.freeHistoryTurn(alloc, turn);

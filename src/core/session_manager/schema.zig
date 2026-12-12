@@ -97,9 +97,10 @@ fn isKindChar(c: u8) bool {
 
 pub const Role = enum { root, child };
 pub const Host = enum { app, ask, child };
-/// Hosts end a turn with `cancel` or `failed` (D21); the manager writes
-/// `closed` on close and `crash` on reopen.
-pub const Reason = enum { cancel, failed, closed, crash };
+/// Hosts end a turn with `cancel`, `failed`, or `superseded` (D21); the
+/// manager writes `closed` on close and `crash` on reopen. `superseded`
+/// marks a stale streamed turn a rebuild replaced, not a failure (ISSUE-58).
+pub const Reason = enum { cancel, failed, closed, crash, superseded };
 /// How a child's work item ended (D22). Hosts never write `lost`.
 pub const Outcome = enum { ok, failed, cancelled, interrupted, lost };
 /// `language` is the conversation language fx keeps per session, a JSON

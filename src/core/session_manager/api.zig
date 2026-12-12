@@ -715,7 +715,7 @@ fn checkEvents(gpa: std.mem.Allocator, events: []const Event, import: bool) Appe
         // Crash and close interruptions are the manager's; an import
         // replays whatever v1 recorded.
         .turn_interrupted => |reason| switch (reason) {
-            .cancel, .failed => {},
+            .cancel, .failed, .superseded => {},
             .closed, .crash => if (!import) return error.InvalidArgument,
         },
         .set => |s| {
