@@ -1,6 +1,6 @@
 # ISSUE-60: CI Linux E2E shard 1/4 mcp-stdio 批持续失败（36 测试，跨 commit 同名单）
 
-状态: open（立案待查，2026-12-14）
+状态: closed（根因定位并修复，2026-12-14）
 优先级: P1（CI 主门持续红，遮蔽新回归信号）
 来源: cached_tokens 小修（071fd5eb0）CI 核对时发现存量失败，用户拍板立案
 
@@ -38,3 +38,32 @@
 - 定位根因并修复，或证明纯 CI 环境问题并给出隔离方案
 - shard 1/4 在修复 commit 上全绿（含重试零警告）
 - 若二分发现是某次合入引入，按 AGENTS.md 流程最小修复
+
+## 根因（2026-12-14 调查轮，本地复现+wire 日志钉死）
+
+**测试装置与产品声明脱节，产品无 bug。**
+
+- e1c35992c（2026-11-16，ISSUE-18 修复）让 headless `fx ask` 在所有 surface 声明 form+url elicitation 能力（`cli_ask.zig:1878`），并更新了断言，但没更新 modern fixture 的期望默认值
+- `mcp-modern-stdio.mjs` 的 `hasModernMetadata` 严格校验 clientCapabilities 必须等于 `FX_MCP_EXPECT_ELICITATION`（默认 none=`{}`）；mcp-stdio.test.ts 里 TUI 测试逐个传了 `expectedElicitation: "both"`，headless 测试没传
+- 于是 fixture 对 server/discover 回 -32602 "Missing modern request metadata" → era detector 探测→legacy initialize（同样被拒）→再探测→`initialize_failed` → 模型收到 "MCP server 'fixture' is unavailable"
+- wire 证据：3 次进程启动 × (discover+initialize)，全被拒；3.1s = 三轮握手 + 1s/2s 重连退避（`request.reconnectDelay`：1000<<attempt），70/134 落 3100-3199ms 吻合
+- legacy fixture 不校验 modern metadata → legacy 变体全绿（本地实测 102ms pass），解释失败名单只含 modern 路径
+- CI 近 60 个 run 无一绿，与 e1c35992c 时间点吻合
+
+## 修复（测试侧，产品零改动）
+
+tests/e2e/mcp-stdio.test.ts，+9/-1：
+1. `createRoot` 默认 `FX_MCP_EXPECT_ELICITATION: options.expectedElicitation ?? "both"`（根修，显式传值仍覆盖）
+2. workspace-ask 测试的 `${WORKSPACE_...}` env 块补 `FX_MCP_EXPECT_ELICITATION: "both"`
+3. top-level mcp add 测试的 env 对象 + `--env` 旗标各补一行
+
+## 验证
+
+- 修前本地单测复现同断言同 3.1s；修后该测试 91ms pass
+- 修后全文件 `FX_SOUND=0 bun test mcp-stdio.test.ts`：**108 tests，108 pass 0 fail**（172s，含全部 36 个 CI 失败测试）
+- 二分定位法：先 per-test 加 both 验证假设（91ms pass），再收敛为 createRoot 根修+两个漏网 env 路径
+
+## 诚实口径
+
+- CI 精确 commit 验证待 push 后确认（本地全文件绿是强证据，CI Linux 是权威门）
+- 3.1s 的精确构成（哪轮退避计入）未逐毫秒核对，但 1s+2s 退避+三轮快速拒绝的量级吻合

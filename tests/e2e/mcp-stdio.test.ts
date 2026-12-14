@@ -186,7 +186,10 @@ function createRoot(
             FX_MCP_RECOVERY_READY_PATH: join(root, "mcp-recovery-ready"),
             FX_MCP_INVALIDATION_RELEASE_PATH: invalidationReleasePath,
             FX_MCP_RECOVERED_TOOL_NAME: options.recoveredToolName,
-            FX_MCP_EXPECT_ELICITATION: options.expectedElicitation,
+            // Headless `fx ask` declares form+url elicitation on every
+            // surface (ISSUE-18), so the fixture expects that declaration
+            // unless a test narrows it.
+            FX_MCP_EXPECT_ELICITATION: options.expectedElicitation ?? "both",
             FX_MCP_ELICITATION_URL: options.elicitationUrl,
             FX_MCP_COMPACT_FIELD: options.compactField ? JSON.stringify(options.compactField) : undefined,
             FX_MCP_RESOURCES_SUBSCRIBE: options.resourcesSubscribe === false
@@ -499,6 +502,8 @@ describe("modern MCP stdio compatibility", () => {
       FX_MCP_WIRE_LOG: "${WORKSPACE_MCP_WIRE_LOG}",
       FX_MCP_PID_PATH: "${WORKSPACE_MCP_PID_PATH}",
       FX_MCP_MODE: "${WORKSPACE_MCP_MODE:-normal}",
+      // Headless ask declares form+url elicitation (ISSUE-18).
+      FX_MCP_EXPECT_ELICITATION: "both",
     };
     delete project.mcpServers.fixture.environment;
     writeFileSync(projectPath, JSON.stringify(project));
@@ -801,6 +806,8 @@ describe("modern MCP stdio compatibility", () => {
       FX_MCP_WIRE_LOG: root.wireLogPath,
       FX_MCP_PID_PATH: join(root.root, "mcp.pid"),
       FX_MCP_MODE: "normal",
+      // Headless ask declares form+url elicitation (ISSUE-18).
+      FX_MCP_EXPECT_ELICITATION: "both",
     };
     // A stdio server gets only the default variables and its own, so the
     // fixture's settings go in with --env.
@@ -810,6 +817,7 @@ describe("modern MCP stdio compatibility", () => {
         "--env", `FX_MCP_WIRE_LOG=${env.FX_MCP_WIRE_LOG}`,
         "--env", `FX_MCP_PID_PATH=${env.FX_MCP_PID_PATH}`,
         "--env", `FX_MCP_MODE=${env.FX_MCP_MODE}`,
+        "--env", `FX_MCP_EXPECT_ELICITATION=${env.FX_MCP_EXPECT_ELICITATION}`,
         "fixture", "--", process.execPath, MODERN_FIXTURE,
       ],
       { cwd: root.workspace, env },
