@@ -272,10 +272,15 @@ pub fn formatTokenCountCompact(buf: []u8, tokens: u64) []const u8 {
 fn writeTokenProgress(writer: *std.Io.Writer, progress: types.TurnTokenProgress) !void {
     var input_buf: [24]u8 = undefined;
     var output_buf: [24]u8 = undefined;
-    try writer.print("(↑{s} ↓{s})", .{
+    try writer.print("(↑{s} ↓{s}", .{
         formatTokenCountCompact(&input_buf, progress.input_tokens),
         formatTokenCountCompact(&output_buf, progress.output_tokens),
     });
+    if (progress.cache_read_tokens > 0) {
+        var cache_buf: [24]u8 = undefined;
+        try writer.print(" ⚡{s}", .{formatTokenCountCompact(&cache_buf, progress.cache_read_tokens)});
+    }
+    try writer.writeByte(')');
 }
 
 pub fn appendTokenProgressSuffix(writer: *std.Io.Writer, progress: types.TurnTokenProgress) !void {
@@ -286,6 +291,17 @@ pub fn appendTokenProgressSuffix(writer: *std.Io.Writer, progress: types.TurnTok
 
 pub fn appendTurnTokenSuffix(writer: *std.Io.Writer, stream: StreamState) !void {
     try appendTokenProgressSuffix(writer, stream.token_progress);
+}
+
+test "token progress suffix shows settled cache reads" {
+    var out = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer out.deinit();
+    try appendTokenProgressSuffix(&out.writer, .{ .input_tokens = 100, .output_tokens = 20, .cache_read_tokens = 80 });
+    try std.testing.expectEqualStrings(" (↑100 ↓20 ⚡80)", out.written());
+    var plain = std.Io.Writer.Allocating.init(std.testing.allocator);
+    defer plain.deinit();
+    try appendTokenProgressSuffix(&plain.writer, .{ .input_tokens = 100, .output_tokens = 20 });
+    try std.testing.expectEqualStrings(" (↑100 ↓20)", plain.written());
 }
 
 test "compaction projection preserves turn accounting and selects the origin clock" {

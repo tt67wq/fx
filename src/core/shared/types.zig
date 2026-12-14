@@ -1743,6 +1743,7 @@ pub const Usage = struct {
 pub const TurnTokenProgress = struct {
     input_tokens: u64 = 0,
     output_tokens: u64 = 0,
+    cache_read_tokens: u64 = 0,
     input_exact: bool = true,
     output_exact: bool = true,
 };

@@ -143,6 +143,7 @@ pub const TurnSummaryAccumulator = struct {
             output_tokens,
             !delivery_ambiguous and usage.output_tokens != null,
         );
+        if (usage.cache_read_tokens) |cached| self.settled_token_progress.cache_read_tokens +|= cached;
         self.active_token_request = null;
         return if (std.meta.eql(before, self.tokenProgress())) .unchanged else .changed;
     }
@@ -341,6 +342,18 @@ test "gateway call metrics retain provider terminal stop reason" {
     try std.testing.expectEqualStrings("stop", calls[0].terminalStopReason());
     try std.testing.expectEqualStrings("length", calls[1].terminalStopReason());
     try std.testing.expectEqualStrings("missing_provider_finish", calls[2].terminalStopReason());
+}
+
+test "turn token progress carries settled cache reads" {
+    var accumulator = TurnSummaryAccumulator.init(0, "");
+    accumulator.prepareTokenRequest();
+    _ = accumulator.reconcileTokenRequest(.{
+        .input_tokens = 16_000,
+        .output_tokens = 5,
+        .cache_read_tokens = 12_000,
+    }, false);
+
+    try std.testing.expectEqual(@as(u64, 12_000), accumulator.tokenProgress().cache_read_tokens);
 }
 
 test "turn token progress counts only the submitted prompt once" {
