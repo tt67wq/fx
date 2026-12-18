@@ -131,11 +131,12 @@ ASSUME Design \in {"current", "proposed"}
 ASSUME Family \in {"anthropic", "openai"}
 ASSUME Mutation \in {"none", "mark_every_system", "fence_after_context", "no_auto",
                      "note_not_saved", "contract_late", "remind_old_result",
-                     "stale_in_instructions", "overlay_rebuilt", "overlay_not_saved"}
+                     "stale_in_instructions", "overlay_rebuilt", "overlay_not_saved",
+                     "mcp_in_prefix"}
 ASSUME Carrier \in {"message", "note"}
 ASSUME MaxSessions \in Nat /\ MaxSteps \in Nat /\ Limit \in Nat
 ASSUME PathScoped \in BOOLEAN
-ASSUME Events \subseteq {"switch", "deliver", "skill", "remind", "resume", "outside"} /\ Notes \in BOOLEAN
+ASSUME Events \subseteq {"switch", "deliver", "skill", "remind", "resume", "outside", "mcpchange"} /\ Notes \in BOOLEAN
 
 Block(k, v) == [k |-> k, v |-> v]
 
@@ -242,7 +243,8 @@ NoSession == [on |-> FALSE, w |-> "none", s |-> 0, n |-> 0, br |-> "b1", br0 |->
               skilled |-> FALSE, scopedTurn |-> FALSE, scopedStable |-> FALSE,
               skill |-> FALSE, skillUser |-> 0, skillText |-> 0,
               carrierAt |-> 0, remindable |-> FALSE, reminded |-> FALSE,
-              resumed |-> FALSE, stale |-> FALSE, out |-> FALSE, out0 |-> FALSE]
+              resumed |-> FALSE, stale |-> FALSE, out |-> FALSE, out0 |-> FALSE,
+              mcpChanged |-> FALSE]
 
 (* Whether the request's turn context and runtime block show the outside  *)
 (* change, and which branch they show.                                    *)
@@ -262,7 +264,9 @@ LeadBlocks(a) ==
   IF Notes THEN
     IF Mutation = "contract_late" /\ a.delivered
     THEN [Instructions(a.w, LeadBranch(a)) EXCEPT ![2] = Block("base", "p+contract")]
-    ELSE Instructions(a.w, LeadBranch(a))
+    ELSE IF Mutation = "mcp_in_prefix" /\ a.mcpChanged
+         THEN [Instructions(a.w, LeadBranch(a)) EXCEPT ![PosOf(Instructions(a.w, LeadBranch(a)), "mcp")] = Block("mcp", "p+changed")]
+         ELSE Instructions(a.w, LeadBranch(a))
   ELSE SubSeq(Stable(a.w), 1, 4)
          \o (IF a.scopedStable THEN << Block("scoped", Scoped(a.w)) >> ELSE << >>)
          \o << Block("mcp", "p") >>
@@ -336,7 +340,7 @@ Continue(kind) ==
       staleInLead == kind = "resume" /\ (~Notes \/ Mutation = "stale_in_instructions")
       \* The change shows up ahead of the history instead of on a message.
       inLead == staleInLead \/ (kind \in {"switch", "outside"} /\ (~Notes \/ Mutation = "overlay_rebuilt"))
-      event == kind \in {"switch", "deliver", "skill", "resume", "outside"} \/ (kind = "remind" /\ Notes)
+      event == kind \in {"switch", "deliver", "skill", "resume", "outside", "mcpchange"} \/ (kind = "remind" /\ Notes)
       carried == Notes /\ Carrier = "message"
       recapture == kind = "resume" /\ Mutation = "overlay_not_saved"
       misplaced == kind = "remind" /\ carried /\ Mutation = "remind_old_result"
@@ -365,6 +369,7 @@ Continue(kind) ==
                 [] kind = "remind" -> Append(withMsg, Block("note", "remind"))
                 [] kind = "resume" /\ ~staleInLead -> Append(withMsg, Block("note", "stale"))
                 [] kind = "outside" /\ ~inLead -> Append(withMsg, Block("note", "outside"))
+                [] kind = "mcpchange" -> Append(withMsg, Block("note", "mcp"))
                 [] OTHER -> withMsg
       next == [a EXCEPT !.n = n, !.br = br, !.hist = hist,
                         !.switched = a.switched \/ kind = "switch",
@@ -385,6 +390,7 @@ Continue(kind) ==
                         !.resumed = a.resumed \/ kind = "resume",
                         !.stale = a.stale \/ staleInLead,
                         !.out = a.out \/ kind = "outside",
+                        !.mcpChanged = a.mcpChanged \/ kind = "mcpchange",
                         !.br0 = IF recapture THEN a.br ELSE a.br0,
                         !.out0 = IF recapture THEN a.out ELSE a.out0]
       req == Lead(next) \o hist
@@ -395,13 +401,14 @@ Continue(kind) ==
               ELSE LastKept(a.last)
   IN /\ a.on
      /\ a.n < MaxSteps
-     /\ kind \in {"switch", "deliver", "skill", "remind", "resume", "outside"} => kind \in Events
+     /\ kind \in {"switch", "deliver", "skill", "remind", "resume", "outside", "mcpchange"} => kind \in Events
      /\ kind = "switch" => ~a.switched
      /\ kind = "deliver" => ~a.delivered
      /\ kind = "skill" => ~a.skilled
      /\ kind = "remind" => a.remindable /\ ~a.reminded
      /\ kind = "resume" => ~a.resumed
      /\ kind = "outside" => ~a.out
+     /\ kind = "mcpchange" => ~a.mcpChanged
      /\ active' = [next EXCEPT !.last = req]
      /\ Send(a.w, a.s, req, FALSE, a.last, event, keep)
      /\ branchOf' = [branchOf EXCEPT ![a.w] = br]
@@ -422,7 +429,7 @@ ExternalSwitch(w) ==
 
 Next ==
   \/ \E w \in Worktrees : Start(w)
-  \/ \E kind \in {"step", "turn", "switch", "deliver", "skill", "remind", "resume", "outside"} : Continue(kind)
+  \/ \E kind \in {"step", "turn", "switch", "deliver", "skill", "remind", "resume", "outside", "mcpchange"} : Continue(kind)
   \/ End
   \/ \E w \in Worktrees : ExternalSwitch(w)
 
@@ -461,6 +468,12 @@ SessionReuse ==
 (* When the turn context changes mid-session, the stable instructions are   *)
 (* still read.                                                              *)
 ContextChangeKeepsStable ==
+  \A i \in 1..Len(log) : log[i].changed => log[i].read >= PosStable
+
+(* A mid-session MCP catalog change must not break the cached stable prefix. *)
+(* The catalog rides after the breakpoint (ISSUE-64 fix B); mutant           *)
+(* "mcp_in_prefix" puts it inside the prefix, where a change re-bills history. *)
+McpChangeKeepsStable ==
   \A i \in 1..Len(log) : log[i].changed => log[i].read >= PosStable
 
 (* When the turn context changes mid-session, the history is still read,   *)

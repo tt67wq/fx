@@ -86,4 +86,6 @@ MCPromptCache p6-overlay - -deadlock
 MCPromptCache p6-openai-overlay - -deadlock
 MCPromptCache p6-mutant-overlay-rebuilt MidSessionKeepsHistory -deadlock
 MCPromptCache p6-mutant-overlay-not-saved MidSessionKeepsHistory -deadlock
+MCPromptCache mcp-change - -deadlock
+MCPromptCache mutant-mcp-in-prefix McpChangeKeepsStable -deadlock
 EOT

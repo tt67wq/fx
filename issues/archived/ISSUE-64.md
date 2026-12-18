@@ -1,6 +1,6 @@
 # ISSUE-64: MCP 目录中途变更击穿稳定前缀缓存
 
-状态: open（已静态验证击穿，待讨论冻结方案）
+状态: closed（方案 B 已实现并验证，归档）
 优先级: P2（影响缓存命中率与 token 成本，非正确性 bug）
 来源: MiniMax Code 论文精读（arXiv 2612.13801 §3.4 Prefix Freeze）对照 fx 源码验证
 
@@ -41,3 +41,23 @@ MCP 服务器目录 `<mcp_servers>` 被放进稳定缓存前缀，但每回合�
 
 - 本 issue 由论文精读触发，静态验证已确认击穿路径；未跑真机复现（需可控中途就绪的 MCP fixture）。
 - 与 ISSUE-62（codemode 人体工学）无关；与缓存命中统计相关。
+
+## 修复记录（方案 B，已实现）
+
+用户拍板按 B 做：把 `<mcp_servers>` 目录从稳定缓存前缀移到 per-turn transient overlay（cache breakpoint 之后）。中途可用性变更天然不再改写前缀字节；目录本身每回合未缓存，但 ≤4KB，远小于整段历史重算的成本。
+
+改动：
+- src/core/app/app_agent_runtime.zig：MCP render 块从 appendStaticContextMessage 移到 appendTransientRuntimeContextMessage（TUI 路径）。
+- src/core/cli/cli_ask.zig：同样从 appendStaticContext 移到 appendRuntimeContext（ask 路径）。
+- tests/tla/prompt_context/PromptCache.tla：新增 mcpchange 事件 + mcpChanged 字段 + Mutation mcp_in_prefix + 不变量 McpChangeKeepsStable（目录变更不得缩短稳定前缀）。
+- tests/tla/prompt_context/mcp-change.cfg（正例，须 no error）+ mutant-mcp-in-prefix.cfg（反例，须违反 McpChangeKeepsStable）；check.sh 收录两者。
+- tests/e2e/mcp-verbs.test.ts：新增真机 e2e「the MCP catalog rides after the cached stable prefix (ISSUE-64)」，用 anthropic 模型产生 cacheControl marker，断言目录消息索引 > 最后一个 breakpoint 索引。
+
+验证（全部本机亲跑）：
+- 红测先行：新单测「keeps the MCP catalog out of the cached stable prefix (ISSUE-64)」改前 FAIL、改后 PASS。
+- app_agent_runtime 52/52、cli_ask 28/28 窄测试绿（含更新的 3+2 个旧位置断言）。
+- TLA+ check.sh 全量 45 cfg：正例全 no error，反例全按预期违反；mcp-change no error、mutant-mcp-in-prefix 违反 McpChangeKeepsStable；现有模型无回归。
+- zig build 成功；真机 e2e 通过（catalog 在最后一个 cache breakpoint 之后）。
+- 全量 mcp-verbs.test.ts 25/25 绿，EXIT=0。
+
+口径说明：本修复保证目录不在缓存前缀内（结构性），未跑「中途就绪 MCP fixture 观察 cached_tokens 不塌方」的端到端计量（需可控中途就绪 fixture）；结构保证已由 TLA+ 反例 + 真机 e2e 钉死。CI Linux 全量为权威门。

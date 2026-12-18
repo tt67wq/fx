@@ -2353,13 +2353,6 @@ fn appendRuntimeContext(raw_ctx: *anyopaque, arena: Allocator, messages: *std.Ar
         .interactive = false,
         .permission_mode = ctx.permission_mode,
     }, arena, messages);
-}
-
-fn appendStaticContext(raw_ctx: *anyopaque, arena: Allocator, messages: *std.ArrayList(ChatMessage)) !void {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
-    try ctx.deps.context_registry.appendDefaultStatic(.{
-        .project_context = ctx.modelVisibleProjectContext(),
-    }, arena, messages);
     var snapshot = if (ctx.mcp_host) |h|
         try h.catalog.modelSnapshot(arena)
     else
@@ -2370,6 +2363,13 @@ fn appendStaticContext(raw_ctx: *anyopaque, arena: Allocator, messages: *std.Arr
         try messages.append(arena, .{ .role = .system, .content = section.text });
     }
     if (section.notice) |notice| try pushContextNotice(raw_ctx, notice);
+}
+
+fn appendStaticContext(raw_ctx: *anyopaque, arena: Allocator, messages: *std.ArrayList(ChatMessage)) !void {
+    const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
+    try ctx.deps.context_registry.appendDefaultStatic(.{
+        .project_context = ctx.modelVisibleProjectContext(),
+    }, arena, messages);
 }
 
 fn snapshotMcpDefinition(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, known: tool_mcp_runtime.Binding) !tool_mcp_runtime.DefinitionSnapshot {
@@ -4868,12 +4868,12 @@ const TestContextRegistryFixture = struct {
         if (expected_static_context) |expected_static| {
             try std.testing.expectEqual(@as(usize, 3), messages.items.len);
             try std.testing.expectEqualStrings(expected_static, messages.items[0].content.?);
-            try std.testing.expect(std.mem.find(u8, messages.items[1].content.?, "<mcp_servers>") != null);
-            try std.testing.expectEqualStrings(test_registry_transient_context, messages.items[2].content.?);
+            try std.testing.expectEqualStrings(test_registry_transient_context, messages.items[1].content.?);
+            try std.testing.expect(std.mem.find(u8, messages.items[2].content.?, "<mcp_servers>") != null);
         } else {
             try std.testing.expectEqual(@as(usize, 2), messages.items.len);
-            try std.testing.expect(std.mem.find(u8, messages.items[0].content.?, "<mcp_servers>") != null);
-            try std.testing.expectEqualStrings(test_registry_transient_context, messages.items[1].content.?);
+            try std.testing.expectEqualStrings(test_registry_transient_context, messages.items[0].content.?);
+            try std.testing.expect(std.mem.find(u8, messages.items[1].content.?, "<mcp_servers>") != null);
         }
 
         try testPushAssistantText(deps, "assistant text");

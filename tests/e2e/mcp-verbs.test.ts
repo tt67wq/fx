@@ -912,4 +912,32 @@ describe("fx ask", () => {
     expect(ask.code).toBe(0);
     expect(ask.stderr).toContain(note);
   }, 60_000);
+
+  test("the MCP catalog rides after the cached stable prefix (ISSUE-64)", async () => {
+    const root = createRoot({ mcpServers: { fixture: fixtureServer() } });
+    gateway = startFakeGateway([fakeGatewayFinalText("done")], {
+      models: [{ id: "anthropic/claude-sonnet-5", type: "language", tags: ["tool-use"] }],
+    });
+    const ask = await runFx(["ask", "--no-save", "hello"], {
+      cwd: root.workspace,
+      env: { ...root.env, FX_GATEWAY_BASE_URL: gateway.baseUrl, FX_GATEWAY_CHAT_URL: gateway.chatUrl, FX_MODEL: "anthropic/claude-sonnet-5" },
+      timeoutMs: 30_000,
+    });
+    expect(ask.code).toBe(0);
+    expect(gateway.requests.length).toBeGreaterThanOrEqual(1);
+    const prompt = JSON.parse(gateway.requests[0]!.body).prompt as Array<{ role: string; content: unknown; providerOptions?: any }>;
+    const text = (c: unknown): string =>
+      typeof c === "string" ? c : Array.isArray(c) ? c.map((p: any) => p.text ?? p.value ?? "").join("") : "";
+    const catalogIdx = prompt.findIndex((m) => text(m.content).includes("<mcp_servers>"));
+    expect(catalogIdx).toBeGreaterThanOrEqual(0);
+    // The last explicit cache breakpoint marks the end of the cached stable
+    // prefix; the catalog must sit after it so a mid-session availability
+    // change never re-bills the history that follows.
+    let lastBreakpoint = -1;
+    prompt.forEach((m, i) => {
+      if (m.providerOptions?.anthropic?.cacheControl) lastBreakpoint = i;
+    });
+    expect(lastBreakpoint).toBeGreaterThanOrEqual(0);
+    expect(catalogIdx).toBeGreaterThan(lastBreakpoint);
+  }, 60_000);
 });

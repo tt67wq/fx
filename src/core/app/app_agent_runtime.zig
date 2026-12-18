@@ -1009,21 +1009,6 @@ pub fn Runtime(comptime App: type) type {
             try app.contextRegistry().appendDefaultStatic(.{
                 .project_context = modelVisibleProjectContext(app, agent),
             }, arena, messages);
-            var report = if (comptime @hasDecl(App, "snapshotMcpModelCatalog"))
-                try app.snapshotMcpModelCatalog(arena)
-            else
-                mcp_model_catalog.Report{ .snapshot = try mcp_model_catalog.Snapshot.empty(arena) };
-            // The request arena retains the change notice, which outlives this
-            // function inside `messages`; only the snapshot names are released.
-            defer report.snapshot.deinit(arena);
-            const section = try mcp_model_catalog.render(arena, report.snapshot);
-            if (section.text.len > 0) {
-                try messages.append(arena, .{ .role = .system, .content = section.text });
-            }
-            if (report.change_notice) |notice| {
-                try messages.append(arena, .{ .role = .system, .content = notice });
-            }
-            if (section.notice) |notice| try pushMcpModelCatalogNotice(app, agent, notice);
         }
 
         fn pushMcpModelCatalogNotice(app: *App, agent: *AppAgent, notice: []const u8) !void {
@@ -1070,6 +1055,21 @@ pub fn Runtime(comptime App: type) type {
                 .interactive = true,
                 .permission_mode = permission_snapshot.mode,
             }, arena, messages);
+            var report = if (comptime @hasDecl(App, "snapshotMcpModelCatalog"))
+                try app.snapshotMcpModelCatalog(arena)
+            else
+                mcp_model_catalog.Report{ .snapshot = try mcp_model_catalog.Snapshot.empty(arena) };
+            // The request arena retains the change notice, which outlives this
+            // function inside `messages`; only the snapshot names are released.
+            defer report.snapshot.deinit(arena);
+            const section = try mcp_model_catalog.render(arena, report.snapshot);
+            if (section.text.len > 0) {
+                try messages.append(arena, .{ .role = .system, .content = section.text });
+            }
+            if (report.change_notice) |notice| {
+                try messages.append(arena, .{ .role = .system, .content = notice });
+            }
+            if (section.notice) |notice| try pushMcpModelCatalogNotice(app, agent, notice);
         }
 
         pub fn refreshProjectContext(app: *App, agent: *AppAgent, targets: []const context_contract.ApplicableTarget) context_contract.ProviderError!void {
@@ -2989,10 +2989,39 @@ test "app agent runtime appends static and transient context through configured 
     try std.testing.expectEqual(@as(usize, 3), messages.items.len);
     try std.testing.expectEqual(types.ChatRole.system, messages.items[0].role);
     try std.testing.expectEqualStrings("provider static:project context", messages.items[0].content.?);
-    try std.testing.expect(std.mem.find(u8, messages.items[1].content.?, "<mcp_servers>") != null);
-    try std.testing.expectEqualStrings("provider transient:/tmp/workspace:auto", messages.items[2].content.?);
+    try std.testing.expectEqualStrings("provider transient:/tmp/workspace:auto", messages.items[1].content.?);
+    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?, "<mcp_servers>") != null);
 }
 
+test "app agent runtime keeps the MCP catalog out of the cached stable prefix (ISSUE-64)" {
+    const alloc = std.testing.allocator;
+    var app = try FakeApp.init(alloc);
+    defer app.deinit();
+
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    app.permission_engine.mode = .auto;
+
+    // The stable prefix ends at a cache breakpoint; the MCP catalog must not
+    // sit inside it, or a mid-session availability change re-bills history.
+    var static_messages: std.ArrayList(ChatMessage) = .empty;
+    defer static_messages.deinit(arena);
+    try Runtime(FakeApp).appendStaticContextMessage(&app, (&app).agent(), arena, &static_messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
+    for (static_messages.items) |message| {
+        try std.testing.expect(std.mem.find(u8, message.content orelse "", "<mcp_servers>") == null);
+    }
+
+    // The catalog rides the transient overlay, after the breakpoint.
+    var transient_messages: std.ArrayList(ChatMessage) = .empty;
+    defer transient_messages.deinit(arena);
+    try Runtime(FakeApp).appendTransientRuntimeContextMessage(&app, (&app).agent(), arena, &transient_messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
+    var found_catalog = false;
+    for (transient_messages.items) |message| {
+        if (std.mem.find(u8, message.content orelse "", "<mcp_servers>") != null) found_catalog = true;
+    }
+    try std.testing.expect(found_catalog);
+}
 test "app agent runtime prefers active queued project context snapshot" {
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc);
@@ -3010,9 +3039,8 @@ test "app agent runtime prefers active queued project context snapshot" {
 
     try Runtime(FakeApp).appendStaticContextMessage(&app, (&app).agent(), arena, &messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
 
-    try std.testing.expectEqual(@as(usize, 2), messages.items.len);
+    try std.testing.expectEqual(@as(usize, 1), messages.items.len);
     try std.testing.expectEqualStrings("provider static:queued project context", messages.items[0].content.?);
-    try std.testing.expect(std.mem.find(u8, messages.items[1].content.?, "<mcp_servers>") != null);
     const tool_context = testToolContext(&app);
     try std.testing.expectEqualStrings("test.default_context", tool_context.context_registry.defaultProvider().id);
 }
@@ -3029,7 +3057,7 @@ test "app agent runtime shows MCP availability changes to the model" {
     var messages: std.ArrayList(ChatMessage) = .empty;
     defer messages.deinit(arena);
 
-    try Runtime(FakeApp).appendStaticContextMessage(&app, (&app).agent(), arena, &messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
+    try Runtime(FakeApp).appendTransientRuntimeContextMessage(&app, (&app).agent(), arena, &messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
 
     try std.testing.expectEqual(@as(usize, 3), messages.items.len);
     try std.testing.expect(std.mem.find(u8, messages.items[1].content.?, "<mcp_servers>") != null);
