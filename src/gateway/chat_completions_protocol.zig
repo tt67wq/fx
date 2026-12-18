@@ -872,12 +872,14 @@ pub const Reducer = struct {
             .input_tokens = try token_count(fields, "prompt_tokens"),
             .output_tokens = try token_count(fields, "completion_tokens"),
             .cache_read_tokens = try cached_token_count(fields),
+            .reasoning_tokens = try reasoning_token_count(fields),
         };
         const incoming_total = try token_count(fields, "total_tokens");
         const usage = types.Usage{
             .input_tokens = incoming.input_tokens orelse self.usage.input_tokens,
             .output_tokens = incoming.output_tokens orelse self.usage.output_tokens,
             .cache_read_tokens = incoming.cache_read_tokens orelse self.usage.cache_read_tokens,
+            .reasoning_tokens = incoming.reasoning_tokens orelse self.usage.reasoning_tokens,
         };
         const total = incoming_total orelse self.usage_total;
         var final_fields = self.usage_final_fields;
@@ -895,9 +897,9 @@ pub const Reducer = struct {
             } else if (exact and sum < tokens) return error.InvalidChunk;
         }
         for (
-            [_]?u64{ self.usage.input_tokens, self.usage.output_tokens, self.usage_total, self.usage.cache_read_tokens },
-            [_]?u64{ usage.input_tokens, usage.output_tokens, total, usage.cache_read_tokens },
-            [_]bool{ self.usage_final_fields.input, self.usage_final_fields.output, self.usage_final_fields.total, final and incoming.cache_read_tokens != null },
+            [_]?u64{ self.usage.input_tokens, self.usage.output_tokens, self.usage_total, self.usage.cache_read_tokens, self.usage.reasoning_tokens },
+            [_]?u64{ usage.input_tokens, usage.output_tokens, total, usage.cache_read_tokens, usage.reasoning_tokens },
+            [_]bool{ self.usage_final_fields.input, self.usage_final_fields.output, self.usage_final_fields.total, final and incoming.cache_read_tokens != null, final and incoming.reasoning_tokens != null },
         ) |previous, current, was_final| {
             if (previous) |prior| {
                 if (current.? < prior or (was_final and current.? != prior)) return error.ConflictingIdentity;
@@ -1009,6 +1011,11 @@ fn index_value(value: std.json.Value) Error!usize {
 fn cached_token_count(fields: std.json.ObjectMap) Error!?u64 {
     const details = non_null(fields, "prompt_tokens_details") orelse return null;
     return token_count(try object(details), "cached_tokens");
+}
+
+fn reasoning_token_count(fields: std.json.ObjectMap) Error!?u64 {
+    const details = non_null(fields, "completion_tokens_details") orelse return null;
+    return token_count(try object(details), "reasoning_tokens");
 }
 
 fn token_count(fields: std.json.ObjectMap, key: []const u8) Error!?u64 {
@@ -2310,6 +2317,19 @@ test "chat completions usage carries cached token details" {
     var result = try reducer.finish(false);
     defer result.deinit(alloc);
     try std.testing.expectEqual(@as(?u64, 12), result.completed.completion.usage.cache_read_tokens);
+}
+
+test "chat completions usage carries reasoning token details" {
+    const alloc = std.testing.allocator;
+    var reducer = try Reducer.init(alloc, test_request(), .{});
+    defer reducer.deinit();
+    try test_accept(&reducer, test_text);
+    try test_accept(&reducer, test_stop);
+    try test_accept(&reducer, "{\"choices\":[],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":15,\"total_tokens\":32,\"completion_tokens_details\":{\"reasoning_tokens\":12}}}");
+    try test_accept(&reducer, "[DONE]");
+    var result = try reducer.finish(false);
+    defer result.deinit(alloc);
+    try std.testing.expectEqual(@as(?u64, 12), result.completed.completion.usage.reasoning_tokens);
 }
 
 test "chat completions usage trailers preserve observations" {

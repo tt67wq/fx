@@ -1,6 +1,6 @@
 # ISSUE-61: 补全 reasoning_tokens 解析，usage 不再丢弃思考 token
 
-状态: open（待实现，根因已钉死，有现成模板）
+状态: closed（2026-12-18 实现并真机验证：reasoning_tokens 解析补全，session usage 不再丢弃思考 token）
 优先级: P1（最高性价比：约 10 行，下游多处依赖）
 来源: 2026-12-18 近 7 天 session 演进点挖掘（排名第 1）
 
@@ -30,3 +30,11 @@ deepseek-flash 实际返回 reasoning_tokens=12，但 fx 全部丢弃。session 
 
 - 模板 commit 071fd5eb0（cached_tokens 解析补全）已验证可行。
 - magpie 可能剥掉 reasoning_efforts（上游 #9896），qwen4-max thinking 经 fx 当前 OFF；本修复独立于该问题，修的是 fx 侧解析。
+
+## 实现记录
+
+- 红测：chat completions usage carries reasoning token details，先红（expected 12, found null）。
+- 修复：镜像 cached_token_count 加 reasoning_token_count，读 completion_tokens_details.reasoning_tokens；accept_usage 三处接线（incoming、merge、单调性校验数组）。
+- 窄跑：chat completions 93/93 绿。
+- 真机：fx ask deepseek/deepseek-flash --effort high，session usage reasoning_tokens=40（修复前该字段被丢弃）。简单算术 prompt 返回 0 亦正确持久化。
+- 输出序列化（ask --json 的 usage 摘要）未含 reasoning_tokens，属下游展示口径，不在本 issue 范围；session 事件已正确记录。
