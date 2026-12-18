@@ -1,6 +1,6 @@
 # ISSUE-68: 规则文件变更增量通知（借鉴上游 rule_updates + sent_rules）
 
-状态: open（演进点记录，方案就绪待实现）
+状态: open（第一步纯模块已落地；第二步 sent_rules + orchestrator 接线待做）
 优先级: P1（保 prompt cache + 规则时效性，纯逻辑模块好搬）
 来源: 2026-12-18 官方 fx 更新盘点（upstream/main @ 1efd2117）；上游提交 "Keep project and folder rules after compaction"（2026-12-16）及 rule_updates 模块
 关联: ISSUE-64（MCP catalog 移出稳定前缀，同方向：别破前缀缓存）
@@ -36,3 +36,16 @@
 
 - 上游 D 编号引用（D93/D106）落地时改写为本仓 issue 引用。
 - 改动量预估 ~500 行（两模块）+ orchestrator 接线；可拆两步：先 rule_updates 纯模块，再接线。
+
+## 落地记录
+
+### 第一步：rule_updates 纯模块（2026-12-18，conductor 开团）
+
+- 红测先行 commit 6c66c5aea（类型+5测试，函数体缺席编译红），实现 commit 210816d8f（+71 行，模块体与上游逐字节相等），均已合入 main 推双远端。
+- conductor 派发：fx-pi1（qwen4-max）实现，fx-pi2（MiniMax-M4）独立评审。三签齐：验收 exit 0 带计数（check 25/25、planAfterRead 27/27、lineDiff 25/25）、vacuity 探针恰 1 测试红、review pass sha 匹配（评审独立复跑含 20000 次 applyHunk 往返律）。
+- worker tab/worktree/分支已清理。任务包 .agents/tasks/T-68-impl、T-68-review（不入 git）。
+- 本次是 conductor 技能修复后（REX_BLOCK 闸门）首次完整开团跑通。
+
+### 第二步（待做）
+
+sent_rules.zig（304 行记账）+ orchestrator queueRuleUpdates 接线 + 压缩路径核对。参考 /tmp/t68_sent_rules.zig。
