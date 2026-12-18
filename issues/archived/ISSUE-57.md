@@ -1,6 +1,6 @@
 # ISSUE-57: 探查型循环护栏：同工具长连发时提醒模型收敛
 
-状态: deferred（2026-12-12 T-57 讨论轮裁决：反方胜，不实现注入护栏；可选测量先行 ~5-10 行待拍板；裁决书 .agents/tasks/T-57-ruling.md）
+状态: closed（2026-12-18 归档，被 ISSUE-65 取代）
 优先级: P2（真实伤害最大：用户 6 次手动打断）
 来源: 2026-12-12 近 7 天 session 回顾（30 session / 797 回合）
 
@@ -42,3 +42,8 @@
 - 或 waiter 纪律生效后（wait_poll ≥50 段 <2/周）真循环仍 ≥2 段/周连续两周。
 - 复跑：python3 /tmp/t57b_analysis.py && python3 /tmp/t57b_classify.py。
 - 正方通道设计（pending_context_notes 中途 flush + D95 存空 + 水位线清零）已验证可行，存档 .agents/tasks/T-57-discuss-a/proposal.md，重开可直接用。
+
+
+## 归档（2026-12-18）
+
+被 ISSUE-65 取代：65 是本 issue 的 jev 增强版（廉价触发器 + 疑似时判一次），沿用本 issue 的重开线（真探查循环 ≥3 段/周）与测量脚本（python3 /tmp/t57b_analysis.py + t57b_classify.py）。本 issue 的纯计数签名误报 98.9% 结论与命令族归一化需求并入 65。后续循环护栏演进统一在 65 跟踪。
