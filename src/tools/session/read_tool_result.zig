@@ -47,6 +47,23 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
         }
         break :blk request.object;
     } else parsed.value.object;
+    // Unknown keys are rejected, not ignored: a misspelled selector such as
+    // "offset" once silently fell back to a range read and hid the mistake.
+    const known_keys = [_][]const u8{ "handle", "query", "start_byte", "byte_count", "search" };
+    var key_iter = args.iterator();
+    while (key_iter.next()) |entry| {
+        const key = entry.key_ptr.*;
+        var known = false;
+        for (known_keys) |candidate| {
+            if (std.mem.eql(u8, key, candidate)) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            return .{ .failure = try std.fmt.allocPrint(ctx.allocator, "read_tool_result has no field \"{s}\"; use handle, query, start_byte, byte_count, or search (start_byte is the 1-based offset)", .{key}) };
+        }
+    }
     if (args.get("search")) |value| {
         // search reads saved history and ignores a handle, so a call that
         // sends both meant to look inside the handle's output.
@@ -297,6 +314,22 @@ test "read_tool_result decodes range and query inputs" {
         .query => |query| try std.testing.expectEqualStrings("needle", query),
         .range => return error.TestUnexpectedDecodeFailure,
         .search => return error.TestUnexpectedDecodeFailure,
+    }
+}
+
+test "read_tool_result rejects unknown argument keys" {
+    const alloc = std.testing.allocator;
+    const decoded = try decode(.{ .allocator = alloc }, "{\"handle\":\"h.txt\",\"offset\":5}");
+    switch (decoded) {
+        .input => |input| {
+            input.deinit(alloc);
+            return error.TestUnexpectedResult;
+        },
+        .failure => |failure| {
+            defer alloc.free(failure);
+            try std.testing.expect(std.mem.find(u8, failure, "offset") != null);
+            try std.testing.expect(std.mem.find(u8, failure, "start_byte") != null);
+        },
     }
 }
 

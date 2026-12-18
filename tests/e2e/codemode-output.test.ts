@@ -150,6 +150,59 @@ test("a large text capture shows head and tail and reads the middle back", async
   }
 }, 90000);
 
+test("read_tool_result rejects an unknown argument key inside the sandbox", async () => {
+  const root = createIsolatedRoot();
+  const script =
+    'text(' + JSON.stringify(HEAD_SENTINEL) + ' + "a".repeat(' + FILL + ') + ' +
+    JSON.stringify(MID_SENTINEL) + ' + "b".repeat(' + FILL + ') + ' +
+    JSON.stringify(TAIL_SENTINEL) + ');\n1;';
+  let step = 0;
+  let canonicalHandle = "";
+  const gateway = startDynamicFakeGateway((body: string) => {
+    switch (step++) {
+      case 0:
+        return fakeGatewayToolCall("big-u1", "codemode", { script });
+      case 1: {
+        const output = toolResultOutput(body, "big-u1");
+        const match = output.match(
+          /<tool_result_handle>([^<]+)<\/tool_result_handle>/,
+        );
+        canonicalHandle = match?.[1] ?? "";
+        expect(canonicalHandle.endsWith(".txt")).toBe(true);
+        // A misspelled selector (offset instead of start_byte) must surface a
+        // readable failure naming the bad key, not silently fall back to a range.
+        const nested =
+          "let seen = \"\";" + "\n" +
+          "try { seen = String(await tools.read_tool_result({ handle: " +
+          JSON.stringify(canonicalHandle.replace(/\.txt$/, "")) +
+          ", offset: 1 })); }" + "\n" +
+          "catch (err) { seen = \"ERR:\" + (err && err.message ? err.message : String(err)); }" + "\n" +
+          "text(seen);" + "\n" +
+          "1;";
+        return fakeGatewayToolCall("nested-unknown-1", "codemode", { script: nested });
+      }
+      case 2: {
+        const output = toolResultOutput(body, "nested-unknown-1");
+        expect(output).toContain("offset");
+        expect(output).toContain("start_byte");
+        return fakeGatewayFinalText("UNKNOWN_KEY_REJECTED");
+      }
+      default:
+        return new Response("unexpected request", { status: 500 });
+    }
+  });
+  gateways.push(gateway);
+  try {
+    const result = await runFx(
+      ["ask", "--quiet", "--json", "run the unknown key test"],
+      { cwd: root.workspace, env: gatewayEnv(root, gateway), timeoutMs: TIMEOUT },
+    );
+    expect(result.code, "stderr: " + result.stderr.slice(0, 400)).toBe(0);
+    expect(result.stdout).toContain("UNKNOWN_KEY_REJECTED");
+  } finally {
+    rmSync(root.workspace, { recursive: true, force: true });
+  }
+}, 90000);
 test("a nested codemode script reads the stored middle back through read_tool_result", async () => {
   const root = createIsolatedRoot();
   const script =
