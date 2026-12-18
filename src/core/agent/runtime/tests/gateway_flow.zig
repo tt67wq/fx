@@ -10216,7 +10216,10 @@ test "context status note reports exact input tokens above the threshold and sav
     try expectBodyContains(&gateway2, 0, "8,000");
     // ISSUE-63: the status line also names the auto-compact point so the
     // model knows when compaction triggers, not just how full it is.
-    try expectBodyContains(&gateway2, 0, "compact at 12,800");
+    // ISSUE-67: with a measured fixed part (the system prompt and tool
+    // schemas here), the point moves to fixed + point * (usable - fixed)
+    // / usable, matching when due() fires: 46 + 12,800 * 15,954 / 16,000.
+    try expectBodyContains(&gateway2, 0, "compact at 12,823");
     // The saved turn stores the note with empty text: old status lines do
     // not replay into later turns.
     const saved = hooks.history_turns.items[hooks.history_turns.items.len - 1].assistant.execution;

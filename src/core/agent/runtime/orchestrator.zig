@@ -5943,11 +5943,25 @@ fn processQueuedPromptInner(
     // replays into later turns.
     if (agent.request_token_calibration) |*calibration| {
         if (std.mem.eql(u8, calibration.modelSlice(), job.model)) {
-            const compact_at = compactor.Size.of(request_capabilities, config.auto_compact_percent, config.auto_compact_tokens).compact_at_tokens;
+            const status_size = compactor.Size.of(request_capabilities, config.auto_compact_percent, config.auto_compact_tokens);
+            const compact_at = status_size.compact_at_tokens;
             // shortcut: a quarter of the compact point is an empirical floor, revisit if the note proves noisy.
             if (compact_at) |point| {
                 const exact = calibration.cost.exact_input_tokens;
                 if (exact >= point / 4) {
+                    // ISSUE-67: with a measured fixed part the trigger moves
+                    // to fixed + point * (usable - fixed) / usable; name that
+                    // number so the line matches when due() fires. A request
+                    // past the whole room is always due, so keep the raw point.
+                    var shown_point = point;
+                    if (agent.request_fixed_tokens) |fixed| {
+                        if (status_size.usable_tokens) |usable| {
+                            if (fixed < usable and exact <= usable) {
+                                const moved = fixed + @as(usize, @intCast(@as(u128, point) * (usable - fixed) / usable));
+                                shown_point = @max(point, moved);
+                            }
+                        }
+                    }
                     if (request_capabilities.context_window) |window| {
                         if (window > 0) {
                             var exact_buf: [32]u8 = undefined;
@@ -5959,7 +5973,7 @@ fn processQueuedPromptInner(
                                 formatContextTokenCount(&exact_buf, exact),
                                 formatContextTokenCount(&window_buf, window),
                                 @min(exact, window) * 100 / window,
-                                formatContextTokenCount(&compact_buf, point),
+                                formatContextTokenCount(&compact_buf, shown_point),
                             });
                             try within_turn_suffix.append(arena, .{
                                 .role = .system,
