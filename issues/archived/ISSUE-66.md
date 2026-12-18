@@ -1,6 +1,6 @@
 # ISSUE-66: 完成判定交给 jev Noul（看测试输出不看自述）
 
-状态: open（演进点记录，待拍板实现）
+状态: closed（2026-12-18 用户裁决 won't fix，性价比不高）
 优先级: P2（把 AGENTS.md 纪律变机器门，防虚假 ready）
 来源: Harness²+Jev 文章「做完了吗」决定；AGENTS.md「tests pass ≠ ready」口径
 关联: ISSUE-65（同批 jev 演进）；typesafe_permission_reviewer.zig（jev 接入模板）
@@ -29,3 +29,14 @@ turn 收尾时（appendFinishedPrompt 路径，app_callbacks.zig:285/1604/1612�
 - 需确认 typesafe 配额与延迟预算（每 turn 收尾多一次 jev 调用）。
 - 「本回合是否跑过测试」的检测口径未定（命令名匹配 zig build test/bun test 等）。
 - 与 ISSUE-65 可共享 jev 调用基建，建议同批评估。
+
+
+## 裁决（2026-12-18，用户拍板 won't fix）
+
+两个待核口径核完：
+- 测试输出捕获点可行：FinishedPrompt.turn.execution.tool_steps[].tool_results[] 带 tool_name/output/command_process_presentation.exit_code，钩子 app_callbacks.zig:285/1604/1612。
+- 配额/延迟有真问题：jev 超时 30s+一次重试最坏约 60s，同步等会卡 turn 收尾 UI；权限审查降级是 hold action（阻断），与 66 要不阻断只提醒语义相反；当前 review_model=deepseek-flash 且 full-access，jev 未启用。
+
+推荐异步判定+下一回合注入提醒（零 UI 阻塞但事后提醒非实时拦截）。用户裁决：性价比不高，不做。
+
+重开条件：出现虚假 ready 造成真实事故，或 jev 上游提供低延迟（<3s）判定端点。
