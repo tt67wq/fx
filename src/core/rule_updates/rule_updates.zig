@@ -25,6 +25,13 @@ pub const Check = enum {
     deleted,
 };
 
+pub fn check(held: Held, current_stamp: u64) Check {
+    if (current_stamp == 0) return if (held.stamp == 0 and held.text == null) .keep else .deleted;
+    if (current_stamp != held.stamp) return .read;
+    // Same file, but fx has no text to diff against later.
+    return if (held.text == null) .read else .keep;
+}
+
 pub const Note = union(enum) {
     /// The model holds this text already; record it and send nothing.
     none,
@@ -33,6 +40,70 @@ pub const Note = union(enum) {
     /// Send the whole file.
     whole,
 };
+
+/// What to send after `check` said `read` and the caller read `text`.
+/// Returned diff text is allocated in `arena`.
+pub fn planAfterRead(arena: Allocator, held: Held, current_stamp: u64, text: []const u8) Allocator.Error!Note {
+    const old = held.text orelse return if (current_stamp == held.stamp) .none else .whole;
+    if (std.mem.eql(u8, old, text)) return .none;
+    const diff = try lineDiff(arena, old, text);
+    // A diff as long as the file reads worse than the file.
+    return if (diff.len * 2 < text.len) .{ .diff = diff } else .whole;
+}
+
+/// One hunk with the lines between the common first and last lines of `old`
+/// and `new`: `@@ line N @@`, then each removed line with `-` and each added
+/// line with `+`, each ending in a newline. Allocated in `arena`.
+fn lineDiff(arena: Allocator, old: []const u8, new: []const u8) Allocator.Error![]const u8 {
+    const old_lines = try splitLines(arena, old);
+    const new_lines = try splitLines(arena, new);
+    var head: usize = 0;
+    while (head < old_lines.len and head < new_lines.len and std.mem.eql(u8, old_lines[head], new_lines[head])) head += 1;
+    var tail: usize = 0;
+    while (tail < old_lines.len - head and tail < new_lines.len - head and
+        std.mem.eql(u8, old_lines[old_lines.len - 1 - tail], new_lines[new_lines.len - 1 - tail])) tail += 1;
+
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try writeHunk(&out.writer, head, old_lines[head .. old_lines.len - tail], new_lines[head .. new_lines.len - tail]);
+    return out.written();
+}
+
+fn writeHunk(writer: *std.Io.Writer, head: usize, removed: []const []const u8, added: []const []const u8) Allocator.Error!void {
+    writer.print("@@ line {d} @@\n", .{head + 1}) catch return error.OutOfMemory;
+    for (removed) |line| writer.print("-{s}\n", .{line}) catch return error.OutOfMemory;
+    for (added) |line| writer.print("+{s}\n", .{line}) catch return error.OutOfMemory;
+}
+
+fn splitLines(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| try lines.append(arena, line);
+    return lines.items;
+}
+
+/// Applies a `lineDiff` hunk to `old`. Test support for the diff's law.
+fn applyHunk(arena: Allocator, old: []const u8, hunk: []const u8) ![]const u8 {
+    var hunk_lines = std.mem.splitScalar(u8, hunk, '\n');
+    const header = hunk_lines.next().?;
+    const number = header["@@ line ".len .. header.len - " @@".len];
+    const head = try std.fmt.parseInt(usize, number, 10) - 1;
+    var removed: usize = 0;
+    var added: std.ArrayList([]const u8) = .empty;
+    while (hunk_lines.next()) |line| {
+        if (line.len == 0) continue;
+        switch (line[0]) {
+            '-' => removed += 1,
+            '+' => try added.append(arena, line[1..]),
+            else => return error.BadHunk,
+        }
+    }
+    const old_lines = try splitLines(arena, old);
+    var result: std.ArrayList([]const u8) = .empty;
+    try result.appendSlice(arena, old_lines[0..head]);
+    try result.appendSlice(arena, added.items);
+    try result.appendSlice(arena, old_lines[head + removed ..]);
+    return std.mem.join(arena, "\n", result.items);
+}
 
 test "check keeps a current copy and reads a changed or textless one" {
     const text: ?[]const u8 = "rules";
