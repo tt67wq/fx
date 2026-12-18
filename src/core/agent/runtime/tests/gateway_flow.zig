@@ -10214,6 +10214,9 @@ test "context status note reports exact input tokens above the threshold and sav
     try t30RunOnAgent(&gateway2, &hooks, config, job2, &agent);
     try std.testing.expectEqual(@as(usize, 1), t47CountStatus(gateway2.request_bodies.items[0]));
     try expectBodyContains(&gateway2, 0, "8,000");
+    // ISSUE-63: the status line also names the auto-compact point so the
+    // model knows when compaction triggers, not just how full it is.
+    try expectBodyContains(&gateway2, 0, "compact at 12,800");
     // The saved turn stores the note with empty text: old status lines do
     // not replay into later turns.
     const saved = hooks.history_turns.items[hooks.history_turns.items.len - 1].assistant.execution;

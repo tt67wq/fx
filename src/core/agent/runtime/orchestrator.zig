@@ -5952,10 +5952,14 @@ fn processQueuedPromptInner(
                         if (window > 0) {
                             var exact_buf: [32]u8 = undefined;
                             var window_buf: [32]u8 = undefined;
-                            const text = try arena.print("[fx] context {s} / {s} tokens ({d}%)", .{
+                            var compact_buf: [32]u8 = undefined;
+                            // ISSUE-63: name the auto-compact point so the model knows
+                            // when compaction triggers, not just how full it is.
+                            const text = try arena.print("[fx] context {s} / {s} tokens ({d}%), compact at {s}", .{
                                 formatContextTokenCount(&exact_buf, exact),
                                 formatContextTokenCount(&window_buf, window),
                                 @min(exact, window) * 100 / window,
+                                formatContextTokenCount(&compact_buf, point),
                             });
                             try within_turn_suffix.append(arena, .{
                                 .role = .system,

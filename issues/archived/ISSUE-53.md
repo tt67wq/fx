@@ -1,6 +1,6 @@
 # ISSUE-53: conductor 回报/check 产物 pass-fail 首行约定（icm-architect 借鉴）
 
-状态: open（缓做，T-52 裁决通过但用户 2026-12-09 拍板先不动）
+状态: closed（2026-12-18 落地于 conductor skill）
 优先级: P3（流程规范，非产品代码）
 来源: github.com/RinDig/icm-architect 调研（/tmp/icm-read，commit 8bc2f56）+ 用户拍板立项
 
@@ -40,3 +40,14 @@ icm-architect 的 check 约定给了最小结构：
 3. 回报行不改（已自发收敛）；fx 仓库零改动；约定单一事实源放 conductor skill
 
 真洞（conductor 逐行核实）：recover.py:28-36 artifact_ok 存在性兜底 + :84-92 FINAL_SIGN——changes-requested 的 review.md 只要存在于分支就会被补签。pass 必要条件：全量 exit code（窄跑不算）、SHA 匹配、证据日志存在。首行只是早信号，三签门不松。裁决书 .agents/tasks/T-52-ruling.md。
+
+
+## 修复记录（2026-12-18）
+
+落点重定位：原裁决引用的 recover.py 已不存在（当前 conductor skill 是 jev.py 版，scripts/ 只有 jev.py，崩溃恢复改成 SKILL.md prose）。真洞现对应 SKILL.md「崩溃恢复①」——artifacts SHA 齐 + acceptance 绿就补签 done，绕过三签里的 review approve，changes-requested 的 review.md 仅凭存在被补签。
+
+修复（conductor skill 用户资产，fx 仓库零代码改动）：
+1. SKILL.md:80 崩溃恢复①收紧：acceptance 绿且 review.md 首行 `pass sha=<被审 SHA>`（非 fail/changes-requested）才补签 done；首行 fail 或缺失 → 不补签，重派评审。
+2. templates/task.md.example 加首行约定：review.md / test-report.md 首行 `pass sha=<SHA> exit=<code>` 或 `fail: <why>`；pass 必要条件全量 exit 0（窄跑不算）、SHA 匹配、证据日志存在；首行只是早信号，三签门不松。
+
+验收：下一轮 conductor 派发即用新格式；一次真实 fail 走停线。原 recover.py 约 10 行方案作废（资产已重构）。
