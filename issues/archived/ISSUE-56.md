@@ -1,6 +1,6 @@
 # ISSUE-56: magpie 重写 ~/.fx/settings.json 剥掉手工 metadata（外部问题记录）
 
-状态: open（外部归因 magpie，已上报上游 yetone/magpie#9896；本仓库只做记录，不立项实现）
+状态: closed（2026-12-18 归档，外部问题跟踪转上游 #9896）
 优先级: P3（个人 fork + 本地代理组合才会遇到；有手工恢复手段）
 来源: 2026-12-11 开启 qwen4-max thinking 过程中两次配置被覆盖
 
@@ -43,3 +43,10 @@ magpie 的 fx 适配层会整段重写 `~/.fx/settings.json` 中它管理的部�
 
 - ISSUE-55（thinking 展示）：重开条件①「主力模型产 reasoning」已实际触发
 - qwen4-max thinking 开启记录：~/.answer-me-with-html/pages/qwen4-max-thinking-20261211-225106.html
+
+
+## 归档（2026-12-18）
+
+根因在 magpie 闭源二进制，本仓库无实现项，归档。上游 #9896 现状（2026-12-18 查）：仍 OPEN，维护者未回应，无正式 PR。贡献者 ggbdpq 给了个人分支 fix/9896-fx-model-metadata-merge + patch（根因 internal/agent/fx.go fxKept 整块重建 model_metadata，修法写入前按条目预合并保留未知键），但未开 PR 未合主线。providers:{} 整文件清空被定位为 Disconnect 设计行为（非同一 bug，不改）。
+
+临时手段不变：thinking 失效时手动把 reasoning_efforts 写回 settings.json。彻底解决等上游合 PR。后续跟踪直接看上游 #9896，不再在本仓库立 issue。
