@@ -1,0 +1,38 @@
+# ISSUE-68: 规则文件变更增量通知（借鉴上游 rule_updates + sent_rules）
+
+状态: open（演进点记录，方案就绪待实现）
+优先级: P1（保 prompt cache + 规则时效性，纯逻辑模块好搬）
+来源: 2026-12-18 官方 fx 更新盘点（upstream/main @ 1efd2117）；上游提交 "Keep project and folder rules after compaction"（2026-12-16）及 rule_updates 模块
+关联: ISSUE-64（MCP catalog 移出稳定前缀，同方向：别破前缀缓存）
+
+## 问题
+
+会话中途用户改了 AGENTS.md / 文件夹规则，模型手里还是旧副本：要么不知道（继续按旧规则干活），要么整份重发进 system prompt（破稳定前缀，prompt cache 全失效）。压缩后更糟：旧规则随被压缩的 turn 一起消失。
+
+## 上游做法（证据锚点）
+
+- `git show upstream/main:src/core/rule_updates/rule_updates.zig`（168 行，纯函数无 I/O）：
+  - `check(held, current_stamp)` → keep / read / deleted；
+  - `planAfterRead(arena, held, stamp, text)` → none / diff / whole：行级 diff（公共首尾行裁剪，`@@ line N @@` + ±行），diff 长度 ×2 ≥ 全文时直接发全文。
+- `git show upstream/main:src/core/agent/runtime/sent_rules.zig`（304 行）：记每个规则文件已投递副本（path/stamp/text/sha），resume 后同副本续用（上游 D93，PromptCache.tla closed_edit）。
+- 投递走 orchestrator `queueRuleUpdates`（upstream orchestrator.zig:5054）→ context_note，带 `replaced_rules_preface`（"The rules below replace the earlier copy from the same file."）。
+- 本地已有对接点：orchestrator.zig:2761 已有 `replaced_rules_preface`，context_note 通道 20 处使用；缺 SentRules 记账和 queueRuleUpdates 这一环（grep 零命中）。
+
+## 方案
+
+1. 移植 rule_updates.zig（纯逻辑 + 自带测试，含 applyHunk 往返律测试）。
+2. 移植 sent_rules.zig 记账，挂在会话持久化上（resume 后副本不丢）。
+3. orchestrator 每轮 check → 变更经 context_note 投递 diff/全文，替换语义用现有 preface。
+4. 压缩路径核对：summarize.zig 已保 rules 条目逐字保留（:176/:235），补上「压缩后重注入仍生效规则」的上游语义（上游测试 "a third compaction keeps one summary, the rules, status and open entries still in force"）。
+
+## 验收
+
+- 红测：中途改 AGENTS.md，下一轮请求含 diff note 且 system prompt 不变（前缀稳定）。
+- diff 超全文一半时发全文；文件删除时通知模型。
+- resume 后不重发未变规则。
+- 窄跑 rule_updates/orchestrator 测试绿 + 真机改一次 AGENTS.md 驱动验证。
+
+## 备注
+
+- 上游 D 编号引用（D93/D106）落地时改写为本仓 issue 引用。
+- 改动量预估 ~500 行（两模块）+ orchestrator 接线；可拆两步：先 rule_updates 纯模块，再接线。
