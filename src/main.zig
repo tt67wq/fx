@@ -5423,6 +5423,7 @@ test {
     _ = @import("gateway/vercel_failure_diagnostics.zig");
     _ = @import("gateway/host_model_catalog.zig");
     _ = @import("gateway/host_chat_completions.zig");
+    _ = @import("core/app/crash_panic.zig");
 }
 
 fn addTestChildAgent(app: *App, id: []const u8) !*app_agents_runtime.ChildAgent {
