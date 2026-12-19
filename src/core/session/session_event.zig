@@ -62,6 +62,16 @@ pub const ConversationRuntimeContext = struct {
     messages: []const []const u8,
 };
 
+/// The project rules a turn gathered for the conversation's instructions
+/// (ISSUE-68): the instructions' rule text and the copy of each rule file
+/// the model holds, as the turn left them.
+pub const ConversationSentRules = struct {
+    workspace_root: []const u8,
+    instructions: []const u8,
+    copies: []const types.SavedRuleCopy = &.{},
+    compaction_count: usize = 0,
+};
+
 pub const ConversationAssistant = struct {
     text: []const u8,
     provider_replay: ?types.ProviderReplay = null,
@@ -207,6 +217,10 @@ pub const ConversationEvent = union(enum) {
     /// user message. Only a v2 session saves one, as its `runtime_context`
     /// item (D94).
     runtime_context: ConversationRuntimeContext,
+    /// The project rules a turn gathered for the conversation's instructions,
+    /// right after its user message. Only a v2 session saves them, as its
+    /// `sent_rules` item, which an older fx leaves out (ISSUE-68).
+    sent_rules: ConversationSentRules,
 };
 
 pub const ConversationEnvelope = struct {
@@ -285,10 +299,12 @@ pub fn validateConversationTransition(
             return error.UnresolvedToolCall;
         },
         .user, .assistant, .steering, .interrupted => {},
-        // This checks a v1 log, which never holds a context note or runtime
-        // context; only a v2 session saves them (D93, D94).
+        // This checks a v1 log, which never holds a context note, runtime
+        // context, or sent rules; only a v2 session saves them (D93, D94,
+        // ISSUE-68).
         .context_note => return rejectInvalidConversationEvent("context-note-v1"),
         .runtime_context => return rejectInvalidConversationEvent("runtime-context-v1"),
+        .sent_rules => return rejectInvalidConversationEvent("sent-rules-v1"),
     }
 }
 
@@ -337,6 +353,15 @@ pub fn validateConversationEventShape(event: ConversationEvent, schema_version: 
         .runtime_context => |value| {
             if (value.messages.len == 0) return rejectInvalidConversationEvent("runtime-context-empty");
             for (value.messages) |text| try validateConversationText(text);
+        },
+        // Rules a turn sent may be empty, and a copy may hold no text.
+        .sent_rules => |value| {
+            if (value.workspace_root.len == 0) return rejectInvalidConversationEvent("sent-rules-workspace");
+            try validateOptionalConversationText(value.instructions);
+            for (value.copies) |copy| {
+                if (copy.path.len == 0) return rejectInvalidConversationEvent("sent-rules-copy-path");
+                if (copy.text) |text| try validateOptionalConversationText(text);
+            }
         },
         .tool_call => |call| {
             try validateConversationIdentity(call.call_id);
@@ -531,9 +556,10 @@ pub fn decodeConversationFrameLeaky(
     }
     validateConversationEventShape(value.event, value.schema_version) catch
         return error.InvalidConversationFrame;
-    // Every caller reads a v1 log, which never holds a context note or
-    // runtime context; only a v2 session saves them (D93, D94).
-    if (value.event == .context_note or value.event == .runtime_context) return error.InvalidConversationFrame;
+    // Every caller reads a v1 log, which never holds a context note,
+    // runtime context, or sent rules; only a v2 session saves them (D93,
+    // D94, ISSUE-68).
+    if (value.event == .context_note or value.event == .runtime_context or value.event == .sent_rules) return error.InvalidConversationFrame;
     return value;
 }
 
@@ -634,8 +660,11 @@ pub fn appendExecutionConversationEvents(
     events: *std.ArrayList(ConversationEvent),
     execution: types.ExecutionMemory,
 ) !void {
-    // Right after the user message, where every save of the turn has it, so
-    // a streamed turn keeps the same prefix (D94).
+    // Right after the user message, where every save of the turn has them,
+    // so a streamed turn keeps the same prefix (D94, ISSUE-68). The sent
+    // rules come first: the turn has them before its first step captures
+    // the runtime context.
+    if (execution.sent_rules) |saved| try events.append(alloc, .{ .sent_rules = .{ .workspace_root = saved.workspace_root, .instructions = saved.instructions, .copies = saved.copies, .compaction_count = saved.compaction_count } });
     if (execution.runtime_context) |texts| try events.append(alloc, .{ .runtime_context = .{ .messages = texts } });
     var note_index: usize = 0;
     try appendContextNoteConversationEvents(alloc, events, execution.context_notes, &note_index, 0);

@@ -43,7 +43,7 @@ pub const ConversationProgress = struct {
             const standalone = switch (event) {
                 .assistant, .context_checkpoint, .interrupted => true,
                 // A note counts no step, as steering does (D93, D94).
-                .steering, .context_note, .runtime_context => assistant.has_replay,
+                .steering, .context_note, .runtime_context, .sent_rules => assistant.has_replay,
                 else => false,
             };
             if (standalone) {
@@ -162,7 +162,7 @@ const ReplayState = struct {
             .interrupted => self.clearPendingToolCalls(),
             .user, .assistant, .steering, .turn_completed => {},
             // Only a v2 session saves a context note or runtime context (D93, D94).
-            .context_note, .runtime_context => return error.InvalidConversationFrame,
+            .context_note, .runtime_context, .sent_rules => return error.InvalidConversationFrame,
         }
         self.last_seq = seq;
         self.turn_open = turn_open;
@@ -177,7 +177,7 @@ fn nextConversationTurnOpen(open: bool, event: session_event.ConversationEvent) 
         .context_checkpoint => open,
         // v1 logs never hold a context note or runtime context; only a v2
         // session saves them (D93, D94). Every v1 reader below refuses both.
-        .context_note, .runtime_context => error.InvalidConversationFrame,
+        .context_note, .runtime_context, .sent_rules => error.InvalidConversationFrame,
     };
 }
 
@@ -887,7 +887,7 @@ fn replayConversationHistory(
             .tool_call => |value| try turn.appendToolCall(value),
             .tool_result => |value| try turn.appendToolResult(value),
             .steering => |value| try turn.appendSteering(value.text),
-            .context_note, .runtime_context => return error.InvalidConversationFrame,
+            .context_note, .runtime_context, .sent_rules => return error.InvalidConversationFrame,
             .turn_completed => |value| {
                 const completed = try turn.finishAssistant(value);
                 checkpoint_turn_open = false;
@@ -979,7 +979,7 @@ const ConversationHistoryReader = struct {
                     try self.builder.appendSteering(value.text);
                     break :blk null;
                 },
-                .context_note, .runtime_context => return error.InvalidConversationFrame,
+                .context_note, .runtime_context, .sent_rules => return error.InvalidConversationFrame,
                 .turn_completed => |value| try self.builder.finishAssistant(value),
                 .interrupted => |value| try self.builder.finishInterrupted(value),
                 .context_checkpoint => blk: {
@@ -1084,7 +1084,7 @@ fn load_conversation_archive_from_source(
                 try builder.appendSteering(value.text);
                 break :blk null;
             },
-            .context_note, .runtime_context => return error.InvalidConversationFrame,
+            .context_note, .runtime_context, .sent_rules => return error.InvalidConversationFrame,
             .turn_completed => |value| try builder.finishAssistant(value),
             .interrupted => |value| try builder.finishInterrupted(value),
             .context_checkpoint => |value| blk: {
@@ -1159,7 +1159,7 @@ const ConversationReplayScan = struct {
                     .coverage = checkpoint.covers_through_seq,
                 };
             },
-            .context_note, .runtime_context => return error.InvalidConversationFrame,
+            .context_note, .runtime_context, .sent_rules => return error.InvalidConversationFrame,
             else => {},
         }
     }
@@ -1224,6 +1224,7 @@ pub const ConversationTurnBuilder = struct {
     steering: std.ArrayList(types.PersistedSteering) = .empty,
     context_notes: std.ArrayList(types.PersistedContextNote) = .empty,
     runtime_context: ?[][]u8 = null,
+    sent_rules: ?types.SavedSentRules = null,
 
     pub fn init(alloc: Allocator) ConversationTurnBuilder {
         return .{ .alloc = alloc };
@@ -1252,6 +1253,7 @@ pub const ConversationTurnBuilder = struct {
         for (self.context_notes.items) |item| types.freePersistedContextNote(self.alloc, item);
         self.context_notes.deinit(self.alloc);
         if (self.runtime_context) |texts| types.freeRuntimeContext(self.alloc, texts);
+        if (self.sent_rules) |saved| types.freeSavedSentRules(self.alloc, saved);
         self.* = undefined;
     }
 
@@ -1263,7 +1265,8 @@ pub const ConversationTurnBuilder = struct {
             self.steps.items.len == 0 and
             self.steering.items.len == 0 and
             self.context_notes.items.len == 0 and
-            self.runtime_context == null;
+            self.runtime_context == null and
+            self.sent_rules == null;
     }
 
     pub fn begin(
@@ -1446,6 +1449,18 @@ pub const ConversationTurnBuilder = struct {
         self.runtime_context = try types.dupeRuntimeContext(self.alloc, messages);
     }
 
+    /// The rules a turn gathered come right after its user message, once
+    /// (ISSUE-68).
+    pub fn setSentRules(self: *ConversationTurnBuilder, value: session_event.ConversationSentRules) !void {
+        if (self.user == null or self.sent_rules != null or self.runtime_context != null or self.steps.items.len != 0 or
+            self.calls.items.len != 0 or self.results.items.len != 0 or self.pending_assistant != null or
+            self.pending_replay != null or self.steering.items.len != 0 or self.context_notes.items.len != 0)
+        {
+            return error.InvalidConversationFrame;
+        }
+        self.sent_rules = try types.dupeSavedSentRules(self.alloc, value.workspace_root, value.instructions, value.copies, value.compaction_count);
+    }
+
     /// A note sits at a step boundary: after the user's message or a step's
     /// last result, and before any steering or assistant text there (D93).
     pub fn appendContextNote(self: *ConversationTurnBuilder, text: []const u8, sources: []const types.ContextNoteSource) !void {
@@ -1577,12 +1592,15 @@ pub const ConversationTurnBuilder = struct {
         const files = try types.dupeFileEvidenceSlice(self.alloc, files_source);
         const runtime_context = self.runtime_context;
         self.runtime_context = null;
+        const sent_rules = self.sent_rules;
+        self.sent_rules = null;
         return .{
             .tool_steps = steps,
             .files = files,
             .steering = steering,
             .context_notes = context_notes,
             .runtime_context = runtime_context,
+            .sent_rules = sent_rules,
             .turn_summary = turn_summary,
         };
     }

@@ -64,6 +64,9 @@ const runtime_execution_memory = @import("execution_memory.zig");
 const request_image_budget = @import("request_image_budget.zig");
 const execution_memory_helpers = @import("../execution_memory.zig");
 const runtime_agent = @import("agent.zig");
+const sent_rules_mod = @import("../../rule_updates/sent_rules.zig");
+const context_limits = @import("../../config/context_limits.zig");
+const pathing = @import("../../workspace/pathing.zig");
 const runtime_tool_admission = @import("tool_admission.zig");
 const runtime_interruption = @import("interruption.zig");
 const runtime_parallel_execution = @import("parallel_execution.zig");
@@ -2618,7 +2621,7 @@ fn containsString(items: []const []const u8, item: []const u8) bool {
 }
 
 /// Removes the first copy of `item` from `list`, keeping the order.
-fn removeString(list: *std.ArrayList([]const u8), item: []const u8) void {
+fn removeString(list: anytype, item: []const u8) void {
     for (list.items, 0..) |candidate, index| {
         if (std.mem.eql(u8, candidate, item)) {
             _ = list.orderedRemove(index);
@@ -2769,16 +2772,34 @@ const replaced_rules_preface = "The rules below replace the earlier copy from th
 /// delivered follow in a note of their own, without sources, and leave
 /// `remind_sources` for this turn.
 fn commitContextNote(
+    owner: Allocator,
     arena: Allocator,
+    rules: *sent_rules_mod.SentRules,
     pending_notes: *std.ArrayList(ChatMessage),
     context_delivery_state: *context_contract.DeliveryState,
     instruction_files: context_contract.InstructionFiles,
+    file_limit: context_limits.Resolved,
     selected: *context_contract.ProviderContext,
     replaced_sources: []const []const u8,
     remind_sources: *std.ArrayList([]const u8),
 ) Allocator.Error!void {
     if (comptime builtin.is_test) {
         if (TestHooks.context_gate_commit) |hook| try hook();
+    }
+    // What the note sends becomes the model's copy of each file, which a
+    // later turn checks for changes (`queueRuleUpdates`, ISSUE-68). This
+    // fork's selections carry no delivered copies, so the commit reads each
+    // file once more as the note sends it.
+    for (selected.delivered_sources) |source| {
+        if (try context_contract.readRuleCopy(owner, instruction_files, source, file_limit)) |copy| {
+            defer {
+                owner.free(copy.path);
+                if (copy.text) |text| owner.free(text);
+            }
+            try rules.putCopy(owner, copy);
+        } else {
+            try rules.put(owner, source, instruction_files.sourceStamp(arena, source), null);
+        }
     }
     if (selected.content != null) {
         try commitRulesNote(arena, pending_notes, context_delivery_state, instruction_files, selected, replaced_sources);
@@ -2821,17 +2842,21 @@ fn commitRulesNote(
 
 /// Counts each instruction file a saved note delivered as delivered when the
 /// file has not changed since, by its stamp from `instruction_files`, so the
-/// gate does not deliver it again (D93). A changed or missing file goes to
-/// `replaced` instead, and the next tool call that reaches it delivers its
+/// gate does not deliver it again (D93). A changed or missing file, or one
+/// whose newest note says it is gone, goes to `replaced` instead and stops
+/// counting as delivered, and the next tool call that reaches it delivers its
 /// current rules in a new note. A note a compaction dropped is not counted
 /// either. Files an earlier turn's note delivered also go to `remindable`;
-/// the recovered turn's own notes do not.
+/// the recovered turn's own notes take files out of it, as this turn's
+/// notes do. `note_stamps` keeps the newest saved note's stamp for each file.
 fn seedNoteDeliveredSources(
     arena: Allocator,
     state: *context_contract.DeliveryState,
     replaced: *std.ArrayList([]const u8),
     remindable: *std.ArrayList([]const u8),
+    note_stamps: *std.ArrayList(types.ContextNoteSource),
     instruction_files: context_contract.InstructionFiles,
+    guard: NoteSourceGuard,
     history: []const types.HistoryTurn,
     recovery: ?types.ExecutionMemory,
 ) Allocator.Error!void {
@@ -2841,27 +2866,80 @@ fn seedNoteDeliveredSources(
             .interrupted => |entry| entry.execution,
             .compacted_summary => continue,
         };
-        try seedNoteSources(arena, state, replaced, remindable, instruction_files, execution.context_notes);
+        try seedNoteSources(arena, state, replaced, remindable, .earlier, note_stamps, instruction_files, guard, execution.context_notes);
     }
-    if (recovery) |execution| try seedNoteSources(arena, state, replaced, null, instruction_files, execution.context_notes);
+    if (recovery) |execution| try seedNoteSources(arena, state, replaced, remindable, .recovered, note_stamps, instruction_files, guard, execution.context_notes);
 }
+
+/// Which turn saved the notes being seeded. A reminder repeats rules an
+/// earlier turn sent; a file the recovered turn sent is already in it.
+const NoteTurn = enum { earlier, recovered };
+
+/// What a turn may learn about a file that a saved note names (D93).
+const NoteSourceGuard = struct {
+    workspace_root: []const u8,
+    read_policy: ?context_contract.InstructionReadPolicy = null,
+    /// The files the instructions carry; a note on one is checked like the
+    /// instructions are, whatever the read policy says.
+    session_start: []const context_contract.RuleStamp = &.{},
+
+    /// Whether fx may stamp `path`, as a rule update would: not when a
+    /// symlink replaced a folder on its path, nor outside the workspace
+    /// where the read policy refuses it, which judges a gone file by its path.
+    fn mayStamp(self: NoteSourceGuard, arena: Allocator, files: context_contract.InstructionFiles, path: []const u8) Allocator.Error!bool {
+        if (files == .filesystem and !try context_contract.folderStillCanonical(arena, path)) return false;
+        if (pathing.pathInside(self.workspace_root, path)) return true;
+        for (self.session_start) |entry| {
+            if (std.mem.eql(u8, entry.path, path)) return true;
+        }
+        const policy = self.read_policy orelse return false;
+        return policy.allows(policy.context, path);
+    }
+};
+
+/// The read policy a turn's rule-update checks ask before touching an
+/// `AGENTS.md` outside the workspace. This fork's deps carry no host read
+/// check yet, so the policy is null and no file outside the workspace loads
+/// through an update note; the gate stays backward compatible (ISSUE-68).
+const InstructionReadCheck = struct {
+    fn policy(_: *InstructionReadCheck) ?context_contract.InstructionReadPolicy {
+        return null;
+    }
+};
 
 fn seedNoteSources(
     arena: Allocator,
     state: *context_contract.DeliveryState,
     replaced: *std.ArrayList([]const u8),
-    remindable: ?*std.ArrayList([]const u8),
+    remindable: *std.ArrayList([]const u8),
+    turn: NoteTurn,
+    note_stamps: *std.ArrayList(types.ContextNoteSource),
     instruction_files: context_contract.InstructionFiles,
+    guard: NoteSourceGuard,
     notes: []const types.PersistedContextNote,
 ) Allocator.Error!void {
     for (notes) |note| for (note.sources) |source| {
-        const current = instruction_files.sourceStamp(arena, source.path);
+        try putNoteStamp(arena, note_stamps, source);
+        if (!try guard.mayStamp(arena, instruction_files, source.path)) {
+            debug_trace.logf("context", "context note source not checked: fx may not read it path={s}", .{source.path});
+            continue;
+        }
+        // A file fx cannot stamp keeps what the note says of it.
+        const current = instruction_files.sourceStampChecked(arena, source.path) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unreadable => source.stamp,
+        };
+        // Notes come oldest first, so the newest note on a file decides: one
+        // that said the file is gone, or that a change made stale, ends what
+        // an older note delivered.
         if (source.stamp == 0 or source.stamp != current) {
             debug_trace.logf("context", "context note source not counted as delivered reason={s} path={s}", .{
-                if (current == 0) "missing" else "changed",
+                if (source.stamp == 0) "deleted" else if (current == 0) "missing" else "changed",
                 source.path,
             });
             if (!containsString(replaced.items, source.path)) try replaced.append(arena, try arena.dupe(u8, source.path));
+            removeString(&state.delivered_sources, source.path);
+            removeString(remindable, source.path);
             continue;
         }
         // A later note delivered this file again after it changed.
@@ -2869,9 +2947,554 @@ fn seedNoteSources(
         if (!containsString(state.delivered_sources.items, source.path)) {
             try state.delivered_sources.append(arena, try arena.dupe(u8, source.path));
         }
-        const list = remindable orelse continue;
-        if (!containsString(list.items, source.path)) try list.append(arena, try arena.dupe(u8, source.path));
+        switch (turn) {
+            .earlier => if (!containsString(remindable.items, source.path)) try remindable.append(arena, try arena.dupe(u8, source.path)),
+            .recovered => removeString(remindable, source.path),
+        }
     };
+}
+
+/// Keeps the newest saved note's stamp for each file; notes come oldest first.
+fn putNoteStamp(arena: Allocator, note_stamps: *std.ArrayList(types.ContextNoteSource), source: types.ContextNoteSource) Allocator.Error!void {
+    for (note_stamps.items) |*entry| {
+        if (!std.mem.eql(u8, entry.path, source.path)) continue;
+        entry.stamp = source.stamp;
+        return;
+    }
+    try note_stamps.append(arena, .{ .path = try arena.dupe(u8, source.path), .stamp = source.stamp });
+}
+
+fn noteStamp(note_stamps: []const types.ContextNoteSource, path: []const u8) u64 {
+    for (note_stamps) |entry| {
+        if (std.mem.eql(u8, entry.path, path)) return entry.stamp;
+    }
+    return 0;
+}
+
+fn heldContains(held: []const context_contract.HeldRule, path: []const u8) bool {
+    for (held) |entry| {
+        if (std.mem.eql(u8, entry.path, path)) return true;
+    }
+    return false;
+}
+
+/// After a cut only the notes still in the request count as delivered (D93).
+/// In particular a reminder cannot take the place of a rule that was cut.
+fn rebuildRuleDelivery(
+    arena: Allocator,
+    state: *context_contract.DeliveryState,
+    replaced: *std.ArrayList([]const u8),
+    remindable: *std.ArrayList([]const u8),
+    files: context_contract.InstructionFiles,
+    guard: NoteSourceGuard,
+    snapshot: context_contract.GatheredContextSnapshot,
+    history: []const types.HistoryTurn,
+    suffix: []const ChatMessage,
+) Allocator.Error!void {
+    state.deinit(arena);
+    state.* = try context_contract.DeliveryState.initFromSnapshot(arena, snapshot);
+    replaced.clearRetainingCapacity();
+    remindable.clearRetainingCapacity();
+    var stamps: std.ArrayList(types.ContextNoteSource) = .empty;
+    try seedNoteDeliveredSources(arena, state, replaced, remindable, &stamps, files, guard, history, null);
+    for (suffix) |message| {
+        if (message.role != .system or !message.context_note) continue;
+        for (message.context_note_sources) |source| {
+            try putNoteStamp(arena, &stamps, source);
+            if (!try guard.mayStamp(arena, files, source.path)) continue;
+            const current = files.sourceStampChecked(arena, source.path) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unreadable => source.stamp,
+            };
+            if (source.stamp == 0 or source.stamp != current) {
+                if (!containsString(replaced.items, source.path)) try replaced.append(arena, try arena.dupe(u8, source.path));
+                removeString(&state.delivered_sources, source.path);
+                removeString(remindable, source.path);
+                continue;
+            }
+            removeString(replaced, source.path);
+            if (!containsString(state.delivered_sources.items, source.path)) {
+                try state.delivered_sources.append(arena, try arena.dupe(u8, source.path));
+            }
+            removeString(remindable, source.path);
+        }
+    }
+    debug_trace.logf("context", "rebuilt rule delivery after compaction delivered={d} reminders={d}", .{ state.delivered_sources.items.len, remindable.items.len });
+}
+
+/// Tells the model, on the turn's own message, about each rule file that
+/// changed since it got its copy: the changed lines, the whole file, or that
+/// the file is gone (`src/core/rule_updates/rule_updates.zig`, ISSUE-68).
+/// The copies are the rules the conversation kept (`appendProjectRules`), a
+/// session-start file that appeared since, and each file a saved note
+/// delivered. A file that a saved note covers and that changed while fx had
+/// no text for it, as after a resume, goes whole, so no older note
+/// contradicts the instructions. The note keeps each file's stamp, so a
+/// later turn and a resume can tell.
+fn queueRuleUpdates(
+    owner: Allocator,
+    arena: Allocator,
+    deps: *const AgentRuntimeDeps,
+    registry: context_contract.Registry,
+    config: Config,
+    agent: *runtime_agent.Agent,
+    session_start_stamps: []const context_contract.RuleStamp,
+    note_stamps: []const types.ContextNoteSource,
+    context_delivery_state: *context_contract.DeliveryState,
+    replaced_sources: *std.ArrayList([]const u8),
+    pending_notes: *std.ArrayList(ChatMessage),
+    read_check: *InstructionReadCheck,
+) !?[]const u8 {
+    const check = try checkRuleFiles(owner, arena, deps, registry, config, agent, session_start_stamps, note_stamps, context_delivery_state, replaced_sources, pending_notes, read_check);
+    debug_trace.logf("context", "rule updates checked files={d} notes={d}", .{ check.files, check.notes });
+    return check.covered_update;
+}
+
+const RuleCheck = struct {
+    files: usize = 0,
+    notes: usize = 0,
+    covered_update: ?[]const u8 = null,
+};
+
+// A note may combine project and folder rules. Only the entire note can
+// be redundant. Host snapshots carry text instead of filesystem stamps.
+fn snapshotCoversUpdate(snapshot: []const context_contract.RuleStamp, updates: context_contract.RuleUpdates) bool {
+    if (updates.note_sources.len == 0) return false;
+    for (updates.note_sources) |source| {
+        if (source.stamp == 0) return false;
+        const entry = for (snapshot) |rule| {
+            if (std.mem.eql(u8, rule.path, source.path)) break rule;
+        } else return false;
+        if (entry.text) |text| {
+            const current = for (updates.copies) |copy| {
+                if (std.mem.eql(u8, copy.path, entry.path)) break copy.text;
+            } else return false;
+            if (!std.mem.eql(u8, text, current orelse return false)) return false;
+        } else if (entry.stamp != source.stamp) return false;
+    }
+    return true;
+}
+
+test "a host snapshot covers an update only when it has the same rule text (ISSUE-68)" {
+    const path = @constCast("/w/AGENTS.md");
+    const text = @constCast("current rules");
+    const snapshot = [_]context_contract.RuleStamp{.{ .path = path, .stamp = 0, .text = text }};
+    var sources = [_]context_contract.RuleStamp{.{ .path = path, .stamp = 1 }};
+    var copies = [_]context_contract.RuleCopy{.{ .path = path, .stamp = 1, .root_ref = .unverified }};
+    const updates: context_contract.RuleUpdates = .{ .note_sources = &sources, .copies = &copies };
+    try std.testing.expect(!snapshotCoversUpdate(&snapshot, updates));
+    copies[0].root_ref = .none;
+    copies[0].text = text;
+    try std.testing.expect(snapshotCoversUpdate(&snapshot, updates));
+}
+
+// Only the note queued for this turn can be redundant at preflight. Match
+// its allocation, not the text of an earlier note or a tool result.
+fn removeCoveredUpdate(messages: *std.ArrayList(ChatMessage), cut: usize, update: []const u8) void {
+    for (messages.items[cut..], cut..) |message, index| {
+        if (!message.context_note or message.content == null or message.content.?.ptr != update.ptr) continue;
+        _ = messages.orderedRemove(index);
+        debug_trace.logf("context", "rule update omitted: fresh instructions cover all sources bytes={d}", .{update.len});
+        return;
+    }
+}
+
+fn checkRuleFiles(
+    owner: Allocator,
+    arena: Allocator,
+    deps: *const AgentRuntimeDeps,
+    registry: context_contract.Registry,
+    config: Config,
+    agent: *runtime_agent.Agent,
+    session_start_stamps: []const context_contract.RuleStamp,
+    note_stamps: []const types.ContextNoteSource,
+    context_delivery_state: *context_contract.DeliveryState,
+    replaced_sources: *std.ArrayList([]const u8),
+    pending_notes: *std.ArrayList(ChatMessage),
+    read_check: *InstructionReadCheck,
+) !RuleCheck {
+    const rules = &agent.sent_rules;
+    if (rules.instructions == null) return .{};
+    const active_root_digest: ?context_contract.ContentSha256 = if (rules.activeRoot()) |root| root.content_sha256 else null;
+    var held: std.ArrayList(context_contract.HeldRule) = .empty;
+    for (try rules.held(arena)) |copy| {
+        const stale_note_stamp: ?u64 = if (containsString(replaced_sources.items, copy.path)) noteStamp(note_stamps, copy.path) else null;
+        try held.append(arena, heldForCheck(copy, rules.isSeed(copy.path), stale_note_stamp));
+    }
+    for (session_start_stamps) |entry| {
+        if (!rules.holds(entry.path)) try held.append(arena, .{ .path = entry.path, .stamp = 0, .text = null });
+    }
+    for (note_stamps) |entry| {
+        if (!rules.holds(entry.path) and !heldContains(held.items, entry.path)) {
+            try held.append(arena, .{ .path = entry.path, .stamp = entry.stamp, .text = null });
+        }
+    }
+    if (held.items.len == 0) return .{};
+
+    var updates = try registry.selectDefaultRuleUpdates(arena, .{
+        .workspace_root = config.workspace_root,
+        .held = held.items,
+        .active_root_digest = active_root_digest,
+        .context_limits = config.context_limits,
+        .outside_read_policy = read_check.policy(),
+    });
+    defer updates.deinit(arena);
+    for (updates.notices) |notice| try deps.pushContextNotice(notice);
+    for (updates.copies) |copy| try rules.putCopy(owner, copy);
+    for (updates.removed) |path| rules.remove(owner, path);
+    const content = updates.content orelse return .{ .files = held.items.len };
+
+    const sources = try arena.alloc(types.ContextNoteSource, updates.note_sources.len);
+    for (updates.note_sources, sources) |entry, *source| {
+        source.* = .{ .path = try arena.dupe(u8, entry.path), .stamp = entry.stamp };
+        // The gate does not deliver a file this note already sent.
+        removeString(replaced_sources, entry.path);
+        if (entry.stamp != 0 and !containsString(context_delivery_state.delivered_sources.items, entry.path)) {
+            try context_delivery_state.delivered_sources.append(arena, try arena.dupe(u8, entry.path));
+        }
+    }
+    try pending_notes.append(arena, .{
+        .role = .system,
+        .content = try arena.dupe(u8, content),
+        .context_note = true,
+        .context_note_sources = sources,
+    });
+    debug_trace.logf("context", "rule updates queued files={d} bytes={d}", .{ sources.len, content.len });
+    return .{
+        .files = held.items.len,
+        .notes = sources.len,
+        .covered_update = if (snapshotCoversUpdate(session_start_stamps, updates)) pending_notes.items[pending_notes.items.len - 1].content else null,
+    };
+}
+
+/// The copy a turn checks a file against. `stale_note_stamp` is the stamp of
+/// the newest saved note that covers the file, when the file changed since.
+/// A copy the gather made (`seeded`) holds the file as the instructions do
+/// now, so such a note contradicts them: the file goes whole, whether the
+/// gather kept its stamp or, for a host, its text.
+fn heldForCheck(copy: context_contract.HeldRule, seeded: bool, stale_note_stamp: ?u64) context_contract.HeldRule {
+    const stamp = stale_note_stamp orelse return copy;
+    if (!seeded) return copy;
+    return .{ .path = copy.path, .stamp = stamp, .text = null };
+}
+
+test "a file the gather took that a stale saved note covers is checked against the note, host text or not" {
+    const note_stamp: u64 = 41;
+    // A host gather keeps the text it sent; a local gather keeps the stamp.
+    const host_seed = context_contract.HeldRule{ .path = "/w/AGENTS.md", .stamp = 0, .text = "current rules" };
+    const local_seed = context_contract.HeldRule{ .path = "/w/AGENTS.md", .stamp = 7, .text = null };
+    for ([_]context_contract.HeldRule{ host_seed, local_seed }) |seed| {
+        const checked = heldForCheck(seed, true, note_stamp);
+        try std.testing.expectEqual(note_stamp, checked.stamp);
+        try std.testing.expectEqual(@as(?[]const u8, null), checked.text);
+    }
+    // A copy a note of this process sent keeps its text, so a later edit is a diff.
+    const sent = context_contract.HeldRule{ .path = "/w/AGENTS.md", .stamp = 9, .text = "sent rules" };
+    try std.testing.expectEqualStrings("sent rules", heldForCheck(sent, false, note_stamp).text.?);
+    try std.testing.expectEqual(@as(u64, 7), heldForCheck(local_seed, true, null).stamp);
+}
+
+/// A host whose one rule file the test edits or deletes.
+const RuleUpdateTestHost = struct {
+    var text: []const u8 = "line one\nline two\n";
+    var gone: bool = false;
+
+    fn read(read_alloc: Allocator, path: []const u8, max_bytes: usize) context_contract.InstructionFileError!?context_contract.InstructionFile {
+        if (!std.mem.eql(u8, path, "/host/work/AGENTS.md")) return null;
+        if (gone) return null;
+        return .{ .bytes = try read_alloc.dupe(u8, text[0..@min(text.len, max_bytes)]), .total_bytes = text.len };
+    }
+
+    const files: context_contract.InstructionFiles = .{ .host = .{
+        .home = "/host",
+        .reader = .{ .read_fn = read, .max_read_bytes = 1024 },
+    } };
+};
+
+fn ruleUpdateTestConfig(cancel: *std.atomic.Value(bool)) Config {
+    return .{
+        .system_prompt = "system",
+        .gateway_retry_count = 0,
+        .gateway_chat_url = "",
+        .agent_step_limit = 4,
+        .cancel_flag = cancel,
+        .workspace_root = "/host/work",
+    };
+}
+
+test "keepSentRules saves the gathered rules once, and a recovered attempt's rules win (ISSUE-68)" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    var deps: AgentRuntimeDeps = undefined;
+    var finalization = TurnFinalizationGuard.init(&deps, 1, .{
+        .view = hooks.RuntimeView.empty(),
+        .scope = .{ .kind = .interactive, .workspace_root = "/w" },
+        .outcome_allocator = alloc,
+    });
+    defer finalization.deinit();
+
+    // Nothing gathered yet: nothing to save.
+    try keepSentRules(arena, &agent, null, "/w", 0, &finalization);
+    try std.testing.expect(finalization.saved_sent_rules == null);
+
+    try agent.sent_rules.take(alloc, "<project-rules>rules</project-rules>", &.{}, null);
+    try keepSentRules(arena, &agent, null, "/w", 2, &finalization);
+    try std.testing.expectEqualStrings("<project-rules>rules</project-rules>", finalization.saved_sent_rules.?.instructions);
+    try std.testing.expectEqual(@as(usize, 2), finalization.saved_sent_rules.?.compaction_count);
+    try std.testing.expect(!agent.sent_rules.unsaved);
+
+    // A turn saves rules once: a later gather inside it waits for the next turn.
+    try agent.sent_rules.take(alloc, "regathered", &.{}, null);
+    try keepSentRules(arena, &agent, null, "/w", 2, &finalization);
+    try std.testing.expectEqualStrings("<project-rules>rules</project-rules>", finalization.saved_sent_rules.?.instructions);
+
+    // A recovered attempt's own rules are what every save of the turn carries.
+    var other = TurnFinalizationGuard.init(&deps, 2, .{
+        .view = hooks.RuntimeView.empty(),
+        .scope = .{ .kind = .interactive, .workspace_root = "/w" },
+        .outcome_allocator = alloc,
+    });
+    defer other.deinit();
+    const attempt: types.ExecutionMemory = .{ .sent_rules = .{
+        .workspace_root = @constCast("/w"),
+        .instructions = @constCast("rules of the attempt"),
+        .copies = &.{},
+        .compaction_count = 2,
+    } };
+    try keepSentRules(arena, &agent, attempt, "/w", 2, &other);
+    try std.testing.expectEqualStrings("rules of the attempt", other.saved_sent_rules.?.instructions);
+}
+
+test "appendProjectRules keeps the first rules it sent, and a host of many messages is not kept (ISSUE-68)" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Host = struct {
+        var text: []const u8 = "rules v1";
+        var many: bool = false;
+        fn append(_: *anyopaque, alloc2: Allocator, messages: *std.ArrayList(ChatMessage)) anyerror!void {
+            try messages.append(alloc2, .{ .role = .system, .content = text });
+            if (many) try messages.append(alloc2, .{ .role = .system, .content = "extra" });
+        }
+    };
+    var deps: AgentRuntimeDeps = undefined;
+    deps.context_enabled = true;
+    deps.context_registry = .{ .default_provider = context_contract.empty_provider };
+    deps.append_static_context = Host.append;
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    var messages: std.ArrayList(ChatMessage) = .empty;
+    defer messages.deinit(arena);
+
+    try appendProjectRules(alloc, arena, &deps, &agent, &.{}, null, &messages);
+    try std.testing.expectEqual(@as(usize, 1), messages.items.len);
+    try std.testing.expectEqualStrings("rules v1", messages.items[0].content.?);
+
+    // An edited file does not rewrite the cached prefix: the kept text stays.
+    Host.text = "rules v2";
+    messages.clearRetainingCapacity();
+    try appendProjectRules(alloc, arena, &deps, &agent, &.{}, null, &messages);
+    try std.testing.expectEqualStrings("rules v1", messages.items[0].content.?);
+
+    // A host that gives more than the rules message is sent through unchanged.
+    var fresh: runtime_agent.Agent = .{};
+    defer fresh.deinit(alloc);
+    Host.many = true;
+    messages.clearRetainingCapacity();
+    try appendProjectRules(alloc, arena, &deps, &fresh, &.{}, null, &messages);
+    try std.testing.expectEqual(@as(usize, 2), messages.items.len);
+    try std.testing.expectEqual(@as(?[]u8, null), fresh.sent_rules.instructions);
+}
+
+test "checkRuleFiles notes a changed seeded rule whole, stays quiet when unchanged, and reports a deletion (ISSUE-68)" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    RuleUpdateTestHost.text = "line one\nline two\n";
+    RuleUpdateTestHost.gone = false;
+    const registry: context_contract.Registry = .{ .default_provider = context_contract.empty_provider, .instruction_files = RuleUpdateTestHost.files };
+    var cancel = std.atomic.Value(bool).init(false);
+    const config = ruleUpdateTestConfig(&cancel);
+    var deps: AgentRuntimeDeps = undefined;
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    const seed_stamp = RuleUpdateTestHost.files.sourceStamp(arena, "/host/work/AGENTS.md");
+    try agent.sent_rules.take(alloc, "<project-rules>line one\n</project-rules>", &.{.{ .path = @constCast("/host/work/AGENTS.md"), .stamp = seed_stamp }}, null);
+    var state: context_contract.DeliveryState = .{};
+    defer state.deinit(arena);
+    var replaced: std.ArrayList([]const u8) = .empty;
+    var notes: std.ArrayList(ChatMessage) = .empty;
+    var read_check: InstructionReadCheck = .{};
+
+    // Unchanged: no note.
+    var covered = try queueRuleUpdates(alloc, arena, &deps, registry, config, &agent, &.{}, &.{}, &state, &replaced, &notes, &read_check);
+    try std.testing.expect(covered == null);
+    try std.testing.expectEqual(@as(usize, 0), notes.items.len);
+
+    // Edited: one whole-replacement note with the file's new stamp, and the
+    // conversation's copy moves to it.
+    RuleUpdateTestHost.text = "line one\nline two changed\n";
+    const new_stamp = RuleUpdateTestHost.files.sourceStamp(arena, "/host/work/AGENTS.md");
+    covered = try queueRuleUpdates(alloc, arena, &deps, registry, config, &agent, &.{}, &.{}, &state, &replaced, &notes, &read_check);
+    try std.testing.expect(covered == null);
+    try std.testing.expectEqual(@as(usize, 1), notes.items.len);
+    try std.testing.expect(notes.items[0].context_note);
+    try std.testing.expect(std.mem.find(u8, notes.items[0].content.?, "<project-rules from=") != null);
+    try std.testing.expect(std.mem.find(u8, notes.items[0].content.?, replaced_rules_preface) != null);
+    try std.testing.expectEqual(@as(usize, 1), notes.items[0].context_note_sources.len);
+    try std.testing.expectEqualStrings("/host/work/AGENTS.md", notes.items[0].context_note_sources[0].path);
+    try std.testing.expectEqual(new_stamp, notes.items[0].context_note_sources[0].stamp);
+    try std.testing.expectEqual(new_stamp, agent.sent_rules.copies.items[0].stamp);
+    try std.testing.expect(containsString(state.delivered_sources.items, "/host/work/AGENTS.md"));
+
+    // Unchanged again: no second note.
+    covered = try queueRuleUpdates(alloc, arena, &deps, registry, config, &agent, &.{}, &.{}, &state, &replaced, &notes, &read_check);
+    try std.testing.expect(covered == null);
+    try std.testing.expectEqual(@as(usize, 1), notes.items.len);
+
+    // Deleted: the model hears the rules no longer apply, and the copy goes.
+    RuleUpdateTestHost.gone = true;
+    covered = try queueRuleUpdates(alloc, arena, &deps, registry, config, &agent, &.{}, &.{}, &state, &replaced, &notes, &read_check);
+    try std.testing.expect(covered == null);
+    try std.testing.expectEqual(@as(usize, 2), notes.items.len);
+    try std.testing.expect(std.mem.find(u8, notes.items[1].content.?, "deleted or emptied") != null);
+    try std.testing.expectEqual(@as(u64, 0), notes.items[1].context_note_sources[0].stamp);
+    try std.testing.expect(!agent.sent_rules.holds("/host/work/AGENTS.md"));
+}
+
+test "a seeded rule a stale saved note covers goes whole even when the file matches the gather (ISSUE-68)" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    RuleUpdateTestHost.text = "line one\nline two\n";
+    RuleUpdateTestHost.gone = false;
+    const registry: context_contract.Registry = .{ .default_provider = context_contract.empty_provider, .instruction_files = RuleUpdateTestHost.files };
+    var cancel = std.atomic.Value(bool).init(false);
+    const config = ruleUpdateTestConfig(&cancel);
+    var deps: AgentRuntimeDeps = undefined;
+    var agent: runtime_agent.Agent = .{};
+    defer agent.deinit(alloc);
+    const seed_stamp = RuleUpdateTestHost.files.sourceStamp(arena, "/host/work/AGENTS.md");
+    try agent.sent_rules.take(alloc, "<project-rules>line one\nline two\n</project-rules>", &.{.{ .path = @constCast("/host/work/AGENTS.md"), .stamp = seed_stamp }}, null);
+    var state: context_contract.DeliveryState = .{};
+    defer state.deinit(arena);
+    var replaced: std.ArrayList([]const u8) = .empty;
+    try replaced.append(arena, "/host/work/AGENTS.md");
+    const note_stamps = [_]types.ContextNoteSource{.{ .path = "/host/work/AGENTS.md", .stamp = seed_stamp + 1 }};
+    var notes: std.ArrayList(ChatMessage) = .empty;
+    var read_check: InstructionReadCheck = .{};
+
+    // The file matches the gather, but the stale note contradicts it: the
+    // seeded copy is checked against the note's stamp and goes whole.
+    const covered = try queueRuleUpdates(alloc, arena, &deps, registry, config, &agent, &.{}, &note_stamps, &state, &replaced, &notes, &read_check);
+    try std.testing.expect(covered == null);
+    try std.testing.expectEqual(@as(usize, 1), notes.items.len);
+    try std.testing.expect(std.mem.find(u8, notes.items[0].content.?, "line two") != null);
+    try std.testing.expect(std.mem.find(u8, notes.items[0].content.?, replaced_rules_preface) != null);
+    try std.testing.expectEqual(@as(usize, 0), replaced.items.len);
+}
+
+/// The rules every save of the turn carries (ISSUE-68): what its first
+/// attempt saved, when it is being recovered, or the rules this turn
+/// gathered. A turn saves rules once, so an item near its start never
+/// changes; rules gathered again after a compaction inside it wait for the
+/// next turn.
+fn keepSentRules(
+    arena: Allocator,
+    agent: *runtime_agent.Agent,
+    attempt: ?types.ExecutionMemory,
+    workspace_root: []const u8,
+    compaction_count: usize,
+    finalization: *TurnFinalizationGuard,
+) Allocator.Error!void {
+    if (finalization.saved_sent_rules != null) return;
+    if (attempt) |execution| if (execution.sent_rules) |saved| {
+        finalization.saved_sent_rules = try types.dupeSavedSentRules(arena, saved.workspace_root, saved.instructions, saved.copies, saved.compaction_count);
+        return;
+    };
+    if (!agent.sent_rules.unsaved) return;
+    finalization.saved_sent_rules = try agent.sent_rules.saved(arena, workspace_root, compaction_count);
+    agent.sent_rules.unsaved = false;
+}
+
+/// The instructions' project rules as this conversation first sent them,
+/// in this process or, after a resume, as the turn that gathered them saved
+/// them, so an edited rule file does not rewrite the cached prefix;
+/// the edit reaches the model as a note on a later turn's message
+/// (`queueRuleUpdates`, ISSUE-68). `owner` holds the agent's copy.
+fn appendProjectRules(
+    owner: Allocator,
+    arena: Allocator,
+    deps: *const AgentRuntimeDeps,
+    agent: *runtime_agent.Agent,
+    rule_stamps: []const context_contract.RuleStamp,
+    active_root: ?context_contract.ActiveRootRule,
+    messages: *std.ArrayList(ChatMessage),
+) !void {
+    const append = deps.append_static_context orelse return;
+    if (!deps.context_enabled or deps.context_registry == null) return append(deps.ctx, arena, messages);
+    if (agent.sent_rules.instructions == null) {
+        var fresh: std.ArrayList(ChatMessage) = .empty;
+        try append(deps.ctx, arena, &fresh);
+        if (fresh.items.len > 1) {
+            debug_trace.logf("context", "project rules not kept: the host gave {d} messages", .{fresh.items.len});
+            return messages.appendSlice(arena, fresh.items);
+        }
+        const text = if (fresh.items.len == 1) fresh.items[0].content orelse "" else "";
+        try agent.sent_rules.take(owner, text, rule_stamps, active_root);
+        debug_trace.logf("context", "project rules kept bytes={d} files={d}", .{ text.len, rule_stamps.len });
+    }
+    const text = agent.sent_rules.instructions.?;
+    if (text.len > 0) try messages.append(arena, .{ .role = .system, .content = try arena.dupe(u8, text) });
+}
+
+/// The stamps of the rule files the session-start snapshot delivered, as
+/// this fork's gather records no stamps of its own: a filesystem file keeps
+/// its stamp, a host file the text it sent with stamp 0 (ISSUE-68).
+fn ruleStampsFromSnapshot(
+    arena: Allocator,
+    registry: context_contract.Registry,
+    snapshot: context_contract.GatheredContextSnapshot,
+) Allocator.Error![]context_contract.RuleStamp {
+    var stamps: std.ArrayList(context_contract.RuleStamp) = .empty;
+    for (snapshot.delivered_sources) |source| {
+        switch (registry.instruction_files) {
+            .host => |host_files| {
+                const read = host_files.reader.read(arena, source, host_files.reader.max_read_bytes) catch null;
+                if (read) |file| {
+                    try stamps.append(arena, .{ .path = source, .stamp = 0, .text = file.bytes });
+                } else {
+                    try stamps.append(arena, .{ .path = source, .stamp = 0 });
+                }
+            },
+            else => try stamps.append(arena, .{ .path = source, .stamp = registry.instruction_files.sourceStamp(arena, source) }),
+        }
+    }
+    return stamps.items;
+}
+
+/// The active workspace root rule file when the snapshot delivered it whole:
+/// its digest and stamp, so a later check can tell a root-referencing copy
+/// still matches the instructions (ISSUE-68).
+fn activeRootFromSnapshot(
+    arena: Allocator,
+    registry: context_contract.Registry,
+    config: Config,
+    snapshot: context_contract.GatheredContextSnapshot,
+) ?context_contract.ActiveRootRule {
+    if (!std.Io.Dir.path.isAbsolute(config.workspace_root)) return null;
+    const root_path = std.Io.Dir.path.join(arena, &.{ config.workspace_root, "AGENTS.md" }) catch return null;
+    if (!containsString(snapshot.delivered_sources, root_path)) return null;
+    const copy = context_contract.readRuleCopy(arena, registry.instruction_files, root_path, config.context_limits.project_instruction_file_bytes) catch return null;
+    const owned = copy orelse return null;
+    return .{ .path = owned.path, .content_sha256 = owned.content_sha256.?, .stamp = owned.stamp };
 }
 
 fn candidateHasApplicableContextDelta(
@@ -5875,7 +6498,24 @@ fn processQueuedPromptInner(
             debug_trace.logf("skills", "explicit skill note queued index={d} bytes={d} saved_bytes={d}", .{ explicit_note_index.?, section.text.len, section.used_note.?.len });
         }
     }
-    try appendStablePromptContext(arena, deps, config, if (skill_section) |section| section.text else null, &stable_prefix);
+    // A resumed conversation sends the rules its instructions held
+    // (ISSUE-68).
+    const rules_attempt = if (job.recovery_checkpoint) |checkpoint| checkpoint.execution else null;
+    const restoring_rules = agent.sent_rules.instructions == null;
+    try agent.restoreSentRules(lifecycle.outcome_allocator, job.history, rules_attempt, config.workspace_root);
+    const session_start_stamps: []const context_contract.RuleStamp = if (deps.context_enabled and deps.context_registry != null)
+        try ruleStampsFromSnapshot(arena, deps.context_registry.?, job.context_snapshot)
+    else
+        &.{};
+    const session_active_root: ?context_contract.ActiveRootRule = if (deps.context_enabled and deps.context_registry != null)
+        activeRootFromSnapshot(arena, deps.context_registry.?, config, job.context_snapshot)
+    else
+        null;
+    if (restoring_rules and agent.sent_rules.instructions != null) {
+        if (session_active_root) |root| try agent.sent_rules.matchRestoredRoot(lifecycle.outcome_allocator, root);
+    }
+    try appendStablePromptContext(lifecycle.outcome_allocator, arena, deps, config, agent, session_start_stamps, session_active_root, if (skill_section) |section| section.text else null, &stable_prefix);
+    try keepSentRules(arena, agent, rules_attempt, config.workspace_root, runtime_agent.compactionCount(job.history), finalization);
     const active_history = job.history;
     const history_messages_before = stable_prefix.items.len;
     const interrupted_turns = runtime_interruption.countInterruptedHistory(active_history);
@@ -6348,9 +6988,13 @@ fn commitContextCompaction(
 }
 
 fn appendStablePromptContext(
+    owner: Allocator,
     alloc: Allocator,
     deps: *const AgentRuntimeDeps,
     config: Config,
+    agent: *runtime_agent.Agent,
+    rule_stamps: []const context_contract.RuleStamp,
+    active_root: ?context_contract.ActiveRootRule,
     skill_catalog_text: ?[]const u8,
     messages: *std.ArrayList(ChatMessage),
 ) !void {
@@ -6369,8 +7013,10 @@ fn appendStablePromptContext(
         try messages.append(alloc, .{ .role = .system, .content = overlay });
     }
     // The session-start project rules; rules a tool call reaches later ride
-    // on its tool result instead (D93).
-    if (deps.append_static_context) |append| try append(deps.ctx, alloc, messages);
+    // on its tool result instead (D93). The conversation keeps the rules it
+    // first sent, so an edited file does not rewrite the cached prefix;
+    // `queueRuleUpdates` notes the edit on a later turn (ISSUE-68).
+    try appendProjectRules(owner, alloc, deps, agent, rule_stamps, active_root, messages);
     // The skill catalog and project rules name workspace paths. A breakpoint
     // at the end of the stable instructions keeps them cached when only the
     // per-step turn context after them changes (PromptCache.tla
@@ -6987,7 +7633,7 @@ fn processQueuedPromptLoop(
     finalization: *TurnFinalizationGuard,
     arena: Allocator,
     turn_id: u64,
-    stable_prefix: []const ChatMessage,
+    initial_stable_prefix: []const ChatMessage,
     history_messages_ptr: *std.ArrayList(ChatMessage),
     within_turn_suffix_ptr: *std.ArrayList(ChatMessage),
     overlay_arena_state: *std.heap.ArenaAllocator,
@@ -7001,6 +7647,11 @@ fn processQueuedPromptLoop(
     agent: *runtime_agent.Agent,
 ) !void {
     var request_capabilities = initial_request_capabilities;
+    // The prefix a compaction inside this turn rebuilds replaces the one the
+    // turn started with; until then it is the same slice (ISSUE-68).
+    var stable_prefix = initial_stable_prefix;
+    var refreshed_prefix: std.ArrayList(ChatMessage) = .empty;
+    defer refreshed_prefix.deinit(arena);
     // The image route core's turn state. This loop is its shell: it runs each
     // effect `image_route.step` returns and feeds the result back.
     var image_route_state = image_route.step(.{}, .{ .turn_started = request_capabilities.image_input_support }).state;
@@ -7044,19 +7695,54 @@ fn processQueuedPromptLoop(
     // Files an earlier turn's notes delivered: the first tool call this turn
     // that reaches one again gets a reminder line in place of the rules.
     var remind_sources: std.ArrayList([]const u8) = .empty;
+    // The newest saved note's stamp for each file a note delivered.
+    var note_stamps: std.ArrayList(types.ContextNoteSource) = .empty;
+    var instruction_read_check: InstructionReadCheck = .{};
+    const session_start_stamps: []const context_contract.RuleStamp = if (deps.context_enabled and deps.context_registry != null)
+        try ruleStampsFromSnapshot(arena, deps.context_registry.?, job.context_snapshot)
+    else
+        &.{};
     // Without a registry the gate never runs, so nothing is seeded.
     if (deps.context_enabled) if (deps.context_registry) |registry| try seedNoteDeliveredSources(
         arena,
         &context_delivery_state,
         &replaced_note_sources,
         &remind_sources,
+        &note_stamps,
         registry.instruction_files,
+        .{
+            .workspace_root = config.workspace_root,
+            .read_policy = instruction_read_check.policy(),
+            .session_start = session_start_stamps,
+        },
         job.history,
         if (job.recovery_checkpoint) |checkpoint| checkpoint.execution else null,
     );
     // Notes the gate queued during a step; they join the turn at the next
     // step boundary.
     var pending_context_notes: std.ArrayList(ChatMessage) = .empty;
+    // Rule files edited since the model got its copy join the turn's own
+    // message at its first boundary (ISSUE-68).
+    var covered_update: ?[]const u8 = null;
+    if (deps.context_enabled) if (deps.context_registry) |registry| {
+        covered_update = try queueRuleUpdates(
+            lifecycle.outcome_allocator,
+            arena,
+            deps,
+            registry,
+            config,
+            agent,
+            session_start_stamps,
+            note_stamps.items,
+            &context_delivery_state,
+            &replaced_note_sources,
+            &pending_context_notes,
+            &instruction_read_check,
+        );
+    };
+    // After fx's own summary the turn gathers the rules again, so the next
+    // request sends the current ones; a provider block keeps its prefix.
+    var refresh_rules = deps.context_enabled and deps.context_registry != null and agent.sent_rules.instructions != null;
     const root_user_intent_context = switch (config.origin) {
         .subagent => if (config.current_prompt_is_root_authority)
             try auto_classifier_context.buildRootUserContextFromVerifiedRequests(
@@ -7886,6 +8572,48 @@ fn processQueuedPromptLoop(
                         finalization.compacted_execution = .{
                             .tool_steps = finalization.compacted_execution.tool_steps + active_cut.tool_steps,
                             .steering = finalization.compacted_execution.steering + active_cut.steering,
+                        };
+                        // A provider block keeps its original prefix. After fx's own
+                        // summary the update may be gone, so use the rules already
+                        // gathered for this turn. They stay fixed through later cuts.
+                        if (refresh_rules) {
+                            agent.sent_rules.clear(lifecycle.outcome_allocator);
+                            refreshed_prefix.clearRetainingCapacity();
+                            try appendStablePromptContext(
+                                lifecycle.outcome_allocator,
+                                arena,
+                                deps,
+                                config,
+                                agent,
+                                session_start_stamps,
+                                activeRootFromSnapshot(arena, deps.context_registry.?, config, job.context_snapshot),
+                                if (skills.catalog) |section| section.text else null,
+                                &refreshed_prefix,
+                            );
+                            stable_prefix = refreshed_prefix.items;
+                            agent.request_fixed_tokens = null;
+                            refresh_rules = false;
+                            const instructions: []const u8 = agent.sent_rules.instructions orelse "";
+                            if (current_step_index == 1 and next_history.len == 1 and instructions.len > 0) {
+                                if (covered_update) |update| removeCoveredUpdate(&within_turn_suffix, compacted_suffix_len, update);
+                            }
+                        }
+                        if (deps.context_enabled) if (deps.context_registry) |registry| {
+                            try rebuildRuleDelivery(
+                                arena,
+                                &context_delivery_state,
+                                &replaced_note_sources,
+                                &remind_sources,
+                                registry.instruction_files,
+                                .{
+                                    .workspace_root = config.workspace_root,
+                                    .read_policy = instruction_read_check.policy(),
+                                    .session_start = session_start_stamps,
+                                },
+                                job.context_snapshot,
+                                next_history,
+                                within_turn_suffix.items[compacted_suffix_len..],
+                            );
                         };
                         if (overflow_pending) {
                             context_overflow_recovery = .used;
@@ -9842,7 +10570,7 @@ fn processQueuedPromptLoop(
                 return;
             }
 
-            commitContextNote(arena, &pending_context_notes, &context_delivery_state, context_registry.instruction_files, &selected, replaced_note_sources.items, &remind_sources) catch |err| {
+            commitContextNote(lifecycle.outcome_allocator, arena, &agent.sent_rules, &pending_context_notes, &context_delivery_state, context_registry.instruction_files, config.context_limits.project_instruction_file_bytes, &selected, replaced_note_sources.items, &remind_sources) catch |err| {
                 return settleFailedContextGate(
                     deps,
                     &stream_ctx.provisional_statuses,

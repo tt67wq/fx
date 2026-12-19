@@ -597,13 +597,14 @@ pub fn namesImages(user: session.UserTurn, stored: ?*const StoredImages) bool {
     return false;
 }
 
-/// Whether `execution` is written as schema 11 or 12, with context notes
-/// (D93) or a saved runtime context (D94), which an fx from before them
-/// rejects. A journal event, checkpoint, or snapshot that holds one says so
-/// in its own version, so an older reader reports a newer format instead of
-/// a corrupt one. Matches the choice in `writeExecutionMemoryJsonFrom`.
+/// Whether `execution` is written as schema 11, 12, or 13, with context
+/// notes (D93), a saved runtime context (D94), or saved sent rules
+/// (ISSUE-68), which an fx from before them rejects. A journal event,
+/// checkpoint, or snapshot that holds one says so in its own version, so an
+/// older reader reports a newer format instead of a corrupt one. Matches the
+/// choice in `writeExecutionMemoryJsonFrom`.
 pub fn executionUsesNotesSchema(execution: session.ExecutionMemory) bool {
-    return execution.runtime_context != null or execution.context_notes.len > 0;
+    return execution.runtime_context != null or execution.context_notes.len > 0 or execution.sent_rules != null;
 }
 
 pub fn turnUsesNotesSchema(turn: session.HistoryTurn) bool {
@@ -1870,12 +1871,17 @@ fn writeExecutionMemoryJsonFrom(
     image_mode: anytype,
 ) !void {
     std.debug.assert(from.tool_steps <= execution.tool_steps.len and from.files <= execution.files.len and from.steering <= execution.steering.len);
-    // Version 11 adds `context_notes` (D93) and version 12 `runtime_context`
-    // (D94). Only an execution that has them uses them, so one without keeps
-    // version 10 and its exact bytes; an older fx rejects either version as it
-    // rejects every newer version.
-    const with_runtime_context = format == .durable and execution.runtime_context != null;
-    try writer.writeAll(if (with_runtime_context)
+    // Version 11 adds `context_notes` (D93), version 12 `runtime_context`
+    // (D94), and version 13 `sent_rules` (ISSUE-68). Only an execution that
+    // has them uses them, so one without keeps version 10 and its exact
+    // bytes; an older fx rejects each version as it rejects every newer
+    // version.
+    const with_rules = format == .durable and execution.sent_rules != null;
+    // Whether the `runtime_context` key is written: version 13 names it too.
+    const with_runtime_context = format == .durable and (execution.runtime_context != null or with_rules);
+    try writer.writeAll(if (with_rules)
+        "{\"schema_version\":13,\"tool_steps\":["
+    else if (with_runtime_context)
         "{\"schema_version\":12,\"tool_steps\":["
     else if (format == .durable and execution.context_notes.len > 0)
         "{\"schema_version\":11,\"tool_steps\":["
@@ -1913,15 +1919,24 @@ fn writeExecutionMemoryJsonFrom(
         }
     }
     if (with_runtime_context) {
-        // Whole in every delta too, like the notes above.
-        try writer.writeAll("],\"runtime_context\":[");
-        for (execution.runtime_context.?, 0..) |text, i| {
-            if (i > 0) try writer.writeByte(',');
-            try writeExecutionBytes(writer, text, format);
+        // Whole in every delta too, like the notes above. Version 13 always
+        // names it, null when the turn captured none.
+        try writer.writeByte(']');
+        try writer.writeAll(",\"runtime_context\":");
+        if (execution.runtime_context) |texts| {
+            try writer.writeByte('[');
+            for (texts, 0..) |text, i| {
+                if (i > 0) try writer.writeByte(',');
+                try writeExecutionBytes(writer, text, format);
+            }
+            try writer.writeByte(']');
+        } else {
+            try writer.writeAll("null");
         }
     }
+    if (with_rules) try writeSentRules(writer, execution.sent_rules.?, format);
     if (format == .durable) {
-        try writer.writeAll("],\"turn_summary\":");
+        try writer.writeAll(if (with_runtime_context) ",\"turn_summary\":" else "],\"turn_summary\":");
         if (execution.turn_summary) |summary| {
             try writeTurnSummary(writer, summary);
         } else {
@@ -1931,6 +1946,24 @@ fn writeExecutionMemoryJsonFrom(
         try writer.writeByte(']');
     }
     try writer.writeByte('}');
+}
+
+/// Whole in every delta too, like the notes above (ISSUE-68).
+fn writeSentRules(writer: *std.Io.Writer, saved: types.SavedSentRules, format: ExecutionMemoryJsonFormat) !void {
+    try writer.writeAll(",\"sent_rules\":{\"workspace_root\":");
+    try writeExecutionBytes(writer, saved.workspace_root, format);
+    try writer.writeAll(",\"instructions\":");
+    try writeExecutionBytes(writer, saved.instructions, format);
+    try writer.writeAll(",\"copies\":[");
+    for (saved.copies, 0..) |copy, i| {
+        if (i > 0) try writer.writeByte(',');
+        try writer.writeAll("{\"path\":");
+        try writeExecutionBytes(writer, copy.path, format);
+        try writer.print(",\"stamp\":{d},\"text\":", .{copy.stamp});
+        try writeOptionalExecutionBytes(writer, copy.text, format);
+        try writer.print(",\"seeded\":{}}}", .{copy.seeded});
+    }
+    try writer.print("],\"compaction_count\":{d}}}", .{saved.compaction_count});
 }
 
 fn writeExecutionToolStep(writer: *std.Io.Writer, step: session.ToolExecutionStep, format: ExecutionMemoryJsonFormat, image_mode: anytype) !void {
@@ -2044,7 +2077,7 @@ pub fn executionHashes(alloc: Allocator, checkpoint: RecoveryCheckpoint) !Execut
 }
 
 fn hasDurableExecutionMemory(execution: session.ExecutionMemory) bool {
-    return !execution.isEmpty() or execution.turn_summary != null or execution.runtime_context != null;
+    return !execution.isEmpty() or execution.turn_summary != null or execution.runtime_context != null or execution.sent_rules != null;
 }
 
 fn writeTurnSummary(writer: *std.Io.Writer, summary: types.TurnSummary) !void {
@@ -2579,6 +2612,7 @@ fn parseExecutionMemoryWith(alloc: Allocator, value: std.json.Value, sources: Im
         7...10 => try exactObject(value, &.{ "schema_version", "tool_steps", "files", "steering", "turn_summary" }),
         11 => try exactObject(value, &.{ "schema_version", "tool_steps", "files", "steering", "context_notes", "turn_summary" }),
         12 => try exactObject(value, &.{ "schema_version", "tool_steps", "files", "steering", "context_notes", "runtime_context", "turn_summary" }),
+        13 => try exactObject(value, &.{ "schema_version", "tool_steps", "files", "steering", "context_notes", "runtime_context", "sent_rules", "turn_summary" }),
         else => return error.InvalidSessionFormat,
     };
     const tool_steps = try parseToolSteps(
@@ -2606,10 +2640,14 @@ fn parseExecutionMemoryWith(alloc: Allocator, value: std.json.Value, sources: Im
         &.{};
     errdefer types.freePersistedContextNotes(alloc, context_notes);
     const runtime_context: ?[][]u8 = if (object.get("runtime_context")) |texts|
-        try parseRuntimeContext(alloc, texts)
+        if (schema_version >= 13 and texts == .null) null else try parseRuntimeContext(alloc, texts)
     else
         null;
     errdefer if (runtime_context) |texts| types.freeRuntimeContext(alloc, texts);
+    // Version 13 is written only for a turn that saved its rules (ISSUE-68).
+    const sent_rules: ?types.SavedSentRules = if (object.get("sent_rules")) |saved| try parseSentRules(alloc, saved) else null;
+    errdefer if (sent_rules) |saved| types.freeSavedSentRules(alloc, saved);
+    if (schema_version == 13 and sent_rules == null) return error.InvalidSessionFormat;
     const turn_summary = if (schema_version >= 5)
         try parseOptionalTurnSummary(object.get("turn_summary").?)
     else
@@ -2620,8 +2658,41 @@ fn parseExecutionMemoryWith(alloc: Allocator, value: std.json.Value, sources: Im
         .steering = steering,
         .context_notes = context_notes,
         .runtime_context = runtime_context,
+        .sent_rules = sent_rules,
         .turn_summary = turn_summary,
     };
+}
+
+/// The rules a turn saved (ISSUE-68). Caller owns the result; free it with
+/// `types.freeSavedSentRules`.
+fn parseSentRules(alloc: Allocator, value: std.json.Value) !types.SavedSentRules {
+    const object = try exactObject(value, &.{ "workspace_root", "instructions", "copies", "compaction_count" });
+    const workspace_root = try parseRequiredDurableBytes(alloc, object, "workspace_root");
+    errdefer alloc.free(workspace_root);
+    const instructions = try parseRequiredDurableBytes(alloc, object, "instructions");
+    errdefer alloc.free(instructions);
+    const list = object.get("copies").?;
+    if (list != .array) return error.InvalidSessionFormat;
+    const copies = try alloc.alloc(types.SavedRuleCopy, list.array.items.len);
+    var initialized: usize = 0;
+    errdefer {
+        for (copies[0..initialized]) |copy| {
+            alloc.free(copy.path);
+            if (copy.text) |text| alloc.free(text);
+        }
+        alloc.free(copies);
+    }
+    for (list.array.items, copies) |entry, *copy| {
+        const fields = try exactObject(entry, &.{ "path", "stamp", "text", "seeded" });
+        const path = try parseRequiredDurableBytes(alloc, fields, "path");
+        errdefer alloc.free(path);
+        const stamp = try requireU64(fields, "stamp");
+        const seeded = try requireBool(fields, "seeded");
+        const text = try parseOptionalDurableBytes(alloc, fields.get("text").?);
+        copy.* = .{ .path = path, .stamp = stamp, .text = text, .seeded = seeded };
+        initialized += 1;
+    }
+    return .{ .workspace_root = workspace_root, .instructions = instructions, .copies = copies, .compaction_count = try requireUsize(object, "compaction_count") };
 }
 
 /// Caller owns the result. Boundaries never decrease and never pass the
@@ -6600,5 +6671,74 @@ test "ultrafast durable preference requires a bool when present" {
         return error.TestUnexpectedResult;
     } else |err| {
         try std.testing.expect(err == error.InvalidSessionFormat or err == error.InvalidDurableField);
+    }
+}
+
+test "a turn's sent rules round-trip at version 13, and a turn without them keeps its version (ISSUE-68)" {
+    const alloc = std.testing.allocator;
+    var copies = [_]types.SavedRuleCopy{
+        .{ .path = @constCast("/w/AGENTS.md"), .stamp = 7, .seeded = true },
+        .{ .path = @constCast("/w/sub/AGENTS.md"), .stamp = 9, .text = @constCast("sub \"rules\"\n") },
+    };
+    const rules: types.SavedSentRules = .{ .workspace_root = @constCast("/w"), .instructions = @constCast("<project-rules>\nUse tabs.\n"), .copies = &copies, .compaction_count = 2 };
+    for ([_]?types.SavedSentRules{ rules, null }) |sent| {
+        const turn: session.HistoryTurn = .{ .assistant = .{
+            .user = .{ .text = @constCast("prompt") },
+            .assistant = @constCast("done"),
+            .execution = .{ .sent_rules = sent },
+        } };
+        var encoded: std.Io.Writer.Allocating = .init(alloc);
+        defer encoded.deinit();
+        try writeHistoryTurn(&encoded.writer, turn);
+        const version = if (sent != null) "\"schema_version\":13" else "\"schema_version\":10";
+        try std.testing.expect(std.mem.find(u8, encoded.written(), version) != null);
+        try std.testing.expectEqual(sent != null, std.mem.find(u8, encoded.written(), "\"sent_rules\"") != null);
+        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, encoded.written(), .{});
+        defer parsed.deinit();
+        const decoded = try parseHistoryTurn(alloc, parsed.value);
+        defer session.freeHistoryTurn(alloc, decoded);
+        const kept = decoded.assistant.execution.sent_rules orelse {
+            try std.testing.expect(sent == null);
+            continue;
+        };
+        try std.testing.expectEqualStrings(rules.instructions, kept.instructions);
+        try std.testing.expectEqualStrings("/w", kept.workspace_root);
+        try std.testing.expectEqual(@as(usize, 2), kept.compaction_count);
+        try std.testing.expectEqual(@as(usize, 2), kept.copies.len);
+        try std.testing.expect(kept.copies[0].seeded and kept.copies[0].text == null);
+        try std.testing.expectEqualStrings("sub \"rules\"\n", kept.copies[1].text.?);
+        // A journal event or checkpoint that holds the turn says so in its own
+        // version.
+        try std.testing.expect(turnUsesNotesSchema(turn));
+    }
+
+    // An interrupted turn with nothing else saves its rules too.
+    const interrupted: session.HistoryTurn = .{ .interrupted = .{
+        .user = .{ .text = @constCast("prompt") },
+        .execution = .{ .sent_rules = rules },
+    } };
+    var interrupted_encoded: std.Io.Writer.Allocating = .init(alloc);
+    defer interrupted_encoded.deinit();
+    try writeHistoryTurn(&interrupted_encoded.writer, interrupted);
+    try std.testing.expect(std.mem.find(u8, interrupted_encoded.written(), "\"sent_rules\":{\"workspace_root\":\"/w\"") != null);
+
+    // Only version 13 names them, with every key version 12 names.
+    const keys12 = "\"tool_steps\":[],\"files\":[],\"steering\":[],\"context_notes\":[],\"runtime_context\":null,";
+    const saved = "\"sent_rules\":{\"workspace_root\":\"/w\",\"instructions\":\"\",\"copies\":[],\"compaction_count\":0},";
+    for ([_]struct { json: []const u8, valid: bool }{
+        .{ .json = "{\"schema_version\":13," ++ keys12 ++ saved ++ "\"turn_summary\":null}", .valid = true },
+        .{ .json = "{\"schema_version\":13," ++ keys12 ++ "\"sent_rules\":null,\"turn_summary\":null}", .valid = false },
+        .{ .json = "{\"schema_version\":13," ++ keys12 ++ "\"turn_summary\":null}", .valid = false },
+        .{ .json = "{\"schema_version\":12,\"tool_steps\":[],\"files\":[],\"steering\":[],\"context_notes\":[],\"runtime_context\":[\"a\"]," ++ saved ++ "\"turn_summary\":null}", .valid = false },
+    }) |case| {
+        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, case.json, .{});
+        defer parsed.deinit();
+        if (!case.valid) {
+            try std.testing.expectError(error.InvalidSessionFormat, parseExecutionMemory(alloc, parsed.value));
+            continue;
+        }
+        const execution = try parseExecutionMemory(alloc, parsed.value);
+        defer session.freeExecutionMemory(alloc, execution);
+        try std.testing.expectEqualStrings("", execution.sent_rules.?.instructions);
     }
 }

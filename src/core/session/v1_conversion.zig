@@ -837,9 +837,9 @@ const FrameReader = struct {
                 try reader.builder.appendSteering(value.text);
                 try reader.keep(event, seq);
             },
-            // v1 logs never hold a context note or runtime context; only a v2
-            // session saves them (D93, D94).
-            .context_note, .runtime_context => return error.InvalidConversationFrame,
+            // v1 logs never hold a context note, runtime context, or sent
+            // rules; only a v2 session saves them (D93, D94, ISSUE-68).
+            .context_note, .runtime_context, .sent_rules => return error.InvalidConversationFrame,
             // The builder only checks the turn; its copy lives in the arena.
             .turn_completed => |value| {
                 try reader.requireOpen();

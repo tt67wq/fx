@@ -45,6 +45,11 @@ pub const TurnFinalizationGuard = struct {
     /// Every save of the turn carries it, so a streamed turn keeps one prefix
     /// (D94). Borrowed from the turn's arena.
     captured_runtime_context: ?[][]u8 = null,
+    /// The project rules this turn's first attempt saved, or the rules it
+    /// gathered. Every save of the turn carries them, so a resumed
+    /// conversation sends the same instructions (ISSUE-68). Borrowed from the
+    /// turn's arena.
+    saved_sent_rules: ?types.SavedSentRules = null,
     lease_allocator: Allocator = std.heap.c_allocator,
     agent_terminal_leases: std.ArrayList([]u8) = .empty,
 
@@ -67,6 +72,7 @@ pub const TurnFinalizationGuard = struct {
     pub fn persistedExecution(self: *const TurnFinalizationGuard, arena: Allocator, execution: types.ExecutionMemory) !types.ExecutionMemory {
         var projected = try self.compacted_execution.project(arena, execution);
         projected.runtime_context = self.captured_runtime_context;
+        projected.sent_rules = self.saved_sent_rules;
         return projected;
     }
 

@@ -5,8 +5,24 @@ const session_codec = @import("../../session/session_codec.zig");
 const runtime_prompt_context = @import("prompt_context.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
 const text_utils = @import("../../shared/text_utils.zig");
+const sent_rules = @import("../../rule_updates/sent_rules.zig");
+const compactor = @import("../../compactor/compactor.zig");
 
 const Allocator = std.mem.Allocator;
+
+/// The compaction count of the newest summary in `history` that stands for
+/// the turns before it, or 0 when there is none. Saved rules record it, so a
+/// resume knows a later summary replaced them (ISSUE-68).
+pub fn compactionCount(history: []const types.HistoryTurn) usize {
+    var count: usize = 0;
+    for (history) |turn| switch (turn) {
+        .compacted_summary => |entry| if (compactor.replacesPriorContext(entry.summary)) {
+            count = entry.compaction_count;
+        },
+        .assistant, .interrupted => {},
+    };
+    return count;
+}
 
 /// The provider-neutral state for one conversation. Product session metadata,
 /// persistence, permissions, credentials, and host effects live outside it.
@@ -30,6 +46,10 @@ pub const Agent = struct {
     /// Set when the nudge is shown; reset after a successful compaction so the
     /// next climb toward the threshold nudges again. Plain value state.
     context_nudge_sent: bool = false,
+    /// The project rules this conversation sent in this process, which later
+    /// requests keep and each turn checks for changes (ISSUE-68). Owned by
+    /// the agent and freed with its allocator in `clearHistory` and `deinit`.
+    sent_rules: sent_rules.SentRules = .{},
 
     pub fn deinit(self: *Agent, alloc: Allocator) void {
         self.clearHistory(alloc);
@@ -63,6 +83,59 @@ pub const Agent = struct {
         // Cleared history no longer resembles the calibrated request.
         self.request_token_calibration = null;
         self.request_byte_limit = null;
+        // The notes that carried rule changes may have gone with the turns,
+        // so the next turn takes the rules as they are now, not as a kept
+        // turn saved them (ISSUE-68).
+        self.sent_rules.clear(alloc);
+    }
+
+    /// Restores the rules `history` saved when this conversation holds none,
+    /// as after a resume: from the newest turn that saved them since the
+    /// newest compaction, its instructions and copies, then each later saved
+    /// note's files at the note's stamp, as the model holds them (ISSUE-68).
+    /// Rules saved before that compaction, or for another workspace, are not
+    /// restored, and the request gathers them again, as after a compaction in
+    /// this process. `attempt` is this turn's own earlier attempt, when it is
+    /// being recovered.
+    pub fn restoreSentRules(
+        self: *Agent,
+        alloc: Allocator,
+        history: []const types.HistoryTurn,
+        attempt: ?types.ExecutionMemory,
+        workspace_root: []const u8,
+    ) Allocator.Error!void {
+        if (self.sent_rules.instructions != null) return;
+        const compactions = compactionCount(history);
+        var newest: ?types.SavedSentRules = null;
+        var newest_at: usize = 0;
+        for (history, 0..) |turn, at| {
+            const execution = switch (turn) {
+                .compacted_summary => continue,
+                .assistant => |entry| entry.execution,
+                .interrupted => |entry| entry.execution,
+            };
+            const saved = execution.sent_rules orelse continue;
+            if (saved.compaction_count != compactions) continue;
+            newest = saved;
+            newest_at = at;
+        }
+        if (attempt) |execution| if (execution.sent_rules) |saved| if (saved.compaction_count == compactions) {
+            newest = saved;
+            newest_at = history.len;
+        };
+        const saved = newest orelse return;
+        if (!std.mem.eql(u8, saved.workspace_root, workspace_root)) {
+            debug_trace.logf("context", "saved rules not restored: they were saved for another workspace", .{});
+            return;
+        }
+        try self.sent_rules.restore(alloc, saved);
+        for (history[newest_at..]) |turn| switch (turn) {
+            .compacted_summary => {},
+            .assistant => |entry| try self.sent_rules.notedAll(alloc, entry.execution.context_notes),
+            .interrupted => |entry| try self.sent_rules.notedAll(alloc, entry.execution.context_notes),
+        };
+        if (attempt) |execution| try self.sent_rules.notedAll(alloc, execution.context_notes);
+        debug_trace.logf("context", "saved rules restored bytes={d} files={d}", .{ saved.instructions.len, self.sent_rules.copies.items.len });
     }
 
     /// Returns the learned request size limit for `model`, if any.
@@ -278,4 +351,75 @@ test "Agent history restore is transactional" {
 
     try agent.restoreHistory(alloc, &replacement);
     try std.testing.expectEqualStrings("new", agent.history.items[0].assistant.user.text);
+}
+
+fn rulesTestTurn(execution: types.ExecutionMemory) types.HistoryTurn {
+    return .{ .assistant = .{
+        .user = .{ .text = @constCast("question") },
+        .assistant = @constCast("answer"),
+        .execution = execution,
+    } };
+}
+
+fn rulesTestCheckpoint(compaction_count: usize) types.HistoryTurn {
+    return .{ .compacted_summary = .{
+        .summary = @constCast("<context_handoff>summary</context_handoff>"),
+        .removed_turn_count = 1,
+        .compaction_count = compaction_count,
+    } };
+}
+
+test "a resumed Agent sends the rules its newest turn saved since the newest compaction, with later notes' files at their stamps" {
+    const alloc = std.testing.allocator;
+    var seed = [_]types.SavedRuleCopy{.{ .path = @constCast("/w/AGENTS.md"), .stamp = 7, .seeded = true }};
+    const first: types.SavedSentRules = .{ .workspace_root = @constCast("/w"), .instructions = @constCast("rules of turn 1"), .copies = &seed, .compaction_count = 0 };
+    var sources = [_]types.ContextNoteSource{.{ .path = "/w/AGENTS.md", .stamp = 9 }};
+    var notes = [_]types.PersistedContextNote{.{ .text = @constCast("edit"), .after_tool_step_count = 0, .sources = &sources }};
+    const history = [_]types.HistoryTurn{ rulesTestTurn(.{ .sent_rules = first }), rulesTestTurn(.{ .context_notes = &notes }) };
+
+    var agent: Agent = .{};
+    defer agent.deinit(alloc);
+    try agent.restoreSentRules(alloc, &history, null, "/w");
+    try std.testing.expectEqualStrings("rules of turn 1", agent.sent_rules.instructions.?);
+    try std.testing.expect(!agent.sent_rules.unsaved);
+    // The note's stamp stands for the file, and the seed is checked.
+    try std.testing.expectEqual(@as(usize, 1), agent.sent_rules.copies.items.len);
+    try std.testing.expectEqual(@as(u64, 9), agent.sent_rules.copies.items[0].stamp);
+    try std.testing.expect(!agent.sent_rules.isSeed("/w/AGENTS.md"));
+
+    // Rules the conversation already holds stay.
+    const later: types.SavedSentRules = .{ .workspace_root = @constCast("/w"), .instructions = @constCast("rules of the attempt"), .copies = &.{}, .compaction_count = 0 };
+    try agent.restoreSentRules(alloc, &history, .{ .sent_rules = later }, "/w");
+    try std.testing.expectEqualStrings("rules of turn 1", agent.sent_rules.instructions.?);
+
+    // A recovered attempt's own rules are newer than its history's.
+    agent.sent_rules.clear(alloc);
+    try agent.restoreSentRules(alloc, &history, .{ .sent_rules = later }, "/w");
+    try std.testing.expectEqualStrings("rules of the attempt", agent.sent_rules.instructions.?);
+    try std.testing.expectEqual(@as(usize, 0), agent.sent_rules.copies.items.len);
+}
+
+test "a resumed Agent gathers the rules again after a compaction or in another workspace" {
+    const alloc = std.testing.allocator;
+    const saved: types.SavedSentRules = .{ .workspace_root = @constCast("/w"), .instructions = @constCast("rules before"), .copies = &.{}, .compaction_count = 0 };
+    var agent: Agent = .{};
+    defer agent.deinit(alloc);
+
+    // A checkpoint after the saving turn replaced the prefix those rules began.
+    const compacted = [_]types.HistoryTurn{ rulesTestTurn(.{ .sent_rules = saved }), rulesTestCheckpoint(1), rulesTestTurn(.{}) };
+    try agent.restoreSentRules(alloc, &compacted, null, "/w");
+    try std.testing.expectEqual(@as(?[]u8, null), agent.sent_rules.instructions);
+
+    // A session opened in another folder takes that folder's rules.
+    const moved = [_]types.HistoryTurn{rulesTestTurn(.{ .sent_rules = saved })};
+    try agent.restoreSentRules(alloc, &moved, null, "/elsewhere");
+    try std.testing.expectEqual(@as(?[]u8, null), agent.sent_rules.instructions);
+
+    // Rules a turn saved after the checkpoint come back.
+    var after = saved;
+    after.instructions = @constCast("rules after");
+    after.compaction_count = 1;
+    const resumed = [_]types.HistoryTurn{ rulesTestTurn(.{ .sent_rules = saved }), rulesTestCheckpoint(1), rulesTestTurn(.{ .sent_rules = after }) };
+    try agent.restoreSentRules(alloc, &resumed, null, "/w");
+    try std.testing.expectEqualStrings("rules after", agent.sent_rules.instructions.?);
 }

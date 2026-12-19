@@ -1427,6 +1427,11 @@ pub const ExecutionMemory = struct {
     /// that captured it saves it; later turns send the newest saved copy
     /// unchanged (D94).
     runtime_context: ?[][]u8 = null,
+    /// The project rules this turn's instructions held and the copy of each
+    /// rule file the model holds, as the turn left them. A resumed
+    /// conversation sends these instructions again and notes what changed
+    /// since (ISSUE-68).
+    sent_rules: ?SavedSentRules = null,
     turn_summary: ?TurnSummary = null,
 
     pub fn isEmpty(self: ExecutionMemory) bool {
@@ -2959,12 +2964,19 @@ pub fn dupeExecutionMemory(alloc: std.mem.Allocator, memory: ExecutionMemory) !E
     const context_notes = try dupePersistedContextNotes(alloc, memory.context_notes);
     errdefer freePersistedContextNotes(alloc, context_notes);
     const runtime_context = if (memory.runtime_context) |texts| try dupeRuntimeContext(alloc, texts) else null;
+    errdefer if (runtime_context) |texts| freeRuntimeContext(alloc, texts);
+    const sent_rules = if (memory.sent_rules) |saved|
+        try dupeSavedSentRules(alloc, saved.workspace_root, saved.instructions, saved.copies, saved.compaction_count)
+    else
+        null;
+    errdefer if (sent_rules) |saved| freeSavedSentRules(alloc, saved);
     return .{
         .tool_steps = tool_steps,
         .files = files,
         .steering = steering,
         .context_notes = context_notes,
         .runtime_context = runtime_context,
+        .sent_rules = sent_rules,
         .turn_summary = memory.turn_summary,
     };
 }
@@ -2975,6 +2987,7 @@ pub fn freeExecutionMemory(alloc: std.mem.Allocator, memory: ExecutionMemory) vo
     freePersistedSteering(alloc, memory.steering);
     freePersistedContextNotes(alloc, memory.context_notes);
     if (memory.runtime_context) |texts| freeRuntimeContext(alloc, texts);
+    if (memory.sent_rules) |saved| freeSavedSentRules(alloc, saved);
 }
 
 /// Caller owns the result; free it with `freeRuntimeContext`.

@@ -4681,6 +4681,7 @@ noinline fn replay(
                         .steering => |value| try builder.appendSteering(value.text),
                         .context_note => |value| try builder.appendContextNote(value.text, value.sources),
                         .runtime_context => |value| try builder.setRuntimeContext(value.messages),
+                        .sent_rules => |value| try builder.setSentRules(value),
                         .turn_completed => |value| try sink.turn(try presentStoredResults(src, alloc, try builder.finishAssistant(value)), lastStarted(entry)),
                         .interrupted => |value| {
                             interrupted_item = true;
@@ -5224,6 +5225,7 @@ fn itemType(kind: PieceKind) ?[]const u8 {
         // An older fx leaves out an item type it does not know (D17, D93, D94).
         .context_note => "context_note",
         .runtime_context => "runtime_context",
+        .sent_rules => "sent_rules",
     };
 }
 
