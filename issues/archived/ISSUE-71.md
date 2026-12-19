@@ -1,6 +1,6 @@
 # ISSUE-71: 后台 shell 会话 watch 投递（monitor 最小替代）
 
-状态: open（演进点记录，方案就绪待实现）
+状态: closed（已实现并合入 main，三签齐 + Finding A 修复 + 真机验证通过）
 优先级: P2（conductor 等 worker / 盯 pipeline 主场景免轮询；完整 monitor 排队）
 来源: 2026-12-18 官方 fx 更新盘点 → monitor 讲解 → 最小替代展开讨论；上游 v0.0.19 experimental.monitor（upstream/main @ 1efd2117）
 关联: ISSUE-65（探查型循环护栏，watch 是外部事件不冲突）；D60（链式 waiter 纪律，互补：waiter 管 agent 主动等，watch 管命令主动报）
@@ -69,3 +69,14 @@ agent 等 CI / worker / 部署只能反复跑 shell 查询：每次占一个 tur
 - 上游 D 编号 / finding 引用落地时改写为本仓 issue 引用。
 - opt-in 设置键形态走 fx-cli-shape skill 审一遍（候选 experimental.watch 或 shell watch 参数自带开关，倾向后者：参数即开关，不加全局设置）。
 - 与 ISSUE-67/68/69 无依赖，可并行。
+
+
+## 落地记录（2026-12-19）
+
+- 红测 commit 11bae7fdb：watch_event due/compose 缺席编译红，全量 EXIT=1（conductor 亲核 /tmp/t71_red.log）。
+- 实现 commit f12154399（fx-pi1 impl）：+1202/-11，8 文件。watch_event 纯打包器（due/compose/frame）、managed_execution Entry watch state（additive，bounded buffer + watchCaptured/takeWatchEvents）、shell watch 参数（仅 captured yield_time_ms=0）、app_agents_runtime tickWatches 每秒 pollDue、orchestrator resume watch_loss_note、agent_frame watch_header、builtins/tools watch spec + hash pin。
+- Finding A 修复 commit 0b0d1d54b（conductor）：managed_execution.zig:1229 final-event 路径 cross-allocator free，deinit(alloc) 改 deinit(self.alloc) 与填充 allocator 一致。评审记 latent non-blocking，合入前顺手修掉不留坑。
+- 三签：impl 全量 10173 pass/2 skip/1 fail（history_snapshot 预存 flake，68 clean-base 坐实）；conductor 独立全量复跑一致 + ownership 核（builtins/tools.zig 追认）+ 真机亲跑 PASS；fx-pi2 review pass sha=f12154399 exit=1，9 项全过，安全红线四核（不可信帧头/不免审/不做 resume 恢复/terminal-safe+100上限+2秒观察期+bounded buffer），vacuity 双探针还原，blocking none。
+- 真机验证（main 二进制 0b0d1d54b）：tail -f watch→framed output→idle agent new turn→exit final event，untrusted header 在 transcript，session log 2 frames，exit 0 clean stderr，ALL PASS。
+- 评审非阻塞 finding B（trace 计数含 watch-loss note，debug only）/C（postAgentMessage 失败通知丢弃但输出仍可经 session delivery/replay 取回）记录不修。
+- fx-cli-shape 裁决：watch 是 shell run action tool 参数（与 yield_time_ms 同层），extend-before-adding，不加全局设置。CLI surface 不变。
