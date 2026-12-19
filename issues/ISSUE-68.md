@@ -1,6 +1,6 @@
 # ISSUE-68: 规则文件变更增量通知（借鉴上游 rule_updates + sent_rules）
 
-状态: open（第一步纯模块已落地；第二步 sent_rules + orchestrator 接线待做）
+状态: open（第一步纯模块 + 第二步 sent_rules 记账已落地；剩 orchestrator 接线与压缩路径核对）
 优先级: P1（保 prompt cache + 规则时效性，纯逻辑模块好搬）
 来源: 2026-12-18 官方 fx 更新盘点（upstream/main @ 1efd2117）；上游提交 "Keep project and folder rules after compaction"（2026-12-16）及 rule_updates 模块
 关联: ISSUE-64（MCP catalog 移出稳定前缀，同方向：别破前缀缓存）
@@ -46,6 +46,12 @@
 - worker tab/worktree/分支已清理。任务包 .agents/tasks/T-68-impl、T-68-review（不入 git）。
 - 本次是 conductor 技能修复后（REX_BLOCK 闸门）首次完整开团跑通。
 
-### 第二步（待做）
+### 第二步上半：sent_rules 记账（2026-12-19，conductor 开团）
 
-sent_rules.zig（304 行记账）+ orchestrator queueRuleUpdates 接线 + 压缩路径核对。参考 /tmp/t68_sent_rules.zig。
+- 红测先行 commit 6814e5aed（契约类型 +73/+65 行进 context_contract/types，SentRules 类型+3测试方法体缺席编译红），实现 commit 693b9839d（+196 行，归一化后与上游逐字节相等），合入 main 推双远端。
+- fx-pi1（qwen4-max）实现，fx-pi2（MiniMax-M4）独立评审 pass sha 匹配；评审独立隔离缓存复跑、内存所有权 scratch 探针、checkAllAllocationFailures 覆盖核验。vacuity 探针（删 seeded 重置）恰 1 测试红。
+- worker 全清。任务包 T-68b-impl / T-68b-review。
+
+### 第二步下半（待做）
+
+orchestrator queueRuleUpdates 接线（每轮 check → context_note 投递 diff/全文）+ Agent.sent_rules 字段 + 会话持久化挂接 + 压缩路径核对。参考 /tmp/t68_up_orch.zig:5054。
