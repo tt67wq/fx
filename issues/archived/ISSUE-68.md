@@ -1,6 +1,6 @@
 # ISSUE-68: 规则文件变更增量通知（借鉴上游 rule_updates + sent_rules）
 
-状态: open（第一步纯模块 + 第二步 sent_rules 记账已落地；剩 orchestrator 接线与压缩路径核对）
+状态: closed（三步全部落地：rule_updates 纯模块 + sent_rules 记账 + orchestrator 接线与持久化，三签齐合入 main）
 优先级: P1（保 prompt cache + 规则时效性，纯逻辑模块好搬）
 来源: 2026-12-18 官方 fx 更新盘点（upstream/main @ 1efd2117）；上游提交 "Keep project and folder rules after compaction"（2026-12-16）及 rule_updates 模块
 关联: ISSUE-64（MCP catalog 移出稳定前缀，同方向：别破前缀缓存）
@@ -52,6 +52,11 @@
 - fx-pi1（qwen4-max）实现，fx-pi2（MiniMax-M4）独立评审 pass sha 匹配；评审独立隔离缓存复跑、内存所有权 scratch 探针、checkAllAllocationFailures 覆盖核验。vacuity 探针（删 seeded 重置）恰 1 测试红。
 - worker 全清。任务包 T-68b-impl / T-68b-review。
 
-### 第二步下半（待做）
+### 第二步下半：orchestrator 接线 + 持久化（2026-12-19，conductor 开团 T-68c）
 
-orchestrator queueRuleUpdates 接线（每轮 check → context_note 投递 diff/全文）+ Agent.sent_rules 字段 + 会话持久化挂接 + 压缩路径核对。参考 /tmp/t68_up_orch.zig:5054。
+- 红测先行 commit 018a10aad（selectDefaultRuleUpdates 缺席编译红 EXIT=1），实现 commit 1c726b3ee（+2063/-66，11 文件），ff 合入 main 推双远端。
+- 范围：context_contract 移植 selectDefaultRuleUpdates/RuleUpdates/读策略门（+913）；runtime/agent.zig sent_rules 字段 + restoreSentRules（+144）；orchestrator queueRuleUpdates/checkRuleFiles/heldForCheck/snapshotCoversUpdate/removeCoveredUpdate/keepSentRules/appendProjectRules 等接线（+760）；session codec/event/log/adapter/v1_conversion sent_rules 序列化端口（schema v13，旧 v12 记录向后兼容）；tool_flow 两 D93 测试更新到 turn-start 投递语义（断言严格更强，加 exact-once count==1）。
+- fx-pi1（qwen4-max）实现，fx-pi2（MiniMax-M4）独立评审 pass sha=1c726b3ee。三签齐：impl 全量 10150 pass/1 fail（唯一失败 history_snapshot 预存 flake）、conductor 真机亲跑 14 断言 ALL PASS + clean base 1b7d193e5 独立复现 history_snapshot/command_runner 两个本地环境 flake 证实预存、review 8 项全过（独立构建二进制真机复核 + vacuity 双探针 + schema v13 兼容详核 + fmt/boundary/public-surface EXIT=0）。
+- ownership 两次裁决扩展：src/core/session/*（codec 端口必需否则 resume 验收不成立）+ runtime/tests/tool_flow.zig（D93 测试随语义更新，上游等价测试同改）。
+- EXIT=0 门口径：history_snapshot verify/cursor/watermark + command_runner CancelNearDeadline 两个「failed without output」是本地 macOS 环境性 flake（O40/O94/S114/S115），clean base 独立复现证实预存且不在 11 改动文件内，按契约 carve-out 放行；CI Linux 全量是权威门。
+- worker tab/worktree/分支已清理。任务包 T-68c-impl / T-68c-review（不入 git）。
