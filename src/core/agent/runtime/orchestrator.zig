@@ -12,6 +12,7 @@ const history_range = @import("../../shared/history_range.zig");
 const worker_runtime = @import("../worker_runtime.zig");
 const agent_stream_provider = @import("../stream_provider.zig");
 const session_runtime = @import("../../session/session.zig");
+const watch_event = @import("../../execution/watch_event.zig");
 const session_codec = @import("../../session/session_codec.zig");
 const result_store = @import("../../session/result_store.zig");
 const debug_trace = @import("../../shared/debug_trace.zig");
@@ -6289,6 +6290,98 @@ fn prepareSkillCatalog(
     return section;
 }
 
+/// Whether a resumed conversation ever started a watched shell session: its
+/// tool calls or results carry the watch marker (`execution/watch_event.zig`).
+/// Mirrors the history walk `session.detectStaleShellHandles` uses.
+fn historyHasWatch(history: []const types.HistoryTurn) bool {
+    for (history) |turn| {
+        switch (turn) {
+            .assistant => |entry| {
+                if (entry.provider_replay) |replay|
+                    if (watch_event.textHasWatchMarker(replay.parts_json)) return true;
+                if (executionHasWatch(entry.execution)) return true;
+            },
+            .interrupted => |entry| {
+                if (entry.tool_call) |call| {
+                    if (watch_event.textHasWatchMarker(call.arguments_json)) return true;
+                    if (call.provider_result) |result|
+                        if (watch_event.textHasWatchMarker(result)) return true;
+                }
+                if (executionHasWatch(entry.execution)) return true;
+            },
+            .compacted_summary => {},
+        }
+    }
+    return false;
+}
+
+fn executionHasWatch(execution: types.ExecutionMemory) bool {
+    for (execution.tool_steps) |step| {
+        for (step.tool_calls) |call| {
+            if (watch_event.textHasWatchMarker(call.arguments_json)) return true;
+            if (call.provider_result) |result|
+                if (watch_event.textHasWatchMarker(result)) return true;
+        }
+        for (step.tool_results) |result| {
+            if (watch_event.textHasWatchMarker(result.output)) return true;
+            if (result.preview) |preview|
+                if (watch_event.textHasWatchMarker(preview)) return true;
+        }
+        if (step.provider_replay) |replay|
+            if (watch_event.textHasWatchMarker(replay.parts_json)) return true;
+    }
+    return false;
+}
+
+test "a resumed history counts as watched only when a shell call or result carries the watch marker" {
+    const no_history: []const types.HistoryTurn = &.{};
+    try std.testing.expect(!historyHasWatch(no_history));
+    try std.testing.expect(!executionHasWatch(.{}));
+
+    const marked_calls = [_]types.ToolCall{.{
+        .id = "call-1",
+        .name = "shell",
+        .arguments_json = "{\"action\":\"run\",\"command\":\"sleep 5\",\"yield_time_ms\":0,\"watch\":true}",
+    }};
+    const marked_steps = [_]types.ToolExecutionStep{.{ .tool_calls = @constCast(&marked_calls) }};
+    const marked_call = types.ExecutionMemory{ .tool_steps = @constCast(&marked_steps) };
+    try std.testing.expect(executionHasWatch(marked_call));
+
+    const marked_results = [_]types.PersistedToolResult{.{
+        .tool_call_id = @constCast("call-1"),
+        .tool_name = @constCast("shell"),
+        .status = .success,
+        .output = @constCast("{\"state\":\"running\",\"session_id\":\"shell-1\",\"watch\":true}"),
+        .output_bytes = 0,
+        .stored_output_bytes = 0,
+    }};
+    const result_steps = [_]types.ToolExecutionStep{.{ .tool_results = @constCast(&marked_results) }};
+    const marked_result = types.ExecutionMemory{ .tool_steps = @constCast(&result_steps) };
+    try std.testing.expect(executionHasWatch(marked_result));
+
+    const plain_calls = [_]types.ToolCall{.{
+        .id = "call-2",
+        .name = "shell",
+        .arguments_json = "{\"action\":\"run\",\"command\":\"sleep 5\"}",
+    }};
+    const plain_steps = [_]types.ToolExecutionStep{.{ .tool_calls = @constCast(&plain_calls) }};
+    const plain = types.ExecutionMemory{ .tool_steps = @constCast(&plain_steps) };
+    try std.testing.expect(!executionHasWatch(plain));
+
+    const watched_turn = types.HistoryTurn{ .assistant = .{
+        .user = .{ .text = @constCast("watch the pipeline") },
+        .assistant = @constCast("started"),
+        .execution = marked_call,
+    } };
+    try std.testing.expect(historyHasWatch(&.{watched_turn}));
+    const plain_turn = types.HistoryTurn{ .assistant = .{
+        .user = .{ .text = @constCast("run the pipeline") },
+        .assistant = @constCast("started"),
+        .execution = plain,
+    } };
+    try std.testing.expect(!historyHasWatch(&.{plain_turn}));
+}
+
 fn processQueuedPromptInner(
     deps: *const AgentRuntimeDeps,
     semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
@@ -6361,6 +6454,16 @@ fn processQueuedPromptInner(
             .content = session_runtime.stale_shell_handles_note,
             .context_note = true,
         });
+        // A resumed conversation that watched shell sessions says so too:
+        // watches live only in the process that started them, deliberately,
+        // so no command restarts without a fresh approval (ISSUE-71).
+        if (historyHasWatch(agent.history.items)) {
+            try within_turn_suffix.append(arena, .{
+                .role = .system,
+                .content = watch_event.watch_loss_note,
+                .context_note = true,
+            });
+        }
         debug_trace.logf("context", "stale shell handles note queued turn_start=true recovered_messages={d}", .{within_turn_suffix.items.len - 1});
     }
 

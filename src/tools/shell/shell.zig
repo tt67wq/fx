@@ -56,6 +56,7 @@ pub const Input = struct {
     yield_time_ms: u32 = managed_contract.default_yield_time_ms,
     timeout_ms: ?u64 = null,
     reload: bool = false,
+    watch: bool = false,
     session_id: ?[]const u8 = null,
     chars: ?[]const u8 = null,
     force: bool = false,
@@ -77,7 +78,7 @@ pub const ActionFieldContract = struct {
 pub fn actionFieldContract(action: Action) ActionFieldContract {
     return switch (action) {
         .run => .{
-            .allowed = &.{ "action", "command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload" },
+            .allowed = &.{ "action", "command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload", "watch" },
             .required = &.{ "action", "command" },
             .conflicts = &.{.{ "profile", "shell" }},
         },
@@ -140,6 +141,7 @@ test "inferAction names the one action a call's fields fit" {
     const cases = [_]struct { args: []const u8, action: ?[]const u8 }{
         .{ .args = "{\"command\":\"git status\"}", .action = "run" },
         .{ .args = "{\"command\":\"make\",\"cwd\":\"src\",\"yield_time_ms\":30000,\"timeout_ms\":600000}", .action = "run" },
+        .{ .args = "{\"command\":\"sleep 5\",\"watch\":true,\"yield_time_ms\":0}", .action = "run" },
         .{ .args = "{\"command\":\"python3\",\"tty\":true,\"session_id\":null,\"chars\":\"null\"}", .action = "run" },
         .{ .args = "{\"session_id\":\"shell-1\",\"chars\":\"y\\n\"}", .action = "interact" },
         .{ .args = "{\"session_id\":\"shell-1\",\"yield_time_ms\":5000}", .action = "interact" },
@@ -449,6 +451,10 @@ fn argument_problem(input: Input) ?[]const u8 {
             if (input.timeout_ms == 0) return "timeout_ms must be at least 1; choose the intended deadline.";
             if (input.profile != null and input.shell != null) return "Choose either profile or shell.";
             if (!input.tty and input.shell != null) return "shell applies only with tty=true; remove shell for an ordinary command, or set tty=true for an interactive terminal.";
+            if (input.watch) {
+                if (input.tty) return "watch applies only to captured sessions; remove tty=true, or remove watch.";
+                if (input.yield_time_ms != 0) return "watch requires yield_time_ms=0 so the command starts in the background; set yield_time_ms=0.";
+            }
         },
         .interact => {
             if (input.chars) |chars| {
@@ -690,7 +696,7 @@ fn callRun(
         .output_chunk_lifecycle_id = ctx.output_chunk_lifecycle_id,
         .output_chunk_ctx = ctx.output_chunk_ctx,
         .on_output_chunk = ctx.on_output_chunk,
-        .yield_time_ms = input.yield_time_ms,
+        .yield_time_ms = if (input.watch) watch_observation_ms else input.yield_time_ms,
         // A script-budget command whose timeout lands at or before the
         // yield waits for the timeout kill instead of racing a running
         // snapshot (T-27-review finding 1). Direct runs keep the old yield.
@@ -706,10 +712,57 @@ fn callRun(
         return runtimeFailure(ctx, err);
     };
     defer prepared.deinit(ctx.allocator);
+    // A watched session starts reporting only after the observation window:
+    // a command that ended inside it returns its own result above, with no
+    // watch. Registering before the result commit means no output line can
+    // fall between the two.
+    var watch_started = false;
+    if (input.watch and prepared.snapshot.state == .running) {
+        runtime.watchCaptured(prepared.snapshot.execution_id) catch |err| {
+            runtime.cancelDelivery(prepared.snapshot.execution_id, prepared.reservation_id) catch {};
+            return runtimeFailure(ctx, err);
+        };
+        watch_started = true;
+    }
     const result = try finishPrepared(ctx, runtime, &prepared, .command);
-    return attachSnapshotNotice(ctx.allocator, result) catch |err| {
+    const marked = if (watch_started) attachWatchMarker(ctx.allocator, result) catch |err| {
         result.deinit(ctx.allocator);
         return err;
+    } else result;
+    return attachSnapshotNotice(ctx.allocator, marked) catch |err| {
+        marked.deinit(ctx.allocator);
+        return err;
+    };
+}
+
+/// A watched run waits this long before returning `started`. A command that
+/// ends inside the observation window returns its own result and no watch is
+/// created, so "just started watching" is never followed by an instant exit
+/// message (ISSUE-71).
+const watch_observation_ms: u32 = 2_000;
+
+/// Marks a run result whose session is watched, so the model and the session
+/// log both know new output and the exit will arrive as messages without
+/// polling. A watch lives only in this fx process; a resume restores none.
+fn attachWatchMarker(
+    alloc: Allocator,
+    result: tool_dispatch.ToolResult,
+) Allocator.Error!tool_dispatch.ToolResult {
+    const body = switch (result) {
+        .success, .failure => |value| value,
+        .rich => return result,
+    };
+    if (body.len == 0 or body[body.len - 1] != '}') return result;
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    errdefer out.deinit();
+    out.writer.writeAll(body[0 .. body.len - 1]) catch return error.OutOfMemory;
+    out.writer.writeAll(",\"watch\":true}") catch return error.OutOfMemory;
+    const updated = try out.toOwnedSlice();
+    alloc.free(body);
+    return switch (result) {
+        .success => .{ .success = updated },
+        .failure => .{ .failure = updated },
+        .rich => unreachable,
     };
 }
 
@@ -2060,7 +2113,7 @@ pub fn isIrreversible(_: tool_dispatch.ToolInput) bool {
 test "shell action fields are closed and command authority covers every run" {
     try std.testing.expectEqualSlices(
         []const u8,
-        &.{ "action", "command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload" },
+        &.{ "action", "command", "cwd", "profile", "shell", "tty", "yield_time_ms", "timeout_ms", "reload", "watch" },
         actionFieldContract(.run).allowed,
     );
     try std.testing.expectEqualSlices(
@@ -3175,4 +3228,144 @@ test "shell run result carries a snapshot fallback notice once" {
     const second = try attachSnapshotNotice(alloc, .{ .success = try alloc.dupe(u8, "{\"state\":\"completed\"}") });
     defer second.deinit(alloc);
     try std.testing.expectEqualStrings("{\"state\":\"completed\"}", second.success);
+}
+
+test "shell watch decodes only for a background captured run" {
+    const alloc = std.testing.allocator;
+    const ctx = tool_dispatch.DispatchContext{ .allocator = alloc };
+    const ok = try decode(ctx, "{\"action\":\"run\",\"command\":\"sleep 5\",\"yield_time_ms\":0,\"watch\":true}");
+    switch (ok) {
+        .failure => |failure| {
+            alloc.free(failure);
+            return error.TestUnexpectedResult;
+        },
+        .input => |input| {
+            defer input.deinit(alloc);
+            try std.testing.expect(input.as(OwnedInput).value.watch);
+        },
+    }
+    // watch is refused outside a background captured run: the default yield,
+    // a nonzero yield, a tty, and the other actions all correct instead.
+    for ([_][]const u8{
+        "{\"action\":\"run\",\"command\":\"sleep 5\",\"watch\":true}",
+        "{\"action\":\"run\",\"command\":\"sleep 5\",\"watch\":true,\"yield_time_ms\":1000}",
+        "{\"action\":\"run\",\"command\":\"python3\",\"watch\":true,\"yield_time_ms\":0,\"tty\":true}",
+        "{\"action\":\"interact\",\"session_id\":\"shell-1\",\"watch\":true}",
+        "{\"action\":\"stop\",\"session_id\":\"shell-1\",\"watch\":true}",
+    }) |args| {
+        const decoded = try decode(ctx, args);
+        switch (decoded) {
+            .input => |input| {
+                input.deinit(alloc);
+                return error.TestUnexpectedResult;
+            },
+            .failure => |failure| alloc.free(failure),
+        }
+    }
+}
+
+test "shell watch returns a fast command's own result and watches a long one" {
+    if (comptime @import("builtin").target.os.tag == .wasi) return;
+    const alloc = std.testing.allocator;
+    var runtime = managed_execution.Runtime.init(alloc);
+    defer runtime.deinit();
+    const spec = tool_dispatch.Tool{
+        .name = "shell",
+        .description = "shell",
+        .model_schema = .{ .name = "shell", .description = "shell" },
+        .executor_kind = .terminal,
+        .activity_kind = .command,
+        .requires_approval = true,
+        .decode = decode,
+        .validate = validate,
+        .call = call,
+        .captured_command_action = "run",
+        .captured_command_fn = isCapturedCommand,
+        .process_local_fn = isProcessLocal,
+        .reads_only_fn = readsOnly,
+        .irreversible_fn = isIrreversible,
+    };
+    const registry = tool_dispatch.Registry{ .tools = &.{spec} };
+    var environment_arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer environment_arena_state.deinit();
+    const environment = try commandEnvironment(
+        environment_arena_state.allocator(),
+        .{ .allocator = alloc, .workspace_root = "/tmp" },
+        .clean,
+    );
+    const authorityFor = struct {
+        fn f(env: command_environment.Environment, command: []const u8) command_admission.CommandExecutionAuthority {
+            const command_ctx = command_admission.CommandContext{
+                .command = command,
+                .resolved_cwd = "/tmp",
+                .target_os = @import("builtin").target.os.tag,
+                .environment = env,
+            };
+            return .{ .shell_allowed = .{
+                .fingerprint = .init(command_ctx),
+                .source = .yolo,
+            } };
+        }
+    }.f;
+
+    // A command that ends inside the observation window returns its own
+    // result, and no watch is created.
+    const quick = try tool_dispatch.dispatchAuthorizedToolCall(
+        .{
+            .allocator = alloc,
+            .workspace_root = "/tmp",
+            .tool_call_id = "watch-quick",
+            .managed_executions = &runtime,
+            .execution_authority = .{ .run_command = authorityFor(environment, "printf quick") },
+            .max_command_output_bytes = 4096,
+        },
+        registry,
+        .{
+            .id = "watch-quick",
+            .name = "shell",
+            .arguments_json = "{\"action\":\"run\",\"command\":\"printf quick\",\"cwd\":\"/tmp\",\"profile\":\"clean\",\"yield_time_ms\":0,\"watch\":true}",
+        },
+    );
+    defer quick.deinit(alloc);
+    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.success, quick.status);
+    try std.testing.expect(std.mem.find(u8, quick.body, "\"state\":\"completed\"") != null);
+    try std.testing.expect(std.mem.find(u8, quick.body, "\"watch\":true") == null);
+    try std.testing.expectEqual(@as(u64, 0), runtime.watch_count.load(.monotonic));
+
+    // A command still running after the window is watched, and the result
+    // says so.
+    const long = try tool_dispatch.dispatchAuthorizedToolCall(
+        .{
+            .allocator = alloc,
+            .workspace_root = "/tmp",
+            .tool_call_id = "watch-long",
+            .managed_executions = &runtime,
+            .execution_authority = .{ .run_command = authorityFor(environment, "sleep 5") },
+            .max_command_output_bytes = 4096,
+        },
+        registry,
+        .{
+            .id = "watch-long",
+            .name = "shell",
+            .arguments_json = "{\"action\":\"run\",\"command\":\"sleep 5\",\"cwd\":\"/tmp\",\"profile\":\"clean\",\"yield_time_ms\":0,\"watch\":true}",
+        },
+    );
+    defer long.deinit(alloc);
+    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.success, long.status);
+    try std.testing.expect(std.mem.find(u8, long.body, "\"state\":\"running\"") != null);
+    try std.testing.expect(std.mem.find(u8, long.body, "\"watch\":true") != null);
+    try std.testing.expectEqual(@as(u64, 1), runtime.watch_count.load(.monotonic));
+    var long_json = try std.json.parseFromSlice(std.json.Value, alloc, long.body, .{});
+    defer long_json.deinit();
+    const session_id = long_json.value.object.get("session_id").?.string;
+
+    // The watch's exit event goes without a message place once the command
+    // is stopped.
+    var stopped = try runtime.stop(alloc, session_id, false);
+    defer stopped.deinit(alloc);
+    try runtime.commitDelivery(stopped.snapshot.execution_id, stopped.reservation_id);
+    var event = (try runtime.takeWatchEvent(alloc, io_mod.milliTimestamp(), false)).?;
+    defer event.deinit(alloc);
+    try std.testing.expect(event.final);
+    try std.testing.expect(std.mem.startsWith(u8, event.body, "watch ended:"));
 }

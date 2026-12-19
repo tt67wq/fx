@@ -12,9 +12,15 @@ const io_mod = @import("../shared/io.zig");
 const types = @import("../shared/types.zig");
 const command_replay_store = @import("../session/command_replay_store.zig");
 const session_child_store = @import("../session/session_child_store.zig");
+const watch_event = @import("watch_event.zig");
 
 const Allocator = std.mem.Allocator;
 const max_entries = contract.max_live_entries + contract.max_tombstones;
+
+/// Most raw output one watched session holds between events. When full, the
+/// oldest whole lines drop and the next event counts what was lost, so a
+/// flooding command can never grow the watch without bound.
+const watch_buffer_max_bytes: usize = 64 * 1024;
 const captured_stop_settle_timeout_ms: i64 = if (builtin.is_test)
     100
 else
@@ -168,6 +174,18 @@ const TtyAuthority = struct {
     cursor: TtyCursor,
 };
 
+/// One watched session's event state (ISSUE-71). The buffer holds new output
+/// the watch has not reported yet, fed by the same accepted-output callback
+/// as the session's own delivery, so a watch never consumes or changes what
+/// `interact` delivers. It lives only in this process: a resume starts no
+/// watches, deliberately, so no command restarts without a fresh approval.
+const Watch = struct {
+    buffer: std.ArrayList(u8) = .empty,
+    dropped_bytes: usize = 0,
+    last_event_ms: ?i64 = null,
+    events_sent: u32 = 0,
+};
+
 const BackendState = union(enum) {
     captured: CapturedAuthority,
     tty: TtyAuthority,
@@ -219,6 +237,7 @@ const Entry = struct {
     tombstone_sequence: std.atomic.Value(u32) = .init(0),
     active_operations: usize = 0,
     pending_delete: bool = false,
+    watch: ?Watch = null,
 
     fn init(runtime: *Runtime, input: StartCapturedInput) !*Entry {
         const entry = try runtime.alloc.create(Entry);
@@ -372,6 +391,7 @@ const Entry = struct {
     fn deinit(self: *Entry) void {
         std.debug.assert(self.active_operations == 0);
         std.debug.assert(self.thread == null);
+        if (self.watch) |*watch| watch.buffer.deinit(self.runtime.alloc);
         switch (self.backend_state) {
             .captured => |*captured| captured.route.deinit(self.arena.allocator()),
             .tty, .tombstone => {},
@@ -440,6 +460,36 @@ const Entry = struct {
             .stderr => self.stderr_bytes +|= chunk.len,
         }
         try self.appendBoundedOutput(chunk);
+        try self.appendWatchOutputLocked(chunk);
+    }
+
+    /// Feeds a watched session's own buffer. Caller holds `mutex`. Oldest
+    /// whole lines drop when the buffer is full; a chunk larger than the
+    /// whole buffer keeps its newest tail. Drops are counted for the event.
+    fn appendWatchOutputLocked(self: *Entry, chunk: []const u8) !void {
+        const watch = &(self.watch orelse return);
+        var kept = chunk;
+        var dropped: usize = 0;
+        if (watch.buffer.items.len + kept.len > watch_buffer_max_bytes) {
+            while (watch.buffer.items.len > 0 and
+                watch.buffer.items.len + kept.len > watch_buffer_max_bytes)
+            {
+                const cut = if (std.mem.findScalar(u8, watch.buffer.items, '\n')) |pos|
+                    pos + 1
+                else
+                    watch.buffer.items.len;
+                dropped += cut;
+                const remaining = watch.buffer.items.len - cut;
+                @memmove(watch.buffer.items[0..remaining], watch.buffer.items[cut..]);
+                watch.buffer.items.len = remaining;
+            }
+            if (kept.len > watch_buffer_max_bytes) {
+                dropped += kept.len - watch_buffer_max_bytes;
+                kept = kept[kept.len - watch_buffer_max_bytes ..];
+            }
+        }
+        watch.dropped_bytes +|= dropped;
+        try watch.buffer.appendSlice(self.runtime.alloc, kept);
     }
 
     fn workerMain(self: *Entry) void {
@@ -523,6 +573,8 @@ pub const Runtime = struct {
     shutting_down: bool = false,
     replay_store: command_replay_store.EphemeralStore,
     pending_admissions: usize = 0,
+    /// Watched sessions live. A quiet main loop reads only this counter.
+    watch_count: std.atomic.Value(u64) = .init(0),
 
     pub fn init(alloc: Allocator) Runtime {
         return .{
@@ -1045,6 +1097,147 @@ pub const Runtime = struct {
         return self.commitEntryDelivery(entry, reservation_id);
     }
 
+    /// Marks a captured session watched (ISSUE-71): its new complete output
+    /// lines and its end become events for the owning agent
+    /// (`takeWatchEvent`). Additive: the session's delivery, `interact`, and
+    /// `stop` behave exactly as without a watch, and the command's admission
+    /// is unchanged. A watch lives only in this process; nothing restores it
+    /// on resume, so no command restarts without a fresh approval.
+    pub fn watchCaptured(self: *Runtime, execution_id: []const u8) !void {
+        const entry = self.acquireEntry(execution_id) orelse return error.ExecutionNotFound;
+        defer self.releaseEntry(entry);
+        const zio = io_mod.getIo();
+        entry.mutex.lockUncancelable(zio);
+        defer entry.mutex.unlock(zio);
+        if (entry.backend() != .captured or entry.backend_state == .tombstone) return error.InvalidBackend;
+        if (entry.watch != null) return;
+        entry.watch = .{};
+        _ = self.watch_count.fetchAdd(1, .monotonic);
+    }
+
+    /// One watched-session event for the agent: composed terminal-safe text,
+    /// the session it came from, and whether it is the watch's last. `final`
+    /// events (the command ended, or the event limit was reached) travel as
+    /// reports; ordinary output events need a message queue place.
+    pub const WatchEvent = struct {
+        execution_id: []u8,
+        body: []u8,
+        final: bool,
+        output_file: ?[]u8,
+
+        pub fn deinit(self: *WatchEvent, alloc: Allocator) void {
+            alloc.free(self.execution_id);
+            alloc.free(self.body);
+            if (self.output_file) |value| alloc.free(value);
+            self.* = undefined;
+        }
+    };
+
+    /// Takes the next due event of any watched session, or null when none is
+    /// due. `message_slot` says whether an ordinary output event may go: a
+    /// full agent queue defers it, while a final event always goes. The caller
+    /// reads the clock and owns the effect; a quiet runtime costs one counter
+    /// read. Caller owns the returned event (`WatchEvent.deinit`).
+    pub fn takeWatchEvent(
+        self: *Runtime,
+        alloc: Allocator,
+        now_ms: i64,
+        message_slot: bool,
+    ) !?WatchEvent {
+        if (self.watch_count.load(.monotonic) == 0) return null;
+        const zio = io_mod.getIo();
+        var pinned: [max_entries]*Entry = undefined;
+        var pinned_len: usize = 0;
+        self.mutex.lockUncancelable(zio);
+        for (self.entries) |candidate| {
+            const entry = candidate orelse continue;
+            entry.mutex.lockUncancelable(zio);
+            if (entry.watch != null) {
+                entry.active_operations += 1;
+                pinned[pinned_len] = entry;
+                pinned_len += 1;
+            }
+            entry.mutex.unlock(zio);
+        }
+        self.mutex.unlock(zio);
+        defer for (pinned[0..pinned_len]) |entry| self.releaseEntry(entry);
+        for (pinned[0..pinned_len]) |entry| {
+            if (try self.watchEventForEntry(alloc, entry, now_ms, message_slot)) |event| return event;
+        }
+        return null;
+    }
+
+    fn watchEventForEntry(
+        self: *Runtime,
+        alloc: Allocator,
+        entry: *Entry,
+        now_ms: i64,
+        message_slot: bool,
+    ) !?WatchEvent {
+        const zio = io_mod.getIo();
+        entry.mutex.lockUncancelable(zio);
+        defer entry.mutex.unlock(zio);
+        const watch = &(entry.watch orelse return null);
+        const ended = entry.isTerminal();
+        // Only complete lines go into an output event; a trailing partial
+        // line waits for its newline, or for the command's end.
+        const complete_end = if (std.mem.findScalarLast(u8, watch.buffer.items, '\n')) |pos|
+            pos + 1
+        else
+            0;
+        const take_end = if (ended) watch.buffer.items.len else complete_end;
+        const hit_limit = !ended and watch.events_sent + 1 >= watch_event.max_events;
+        const final = ended or hit_limit;
+        if (!final and !message_slot) return null;
+        if (take_end == 0 and !final) return null;
+        if (!watch_event.due(now_ms, watch.last_event_ms, final, watch_event.min_gap_ms)) return null;
+
+        var composed = try watch_event.compose(alloc, watch.buffer.items[0..take_end]);
+        defer composed.deinit(alloc);
+        const remaining = watch.buffer.items.len - take_end;
+        @memmove(watch.buffer.items[0..remaining], watch.buffer.items[take_end..]);
+        watch.buffer.items.len = remaining;
+        const dropped = watch.dropped_bytes;
+        watch.dropped_bytes = 0;
+        watch.last_event_ms = now_ms;
+        watch.events_sent += 1;
+
+        var body: std.ArrayList(u8) = .empty;
+        errdefer body.deinit(alloc);
+        if (dropped > 0) try body.print(alloc, "({d} earlier bytes dropped)\n", .{dropped});
+        try body.appendSlice(alloc, composed.text);
+        if (final) {
+            const how: watch_event.Ended = if (hit_limit) .event_limit else switch (entry.state) {
+                .completed => |status| endedFromStatus(status),
+                .stopped => |status| endedFromStatus(status),
+                .starting, .running, .stopping, .lost => .unknown,
+            };
+            const end_text = try watch_event.endedText(alloc, how);
+            defer alloc.free(end_text);
+            if (body.items.len > 0) try body.append(alloc, '\n');
+            try body.appendSlice(alloc, end_text);
+        }
+        const execution_id = try alloc.dupe(u8, entry.execution_id);
+        errdefer alloc.free(execution_id);
+        const output_file = if (entry.output_handle) |handle|
+            try alloc.dupe(u8, handle)
+        else
+            null;
+        errdefer if (output_file) |value| alloc.free(value);
+        const body_owned = try body.toOwnedSlice(alloc);
+        if (final) {
+            watch.buffer.deinit(alloc);
+            entry.watch = null;
+            _ = self.watch_count.fetchSub(1, .monotonic);
+        }
+        return .{
+            .execution_id = execution_id,
+            .body = body_owned,
+            .final = final,
+            .output_file = output_file,
+        };
+    }
+
     fn commitEntryDelivery(
         self: *Runtime,
         entry: *Entry,
@@ -1366,7 +1559,17 @@ pub const Runtime = struct {
         std.debug.assert(entry.active_operations > 0);
         entry.active_operations -= 1;
         const destroy = entry.active_operations == 0 and entry.pending_delete;
-        if (destroy) self.removeEntryLocked(entry);
+        if (destroy) {
+            // A watch dies with its entry; the counter stays exact.
+            entry.mutex.lockUncancelable(zio);
+            if (entry.watch) |*watch| {
+                watch.buffer.deinit(self.alloc);
+                entry.watch = null;
+                _ = self.watch_count.fetchSub(1, .monotonic);
+            }
+            entry.mutex.unlock(zio);
+            self.removeEntryLocked(entry);
+        }
         self.mutex.unlock(zio);
         if (destroy) {
             self.joinEntry(entry);
@@ -1447,7 +1650,8 @@ pub const Runtime = struct {
             entry.mutex.lockUncancelable(zio);
             const reclaim = entry.delivery_committed and
                 entry.isTerminal() and
-                entry.backend_state != .tombstone;
+                entry.backend_state != .tombstone and
+                entry.watch == null;
             if (reclaim) {
                 self.clearAuthorityLocked(entry);
                 self.markDeleteLocked(entry);
@@ -1617,6 +1821,18 @@ fn state_for_worker_error(err: anyerror) contract.State {
         .{ .stopped = null }
     else
         .lost;
+}
+
+/// How a watch's command ended, for the last event's text. A stopped command
+/// with no known status (a timeout kill) ends the watch as unknown.
+fn endedFromStatus(status: ?command_contract.CommandStatus) watch_event.Ended {
+    const known = status orelse return .unknown;
+    return switch (known) {
+        .exit_code => |code| .{ .exit_code = code },
+        .signal => |number| .{ .signal = number },
+        .finished => .{ .exit_code = 0 },
+        .indeterminate => .unknown,
+    };
 }
 
 test "worker errors do not turn ambiguous cancellation into success" {
@@ -2313,4 +2529,166 @@ test "admission reclaims delivery-committed entries that went terminal after com
         next.snapshot.execution_id,
         next.reservation_id,
     );
+}
+
+fn startWatchTestCommand(runtime: *Runtime, alloc: Allocator, id: []const u8, command: []const u8) !PreparedSnapshot {
+    var input = StartCapturedInput{
+        .execution_id = id,
+        .command = command,
+        .cwd = "/tmp",
+        .environment = .legacy,
+        .authority = undefined,
+        .max_output_bytes = 4096,
+        .timeout_ms = 30_000,
+        .command_artifact_dir = null,
+        .yield_time_ms = 0,
+    };
+    input.authority = testAuthority(input);
+    return runtime.startCaptured(alloc, input);
+}
+
+/// Feeds one watched session's buffer directly, so the event tests choose the
+/// output and the clock instead of racing a real command's writes.
+fn feedWatchEntry(runtime: *Runtime, id: []const u8, bytes: []const u8) !void {
+    const entry = runtime.acquireEntry(id) orelse return error.ExecutionNotFound;
+    defer runtime.releaseEntry(entry);
+    try Entry.appendOutput(entry, null, .stdout, bytes);
+}
+
+test "a watched session throttles output events, keeps partial lines, and an exit goes at once" {
+    if (comptime builtin.target.os.tag == .wasi) return;
+    const alloc = testing_allocator.no_resize;
+    var runtime = Runtime.init(alloc);
+    defer runtime.deinit();
+    var started = try startWatchTestCommand(&runtime, alloc, "watch-throttle", "sleep 5");
+    defer started.deinit(alloc);
+    try runtime.commitDelivery(started.snapshot.execution_id, started.reservation_id);
+    try runtime.watchCaptured("watch-throttle");
+
+    // Complete lines go; a trailing partial line waits for its newline.
+    try feedWatchEntry(&runtime, "watch-throttle", "line1\nline2\npartial");
+    var first = (try runtime.takeWatchEvent(alloc, 1_000, true)).?;
+    defer first.deinit(alloc);
+    try std.testing.expectEqualStrings("line1\nline2", first.body);
+    try std.testing.expect(!first.final);
+
+    // The watch never consumes the session's own delivery: interact still
+    // sees every byte.
+    var observed = try runtime.wait(alloc, "watch-throttle", 0, null);
+    defer observed.deinit(alloc);
+    try std.testing.expect(std.mem.find(u8, observed.snapshot.output_delta, "line1") != null);
+    try runtime.commitDelivery(observed.snapshot.execution_id, observed.reservation_id);
+
+    // Output inside the gap waits, and the partial line completes.
+    try feedWatchEntry(&runtime, "watch-throttle", "more\n");
+    try std.testing.expect((try runtime.takeWatchEvent(alloc, 6_000, true)) == null);
+    var second = (try runtime.takeWatchEvent(alloc, 11_000, true)).?;
+    defer second.deinit(alloc);
+    try std.testing.expectEqualStrings("partialmore", second.body);
+
+    // The command's end goes at once, inside the gap and without a message
+    // place, and ends the watch.
+    var stopped = try runtime.stop(alloc, "watch-throttle", false);
+    defer stopped.deinit(alloc);
+    try runtime.commitDelivery(stopped.snapshot.execution_id, stopped.reservation_id);
+    var last = (try runtime.takeWatchEvent(alloc, 11_500, false)).?;
+    defer last.deinit(alloc);
+    try std.testing.expect(last.final);
+    try std.testing.expect(std.mem.startsWith(u8, last.body, "watch ended:"));
+    try std.testing.expectEqual(@as(u64, 0), runtime.watch_count.load(.monotonic));
+    try std.testing.expect((try runtime.takeWatchEvent(alloc, 20_000, true)) == null);
+}
+
+test "a watch ends itself at the event limit while its command still runs" {
+    if (comptime builtin.target.os.tag == .wasi) return;
+    const alloc = testing_allocator.no_resize;
+    var runtime = Runtime.init(alloc);
+    defer runtime.deinit();
+    var started = try startWatchTestCommand(&runtime, alloc, "watch-limit", "sleep 5");
+    defer started.deinit(alloc);
+    try runtime.commitDelivery(started.snapshot.execution_id, started.reservation_id);
+    try runtime.watchCaptured("watch-limit");
+
+    var now_ms: i64 = 1_000;
+    var index: u32 = 0;
+    while (index < watch_event.max_events) : (index += 1) {
+        try feedWatchEntry(&runtime, "watch-limit", "line\n");
+        var event = (try runtime.takeWatchEvent(alloc, now_ms, true)).?;
+        defer event.deinit(alloc);
+        if (index + 1 < watch_event.max_events) {
+            try std.testing.expect(!event.final);
+        } else {
+            try std.testing.expect(event.final);
+            try std.testing.expect(std.mem.find(u8, event.body, "reached 100 events") != null);
+        }
+        now_ms += watch_event.min_gap_ms;
+    }
+    try std.testing.expectEqual(@as(u64, 0), runtime.watch_count.load(.monotonic));
+    try std.testing.expectEqual(SnapshotState.running, runtime.stateFor("watch-limit").?);
+    try std.testing.expect((try runtime.takeWatchEvent(alloc, now_ms, true)) == null);
+}
+
+test "a flooding watch drops its oldest lines and counts the loss" {
+    if (comptime builtin.target.os.tag == .wasi) return;
+    const alloc = testing_allocator.no_resize;
+    var runtime = Runtime.init(alloc);
+    defer runtime.deinit();
+    var started = try startWatchTestCommand(&runtime, alloc, "watch-flood", "sleep 5");
+    defer started.deinit(alloc);
+    try runtime.commitDelivery(started.snapshot.execution_id, started.reservation_id);
+    try runtime.watchCaptured("watch-flood");
+
+    // 7000 ten-byte lines overflow the 64 KiB watch buffer.
+    for (0..7000) |_| try feedWatchEntry(&runtime, "watch-flood", "aaaaaaaaa\n");
+    const entry = runtime.acquireEntry("watch-flood").?;
+    entry.mutex.lockUncancelable(io_mod.getIo());
+    const buffered = entry.watch.?.buffer.items.len;
+    const dropped = entry.watch.?.dropped_bytes;
+    entry.mutex.unlock(io_mod.getIo());
+    runtime.releaseEntry(entry);
+    try std.testing.expect(buffered <= watch_buffer_max_bytes);
+    try std.testing.expect(dropped > 0);
+
+    var event = (try runtime.takeWatchEvent(alloc, 1_000, true)).?;
+    defer event.deinit(alloc);
+    try std.testing.expect(std.mem.find(u8, event.body, "earlier bytes dropped") != null);
+    try std.testing.expect(!event.final);
+}
+
+test "admission keeps a watched terminal entry until its exit event goes" {
+    if (comptime builtin.target.os.tag == .wasi) return;
+    const alloc = testing_allocator.no_resize;
+    var runtime = Runtime.init(alloc);
+    defer runtime.deinit();
+    var started = try startWatchTestCommand(&runtime, alloc, "watch-reclaim", "sleep 0.2; printf done");
+    defer started.deinit(alloc);
+    try runtime.commitDelivery(started.snapshot.execution_id, started.reservation_id);
+    try runtime.watchCaptured("watch-reclaim");
+    // The command ends after the running commit, and no later commit
+    // tombstones it: the codemode shape admission reclaims.
+    var finished = try runtime.wait(alloc, "watch-reclaim", 2_000, null);
+    defer finished.deinit(alloc);
+    try std.testing.expect(finished.snapshot.state != .running);
+    try runtime.cancelDelivery(finished.snapshot.execution_id, finished.reservation_id);
+
+    // A new admission reclaims delivery-committed terminal entries, but the
+    // watched one stays until its exit event is taken.
+    var other = try startWatchTestCommand(&runtime, alloc, "watch-reclaim-other", "true");
+    defer other.deinit(alloc);
+    try runtime.commitDelivery(other.snapshot.execution_id, other.reservation_id);
+    try std.testing.expect(runtime.stateFor("watch-reclaim") != null);
+
+    var event = (try runtime.takeWatchEvent(alloc, 1_000, false)).?;
+    defer event.deinit(alloc);
+    try std.testing.expect(event.final);
+    try std.testing.expect(std.mem.find(u8, event.body, "done") != null);
+    try std.testing.expect(std.mem.find(u8, event.body, "watch ended:") != null);
+
+    // With the watch gone, the next admission reclaims it as before: the
+    // mark lands at admission, and the next access completes the removal.
+    var third = try startWatchTestCommand(&runtime, alloc, "watch-reclaim-third", "true");
+    defer third.deinit(alloc);
+    try runtime.commitDelivery(third.snapshot.execution_id, third.reservation_id);
+    _ = runtime.stateFor("watch-reclaim");
+    try std.testing.expect(runtime.stateFor("watch-reclaim") == null);
 }

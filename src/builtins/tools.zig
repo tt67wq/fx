@@ -78,6 +78,7 @@ const shell_file_tools_sentence =
 const shell_process_description = shell_base_description ++ shell_file_tools_sentence;
 const shell_description = shell_base_description ++
     " For an interactive program, run it with tty=true, then type into it with action=interact and chars." ++
+    " With watch=true and yield_time_ms=0, new output and the exit arrive as messages; do not poll a watched session." ++
     shell_file_tools_sentence;
 
 const shell_executable_schema = model_tool_schema.ObjectSchema{
@@ -109,6 +110,7 @@ const shell_properties = [_]model_tool_schema.Property{
     .{ .name = "session_id", .json_type = .string, .description = "For interact and stop." },
     .{ .name = "chars", .json_type = .string, .description = "For interact: text to type into a tty session. End with a real newline to press Enter, not a backslash and n." },
     .{ .name = "force", .json_type = .boolean, .description = "For stop: kill immediately." },
+    .{ .name = "watch", .json_type = .boolean, .description = "For run with yield_time_ms=0: report this background session's new output lines and its exit as messages, so you never poll. The command still needs approval; a resume restores no watches." },
 };
 
 // Sessions that cannot keep a terminal open drop the tty fields.
@@ -943,9 +945,9 @@ test "built-in model-facing tool contract stays byte exact" {
     const actual_hex = std.fmt.bytesToHex(hasher.finalResult(), .lower);
     try std.testing.expectEqualStrings(
         if (builtin.target.os.tag.isDarwin())
-            "861c380f04ac650f60a58be5cc807fcc861111647c8f03c869b1dd316a2634fe"
+            "7592ce82259343801a0bd99b3a29d67e7b0397ff01dc81c40f9b16aadab71dc9"
         else
-            "df9fe4554238bd3a9aa0344da6d79372fb6ffd878d23a0a40cd0a1b452d0b4c8",
+            "ce17358fb5d759579cd854c1ddebcf62117e4bca8b9ccaec0da251a3a363fc5c",
         &actual_hex,
     );
 }

@@ -564,6 +564,9 @@ const App = struct {
     /// Runs the subagent host hands to child agents. Owned by
     /// `app_agents_runtime`.
     child_handoffs: app_agents_runtime.Handoffs = .{},
+    /// When the main loop last looked at watched shell sessions. Owned by
+    /// `app_agents_runtime`.
+    watch_last_poll_ms: i64 = 0,
     shell: TranscriptRuntime = .{},
     pacer: assistant_pacer.AssistantPacer = .{},
 
@@ -3308,6 +3311,9 @@ const App = struct {
         // Every other agent keeps working while it is hidden, each handled in
         // its own context.
         AgentsAppRuntime.takePosts(self);
+        // Watched shell sessions report their new output and their ends once
+        // a second; a quiet watch costs one counter read.
+        AgentsAppRuntime.tickWatches(self);
         try AgentsAppRuntime.tickChildren(self, {}, tickAgentInContext);
         AgentsAppRuntime.noteFinishedTurns(self);
         AgentsAppRuntime.settleChildRuns(self);

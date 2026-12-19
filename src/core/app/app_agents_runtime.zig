@@ -27,6 +27,10 @@ const subagent_reports = @import("../subagent/reports.zig");
 const subagent_child_state = @import("../subagent/child_state.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
 const permission_request = @import("../permissions/permission_request.zig");
+const command_admission = @import("../permissions/command_admission.zig");
+const managed_execution = @import("../execution/managed_execution.zig");
+const watch_event = @import("../execution/watch_event.zig");
+const agent_frame = @import("../shared/agent_frame.zig");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const types = @import("../shared/types.zig");
@@ -1540,6 +1544,61 @@ pub fn Runtime(comptime App: type) type {
             };
         }
 
+        /// Once a second, gives each watched shell session's new output or
+        /// its end to its agent as a framed message, like a subagent's report
+        /// (`execution/watch_event.zig`). An idle agent starts a turn; a busy
+        /// one takes the message at its next steering boundary. A quiet watch
+        /// costs one counter read, no model call.
+        pub fn tickWatches(app: *App) void {
+            tickWatchesAt(app, io_mod.milliTimestamp());
+        }
+
+        fn tickWatchesAt(app: *App, now_ms: i64) void {
+            if (!watch_event.pollDue(now_ms, app.watch_last_poll_ms, watch_event.poll_gap_ms)) return;
+            app.watch_last_poll_ms = now_ms;
+            tickAgentWatches(app, &app.main_agent, now_ms);
+            for (app.child_agents.items) |child| tickAgentWatches(app, &child.agent, now_ms);
+        }
+
+        fn tickAgentWatches(app: *App, agent: *AppAgent, now_ms: i64) void {
+            const runtime = &agent.managed_executions;
+            if (runtime.watch_count.load(.monotonic) == 0) return;
+            while (true) {
+                // An ordinary output event needs a message queue place; a
+                // full queue defers it to a later poll. A final event always
+                // goes, as a report.
+                var reserved = agent.worker.reserveAgentMessage();
+                var event = runtime.takeWatchEvent(app.alloc, now_ms, reserved) catch |err| {
+                    if (reserved) agent.worker.releaseAgentMessage();
+                    debug_trace.logf("watch", "event=poll_failed err={s}", .{@errorName(err)});
+                    return;
+                } orelse {
+                    if (reserved) agent.worker.releaseAgentMessage();
+                    return;
+                };
+                defer event.deinit(app.alloc);
+                if (event.final and reserved) {
+                    agent.worker.releaseAgentMessage();
+                    reserved = false;
+                }
+                postWatchEvent(app, agent, &event, &reserved) catch |err| {
+                    if (reserved) agent.worker.releaseAgentMessage();
+                    debug_trace.logf("watch", "event=post_failed session={s} err={s}", .{ event.execution_id, @errorName(err) });
+                };
+            }
+        }
+
+        /// Frames one watch event and posts it to the agent's worker queue.
+        /// An ordinary message consumes the queue place `reserved` held; a
+        /// final report never needs one.
+        fn postWatchEvent(app: *App, agent: *AppAgent, event: *const managed_execution.Runtime.WatchEvent, reserved: *bool) !void {
+            const framed = try watch_event.frame(app.alloc, event.execution_id, event.body, event.output_file);
+            defer app.alloc.free(framed);
+            if (!event.final) reserved.* = false;
+            try app.postAgentMessage(agent, framed, .child, if (event.final) .report else .message);
+            debug_trace.logf("watch", "event=posted session={s} final={}", .{ event.execution_id, event.final });
+        }
+
         /// Records the host that started `child`: an instance's, or its
         /// parent subagent's own, and the instance at the top of its tree.
         /// Resolvers on other threads read both under main's authority lock.
@@ -2271,4 +2330,167 @@ fn fuzzSwitchOrder(_: void, smith: *std.testing.Smith) !void {
     var order: [buf.len + 1]usize = undefined;
     switchOrder(buf[0..len], order[0 .. len + 1]);
     try expectSwitchOrder(buf[0..len], order[0 .. len + 1]);
+}
+
+const WatchTestAgent = struct {
+    managed_executions: managed_execution.Runtime,
+    worker: worker_runtime.WorkerRuntime = .{},
+};
+
+const WatchTestChild = struct { agent: WatchTestAgent };
+
+const WatchPosted = struct { text: []u8, mail: agent_frame.MailKind, author: types.MessageAuthor };
+
+/// The queue half of the real seam (`App.postAgentMessage`): the framed text
+/// reaches the agent's worker as mail, with the place a message reserved.
+const WatchTestApp = struct {
+    alloc: Allocator,
+    main_agent: WatchTestAgent,
+    child_agents: std.ArrayList(*WatchTestChild) = .empty,
+    watch_last_poll_ms: i64 = 0,
+    posted: std.ArrayList(WatchPosted) = .empty,
+
+    pub fn postAgentMessage(self: *@This(), agent: *WatchTestAgent, text: []const u8, author: types.MessageAuthor, mail: agent_frame.MailKind) !void {
+        var prompt = worker_runtime.QueuedPrompt{
+            .prompt = try self.alloc.dupe(u8, text),
+            .images = &.{},
+            .model = try self.alloc.dupe(u8, "model"),
+            .api_key = try self.alloc.dupe(u8, "key"),
+            .permission_mode = .auto,
+            .history = try self.alloc.alloc(types.HistoryTurn, 0),
+            .grants = try self.alloc.alloc(types.PermissionGrant, 0),
+        };
+        prompt.author = author;
+        prompt.mail = mail;
+        if (mail == .message) {
+            try agent.worker.postReservedMail(self.alloc, prompt);
+        } else {
+            try agent.worker.postMail(self.alloc, prompt);
+        }
+        try self.posted.append(self.alloc, .{
+            .text = try self.alloc.dupe(u8, text),
+            .mail = mail,
+            .author = author,
+        });
+    }
+
+    fn deinit(self: *@This()) void {
+        for (self.posted.items) |post| self.alloc.free(post.text);
+        self.posted.deinit(self.alloc);
+        self.child_agents.deinit(self.alloc);
+        self.main_agent.worker.deinit(self.alloc);
+        self.main_agent.managed_executions.deinit();
+    }
+
+    fn startWatched(self: *@This(), id: []const u8, command: []const u8) !void {
+        const runtime = &self.main_agent.managed_executions;
+        const command_ctx = command_admission.CommandContext{
+            .command = command,
+            .resolved_cwd = "/tmp",
+            .target_os = @import("builtin").target.os.tag,
+            .environment = .legacy,
+        };
+        var started = try runtime.startCaptured(self.alloc, .{
+            .execution_id = id,
+            .command = command,
+            .cwd = "/tmp",
+            .environment = .legacy,
+            .authority = .{ .shell_allowed = .{
+                .fingerprint = .init(command_ctx),
+                .source = .yolo,
+            } },
+            .max_output_bytes = 4096,
+            .timeout_ms = 30_000,
+            .command_artifact_dir = null,
+            .yield_time_ms = 0,
+        });
+        defer started.deinit(self.alloc);
+        try runtime.commitDelivery(started.snapshot.execution_id, started.reservation_id);
+        try runtime.watchCaptured(id);
+    }
+
+    fn awaitOutput(self: *@This(), id: []const u8, needle: []const u8) !void {
+        const runtime = &self.main_agent.managed_executions;
+        for (0..50) |_| {
+            var observed = try runtime.wait(self.alloc, id, 200, null);
+            defer observed.deinit(self.alloc);
+            try runtime.commitDelivery(observed.snapshot.execution_id, observed.reservation_id);
+            if (std.mem.find(u8, observed.snapshot.output_delta, needle) != null) return;
+        }
+        return error.TestExpectedEqual;
+    }
+
+    fn stopWatched(self: *@This(), id: []const u8) !void {
+        const runtime = &self.main_agent.managed_executions;
+        var stopped = try runtime.stop(self.alloc, id, false);
+        defer stopped.deinit(self.alloc);
+        try runtime.commitDelivery(stopped.snapshot.execution_id, stopped.reservation_id);
+    }
+};
+
+test "watch tick wakes an idle agent with a framed message and ends a watch as a report" {
+    if (comptime @import("builtin").target.os.tag == .wasi) return;
+    const alloc = std.testing.allocator;
+    var app = WatchTestApp{
+        .alloc = alloc,
+        .main_agent = .{ .managed_executions = managed_execution.Runtime.init(alloc) },
+    };
+    defer app.deinit();
+    try app.startWatched("watch-tick", "sleep 0.2; printf 'hello\\n'; sleep 5");
+    try app.awaitOutput("watch-tick", "hello");
+
+    const Agents = Runtime(WatchTestApp);
+    Agents.tickWatchesAt(&app, 1_000);
+    try std.testing.expectEqual(@as(usize, 1), app.posted.items.len);
+    const first = app.posted.items[0];
+    try std.testing.expectEqual(agent_frame.MailKind.message, first.mail);
+    try std.testing.expectEqual(types.MessageAuthor.child, first.author);
+    try std.testing.expect(agent_frame.isFrame(first.text));
+    try std.testing.expect(std.mem.startsWith(u8, first.text, agent_frame.watch_header));
+    try std.testing.expect(std.mem.find(u8, first.text, "hello") != null);
+
+    // The idle agent's turn queue holds the frame: its worker thread wakes
+    // on the queue's condition and starts a turn from it, as a subagent's
+    // report does.
+    const worker = &app.main_agent.worker;
+    try std.testing.expectEqual(@as(usize, 1), worker.queuedPromptCount());
+    try std.testing.expect(worker.queued_prompts.items[0].delivery.isContinuation());
+    try std.testing.expectEqualStrings(first.text, worker.queued_prompts.items[0].prompt);
+
+    // The command's end goes at once as a report, inside the throttle gap
+    // and without a message place.
+    try app.stopWatched("watch-tick");
+    Agents.tickWatchesAt(&app, 2_000);
+    try std.testing.expectEqual(@as(usize, 2), app.posted.items.len);
+    const last = app.posted.items[1];
+    try std.testing.expectEqual(agent_frame.MailKind.report, last.mail);
+    try std.testing.expect(std.mem.find(u8, last.text, "watch ended:") != null);
+}
+
+test "a watch message joins a busy agent's running turn for its next boundary" {
+    if (comptime @import("builtin").target.os.tag == .wasi) return;
+    const alloc = std.testing.allocator;
+    var app = WatchTestApp{
+        .alloc = alloc,
+        .main_agent = .{ .managed_executions = managed_execution.Runtime.init(alloc) },
+    };
+    defer app.deinit();
+    const worker = &app.main_agent.worker;
+    worker.worker_processing = true;
+    worker.active_turn_id = 9;
+    try app.startWatched("watch-busy", "sleep 0.2; printf 'hello\\n'; sleep 5");
+    try app.awaitOutput("watch-busy", "hello");
+
+    Runtime(WatchTestApp).tickWatchesAt(&app, 1_000);
+    try std.testing.expectEqual(@as(usize, 1), app.posted.items.len);
+    try std.testing.expectEqual(agent_frame.MailKind.message, app.posted.items[0].mail);
+
+    // Nothing older waits, so the frame joins the running turn: the next
+    // steering boundary takes it with its untrusted author, not as the
+    // user's feedback.
+    const queued = worker.queued_prompts.items[0];
+    try std.testing.expectEqual(@as(?u64, 9), queued.delivery.activeTurnId());
+    try std.testing.expectEqual(types.MessageAuthor.child, queued.author);
+    try std.testing.expectEqualStrings(app.posted.items[0].text, queued.prompt);
+    try app.stopWatched("watch-busy");
 }
