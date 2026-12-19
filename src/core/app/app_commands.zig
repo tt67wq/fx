@@ -5,6 +5,7 @@ const runtime_profile = @import("../hosts/runtime_profile.zig");
 const app_permission_runtime = @import("app_permission_runtime.zig");
 const app_session_runtime = @import("app_session_runtime.zig");
 const app_lifecycle = @import("app_lifecycle.zig");
+const trace_report = @import("trace_report.zig");
 const app_bootstrap_runtime = @import("app_bootstrap_runtime.zig");
 const io_mod = @import("../shared/io.zig");
 const shell_snapshot = @import("../terminal/shell_snapshot.zig");
@@ -1585,6 +1586,7 @@ fn buildTraceReport(app: anytype) ![]u8 {
     try writeCurrentStateSummary(&out.writer, app, app.alloc);
     try writeProblemsSummary(&out.writer, app, app.alloc);
     try writeLastShutdownSection(&out.writer, app.alloc);
+    try trace_report.writeLastCrashSection(&out.writer, app.alloc, io_mod.milliTimestamp());
     try writeCompactionSummary(&out.writer, app.alloc);
     try writeLastInterruptedDetail(&out.writer, agents.screenAgentOf(app).session.agent.history.items, app.alloc);
     try writeSessionTitleSummary(&out.writer, app, app.alloc);

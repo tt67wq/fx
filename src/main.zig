@@ -9,6 +9,31 @@ const env_settings = @import("core/config/env_settings.zig");
 
 pub const version = "0.0.16";
 
+/// Panics save a crash record for `/trace`, except in tests, which keep the
+/// default handler. Debug and test builds keep formatted safety-panic messages;
+/// release builds use static messages with `pc_offset` in the crash record.
+pub const panic = if (builtin.is_test)
+    std.debug.FullPanic(std.debug.defaultPanic)
+else if (builtin.optimize == .debug)
+    std.debug.FullPanic(crash_panic.handle)
+else
+    crash_panic.SimplePanic(crash_panic.handle);
+/// Zig's segfault handler calls this override. It saves the crash record and then
+/// calls Zig's default handler, which prints the signal and its address, adds a
+/// stack trace only in builds with debug info, and aborts. Test builds keep that
+/// default handler.
+pub const debug = struct {
+    pub const handleSegfault = if (builtin.is_test) std.debug.defaultHandleSegfault else crash_panic.handleSegfault;
+};
+
+/// Each thread's alternate signal stack, where that segfault handler runs.
+/// A stripped build prints no stack trace, and its crash path writes about
+/// 8 KiB of the stack, so it keeps 64 KiB; macOS refuses less than 32 KiB.
+/// A build with debug info walks the stack there and keeps Zig's 256 KiB.
+pub const std_options: std.Options = .{
+    .signal_stack_size = if (builtin.strip_debug_info) 64 * 1024 else 256 * 1024,
+};
+
 const app_lifecycle = @import("core/app/app_lifecycle.zig");
 const provider_runtime = @import("core/app/provider_runtime.zig");
 const auth_runtime = @import("core/auth/auth_runtime.zig");
@@ -21,6 +46,7 @@ const usage_host = @import("core/app/usage_host.zig");
 const credits_lookup = @import("core/app/credits_lookup.zig");
 const app_auth_runtime = @import("core/app/app_auth_runtime.zig");
 const app_entry_runtime = @import("core/app/app_entry_runtime.zig");
+const crash_panic = @import("core/app/crash_panic.zig");
 const app_input_runtime = @import("core/app/app_input_runtime.zig");
 const input_full_transcript_runtime = @import("core/app/input_full_transcript_runtime.zig");
 const input_submit_runtime = @import("core/app/input_submit_runtime.zig");
@@ -3657,6 +3683,10 @@ comptime {
 }
 
 pub fn main(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) callconv(.c) c_int {
+    // fx exports its own C main, so Zig's start code does not set up the signal
+    // stack or the segfault handler.
+    std.Thread.maybeAttachSignalStack();
+    std.debug.maybeEnableSegfaultHandler();
     mainC(c_argc, c_argv, c_envp) catch return 1;
     return 0;
 }
@@ -3666,6 +3696,8 @@ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !v
     const raw_env: RawEnviron = @ptrCast(c_envp);
     // Before any mode runs, since terminal helpers write under fx's folder too.
     try useFxHomeFromEnv(raw_env);
+    // A panic or segfault from here on saves its crash record for /trace.
+    if (crashHomeFromRaw(raw_env)) |home| crash_panic.prepare(home);
 
     if (comptime terminal_native_session.isSupported()) {
         if (terminal_native_session.isControlModeRaw(raw_args)) {
@@ -3711,6 +3743,14 @@ fn mainC(c_argc: c_int, c_argv: [*][*:0]c_char, c_envp: [*:null]?[*:0]c_char) !v
         exitFast(0);
     }
     try runNonBenchmark(raw_args, raw_env, cli_args);
+}
+
+/// The home folder the crash record is prepared under, read from the raw
+/// environment before fx's I/O is set up. Mirrors `io_mod.homeDir`.
+fn crashHomeFromRaw(raw_env: RawEnviron) ?[]const u8 {
+    const home = rawEnvValue(raw_env, "HOME") orelse return profile_paths.fxHomeParent();
+    if (!std.Io.Dir.path.isAbsolute(home)) return null;
+    return home;
 }
 
 /// `FX_HOME` replaces `~/.fx` for the whole process. A bad value stops
