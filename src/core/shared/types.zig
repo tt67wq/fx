@@ -1335,6 +1335,72 @@ pub const PersistedContextNote = struct {
     sources: []ContextNoteSource = &.{},
 };
 
+pub const SavedRuleCopy = struct {
+    path: []u8,
+    stamp: u64,
+    /// Null when fx knew only the file's stamp.
+    text: ?[]u8 = null,
+    /// The copy came from the gather that the instructions hold, and no turn
+    /// has checked it yet.
+    seeded: bool = false,
+};
+
+/// The project rules a conversation's instructions hold and the copy of each
+/// rule file the model holds, as a turn left them. A resumed conversation in
+/// the same workspace sends these instructions again and notes what changed
+/// since (ISSUE-68).
+pub const SavedSentRules = struct {
+    workspace_root: []u8,
+    /// The project-rules text of the instructions, empty when they held none.
+    instructions: []u8,
+    copies: []SavedRuleCopy = &.{},
+    /// The conversation's compactions before the turn gathered them: a
+    /// compaction gathers the rules again (D93), so only rules saved since
+    /// the newest one are restored.
+    compaction_count: usize = 0,
+};
+
+/// A copy of the rules with these parts. Caller owns the result; free it with
+/// `freeSavedSentRules`.
+pub fn dupeSavedSentRules(
+    alloc: std.mem.Allocator,
+    workspace_root_source: []const u8,
+    instructions_source: []const u8,
+    copies_source: []const SavedRuleCopy,
+    compaction_count: usize,
+) std.mem.Allocator.Error!SavedSentRules {
+    const workspace_root = try alloc.dupe(u8, workspace_root_source);
+    errdefer alloc.free(workspace_root);
+    const instructions = try alloc.dupe(u8, instructions_source);
+    errdefer alloc.free(instructions);
+    const copies = try alloc.alloc(SavedRuleCopy, copies_source.len);
+    var initialized: usize = 0;
+    errdefer {
+        for (copies[0..initialized]) |copy| freeSavedRuleCopy(alloc, copy);
+        alloc.free(copies);
+    }
+    for (copies_source, copies) |source, *copy| {
+        const path = try alloc.dupe(u8, source.path);
+        errdefer alloc.free(path);
+        const text: ?[]u8 = if (source.text) |value| try alloc.dupe(u8, value) else null;
+        copy.* = .{ .path = path, .stamp = source.stamp, .text = text, .seeded = source.seeded };
+        initialized += 1;
+    }
+    return .{ .workspace_root = workspace_root, .instructions = instructions, .copies = copies, .compaction_count = compaction_count };
+}
+
+pub fn freeSavedSentRules(alloc: std.mem.Allocator, saved: SavedSentRules) void {
+    for (saved.copies) |copy| freeSavedRuleCopy(alloc, copy);
+    alloc.free(saved.copies);
+    alloc.free(saved.instructions);
+    alloc.free(saved.workspace_root);
+}
+
+fn freeSavedRuleCopy(alloc: std.mem.Allocator, copy: SavedRuleCopy) void {
+    alloc.free(copy.path);
+    if (copy.text) |text| alloc.free(text);
+}
+
 pub const SteeringDelivery = enum(u8) { queued, applied, not_applied };
 
 pub const FileEvidence = struct {

@@ -17,6 +17,79 @@ pub const Limits = struct {
     pub const git_index_entries: u32 = 32;
 };
 
+pub const ContentSha256 = [std.crypto.hash.sha2.Sha256.digest_length]u8;
+
+pub const RootReference = union(enum) {
+    none,
+    active: ContentSha256,
+    unverified,
+    stale,
+};
+
+pub const ActiveRootRule = struct {
+    path: []const u8,
+    content_sha256: ContentSha256,
+    stamp: u64 = 0,
+};
+
+pub const OwnedActiveRootRule = struct {
+    path: []u8,
+    content_sha256: ContentSha256,
+    stamp: u64 = 0,
+
+    pub fn view(self: OwnedActiveRootRule) ActiveRootRule {
+        return .{
+            .path = self.path,
+            .content_sha256 = self.content_sha256,
+            .stamp = self.stamp,
+        };
+    }
+
+    pub fn dupe(self: OwnedActiveRootRule, alloc: Allocator) Allocator.Error!OwnedActiveRootRule {
+        const path = try alloc.dupe(u8, self.path);
+        return .{
+            .path = path,
+            .content_sha256 = self.content_sha256,
+            .stamp = self.stamp,
+        };
+    }
+
+    pub fn deinit(self: *OwnedActiveRootRule, alloc: Allocator) void {
+        alloc.free(self.path);
+        self.* = undefined;
+    }
+};
+
+/// The stamp (`InstructionFiles.sourceStamp`) of a rule file a selection
+/// delivered, taken before fx read it, so an edit made during the read still
+/// shows as a change later. A host file's stamp is a read of its own, so the
+/// gather keeps the text it sent instead, with stamp 0. Owns `path` and `text`.
+pub const RuleStamp = struct {
+    path: []u8,
+    stamp: u64,
+    text: ?[]u8 = null,
+};
+
+/// The copy of a rule file that a conversation holds. Borrowed.
+pub const HeldRule = struct {
+    path: []const u8,
+    /// The file's stamp when fx read the copy, or 0 when the file did not exist.
+    stamp: u64,
+    /// The text fx sent, or null when fx knows only the stamp or root reference.
+    text: ?[]const u8,
+    content_sha256: ?ContentSha256 = null,
+    root_ref: RootReference = .none,
+};
+
+/// A rule file's text as fx read it now. Owns `path` and `text`.
+pub const RuleCopy = struct {
+    path: []u8,
+    stamp: u64,
+    text: ?[]u8 = null,
+    content_sha256: ?ContentSha256 = null,
+    root_ref: RootReference = .none,
+};
+
 pub const ProviderError = Allocator.Error || error{
     NoSpaceLeft,
     WriteFailed,
