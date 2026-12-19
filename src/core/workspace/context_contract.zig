@@ -1163,3 +1163,32 @@ test "an instruction file's stamp follows a symlink to its rules and reads a hos
     try std.testing.expectEqual(@as(u64, 0), host.sourceStamp(alloc, "/host/work/sub/AGENTS.md"));
     try std.testing.expectEqual(@as(u64, 0), (InstructionFiles{ .host_unreadable = {} }).sourceStamp(alloc, link));
 }
+
+
+test "a changed rule file yields a diff note covering its source (ISSUE-68)" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Host = struct {
+        var text: []const u8 = "line one\nline two\n";
+        fn read(read_alloc: Allocator, path: []const u8, max_bytes: usize) InstructionFileError!?InstructionFile {
+            if (!std.mem.eql(u8, path, "/host/work/AGENTS.md")) return null;
+            return .{ .bytes = try read_alloc.dupe(u8, text[0..@min(text.len, max_bytes)]), .total_bytes = text.len };
+        }
+    };
+    const files: InstructionFiles = .{ .host = .{
+        .home = "/host",
+        .reader = .{ .read_fn = Host.read, .max_read_bytes = 1024 },
+    } };
+    const registry: Registry = .{ .default_provider = empty_provider, .instruction_files = files };
+    const held = [_]HeldRule{.{ .path = "/host/work/AGENTS.md", .stamp = 1, .text = "line one\n" }};
+    Host.text = "line one\nline two changed\n";
+    var updates = try registry.selectDefaultRuleUpdates(arena, .{
+        .workspace_root = "/host/work",
+        .held = &held,
+    });
+    defer updates.deinit(arena);
+    try std.testing.expect(updates.content != null);
+    try std.testing.expect(updates.note_sources.len >= 1);
+    try std.testing.expectEqualStrings("/host/work/AGENTS.md", updates.note_sources[0].path);
+}
