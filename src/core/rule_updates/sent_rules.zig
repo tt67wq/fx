@@ -38,6 +38,202 @@ pub const SentRules = struct {
     active_root: ?context_contract.OwnedActiveRootRule = null,
     /// `take` gathered these rules and no turn has saved them yet.
     unsaved: bool = false,
+
+    pub fn clear(self: *SentRules, alloc: Allocator) void {
+        if (self.instructions) |text| alloc.free(text);
+        for (self.copies.items) |copy| copy.deinit(alloc);
+        self.copies.deinit(alloc);
+        if (self.active_root) |*root| root.deinit(alloc);
+        self.* = .{};
+    }
+
+    /// Keeps `text` as the instructions' project rules, and starts the
+    /// copies from what the gather recorded: each file's stamp, or for a host
+    /// file the text it sent. Copies `text`, `active_root`, and the entries.
+    pub fn take(
+        self: *SentRules,
+        alloc: Allocator,
+        text: []const u8,
+        stamps: []const context_contract.RuleStamp,
+        active_root: ?context_contract.ActiveRootRule,
+    ) Allocator.Error!void {
+        self.clear(alloc);
+        errdefer self.clear(alloc);
+        self.instructions = try alloc.dupe(u8, text);
+        if (text.len > 0) {
+            if (active_root) |root| {
+                const root_path = try alloc.dupe(u8, root.path);
+                self.active_root = .{
+                    .path = root_path,
+                    .content_sha256 = root.content_sha256,
+                    .stamp = root.stamp,
+                };
+            }
+        }
+        for (stamps) |entry| {
+            const root_digest = if (self.active_root) |root|
+                (if (std.mem.eql(u8, entry.path, root.path)) root.content_sha256 else null)
+            else
+                null;
+            try self.putFull(alloc, entry.path, entry.stamp, entry.text, root_digest, .none);
+            self.copies.items[self.index(entry.path).?].seeded = true;
+        }
+        self.unsaved = true;
+    }
+
+    /// Starts from rules a turn saved: the same instructions and copies.
+    /// Copies its input.
+    pub fn restore(self: *SentRules, alloc: Allocator, from: types.SavedSentRules) Allocator.Error!void {
+        self.clear(alloc);
+        errdefer self.clear(alloc);
+        self.instructions = try alloc.dupe(u8, from.instructions);
+        for (from.copies) |copy| {
+            try self.put(alloc, copy.path, copy.stamp, copy.text);
+            self.copies.items[self.index(copy.path).?].seeded = copy.seeded;
+        }
+    }
+
+    /// The model got each file a saved note names, at the note's stamp, after
+    /// these rules were saved; fx keeps no text for it. A stamp of 0 says
+    /// the file is gone.
+    pub fn notedAll(self: *SentRules, alloc: Allocator, notes: []const types.PersistedContextNote) Allocator.Error!void {
+        for (notes) |note| for (note.sources) |source| try self.put(alloc, source.path, source.stamp, null);
+    }
+
+    /// These rules as a turn saves them, with `workspace_root` and the
+    /// conversation's `compaction_count`. Allocated in `arena`.
+    pub fn saved(self: *const SentRules, arena: Allocator, workspace_root: []const u8, compaction_count: usize) Allocator.Error!types.SavedSentRules {
+        const copies = try arena.alloc(types.SavedRuleCopy, self.copies.items.len);
+        for (self.copies.items, copies) |copy, *entry| {
+            entry.* = .{
+                .path = try arena.dupe(u8, copy.path),
+                .stamp = copy.stamp,
+                .text = if (copy.text) |text| try arena.dupe(u8, text) else null,
+                .seeded = copy.seeded,
+            };
+        }
+        return .{
+            .workspace_root = try arena.dupe(u8, workspace_root),
+            .instructions = try arena.dupe(u8, self.instructions orelse ""),
+            .copies = copies,
+            .compaction_count = compaction_count,
+        };
+    }
+
+    /// Only reuse a fresh digest for the exact root version the session saved.
+    pub fn matchRestoredRoot(self: *SentRules, alloc: Allocator, root: context_contract.ActiveRootRule) Allocator.Error!void {
+        if (self.active_root != null or root.stamp == 0) return;
+        const at = self.index(root.path) orelse return;
+        const copy = &self.copies.items[at];
+        if (!copy.seeded or copy.stamp != root.stamp) return;
+        const path = try alloc.dupe(u8, root.path);
+        self.active_root = .{ .path = path, .stamp = root.stamp, .content_sha256 = root.content_sha256 };
+        copy.content_sha256 = root.content_sha256;
+    }
+
+    pub fn activeRoot(self: *const SentRules) ?context_contract.ActiveRootRule {
+        const root = self.active_root orelse return null;
+        return root.view();
+    }
+
+    pub fn holds(self: *const SentRules, path: []const u8) bool {
+        return self.index(path) != null;
+    }
+
+    pub fn isSeed(self: *const SentRules, path: []const u8) bool {
+        const at = self.index(path) orelse return false;
+        return self.copies.items[at].seeded;
+    }
+
+    /// Sets the copy of `path`, replacing any earlier one. Copies its inputs.
+    pub fn put(self: *SentRules, alloc: Allocator, path: []const u8, stamp: u64, text: ?[]const u8) Allocator.Error!void {
+        try self.putFull(alloc, path, stamp, text, null, .none);
+    }
+
+    pub fn putCopy(self: *SentRules, alloc: Allocator, copy: context_contract.RuleCopy) Allocator.Error!void {
+        try self.putFull(alloc, copy.path, copy.stamp, copy.text, copy.content_sha256, copy.root_ref);
+        if (self.active_root) |*root| {
+            if (std.mem.eql(u8, root.path, copy.path)) {
+                if (copy.text) |text| {
+                    if (text.len > 0) {
+                        if (copy.content_sha256) |digest| {
+                            root.content_sha256 = digest;
+                            root.stamp = copy.stamp;
+                            return;
+                        }
+                    }
+                }
+                root.deinit(alloc);
+                self.active_root = null;
+            }
+        }
+    }
+
+    fn putFull(
+        self: *SentRules,
+        alloc: Allocator,
+        path: []const u8,
+        stamp: u64,
+        text: ?[]const u8,
+        content_sha256: ?context_contract.ContentSha256,
+        root_ref: context_contract.RootReference,
+    ) Allocator.Error!void {
+        const owned_text: ?[]u8 = if (text) |value| try alloc.dupe(u8, value) else null;
+        errdefer if (owned_text) |value| alloc.free(value);
+        if (self.index(path)) |at| {
+            const copy = &self.copies.items[at];
+            if (copy.text) |old| alloc.free(old);
+            copy.stamp = stamp;
+            copy.text = owned_text;
+            copy.content_sha256 = content_sha256;
+            copy.root_ref = root_ref;
+            copy.seeded = false;
+            return;
+        }
+        const owned_path = try alloc.dupe(u8, path);
+        errdefer alloc.free(owned_path);
+        try self.copies.append(alloc, .{
+            .path = owned_path,
+            .stamp = stamp,
+            .text = owned_text,
+            .content_sha256 = content_sha256,
+            .root_ref = root_ref,
+        });
+    }
+
+    pub fn remove(self: *SentRules, alloc: Allocator, path: []const u8) void {
+        if (self.active_root) |*root| {
+            if (std.mem.eql(u8, root.path, path)) {
+                root.deinit(alloc);
+                self.active_root = null;
+            }
+        }
+        const at = self.index(path) orelse return;
+        self.copies.orderedRemove(at).deinit(alloc);
+    }
+
+    /// The copies as the provider takes them, borrowed from this state, in
+    /// `arena`.
+    pub fn held(self: *const SentRules, arena: Allocator) Allocator.Error![]context_contract.HeldRule {
+        const result = try arena.alloc(context_contract.HeldRule, self.copies.items.len);
+        for (self.copies.items, result) |copy, *entry| {
+            entry.* = .{
+                .path = copy.path,
+                .stamp = copy.stamp,
+                .text = copy.text,
+                .content_sha256 = copy.content_sha256,
+                .root_ref = copy.root_ref,
+            };
+        }
+        return result;
+    }
+
+    fn index(self: *const SentRules, path: []const u8) ?usize {
+        for (self.copies.items, 0..) |copy, at| {
+            if (std.mem.eql(u8, copy.path, path)) return at;
+        }
+        return null;
+    }
 };
 
 test "take starts copies from stamps, put replaces a copy, and remove drops it" {
