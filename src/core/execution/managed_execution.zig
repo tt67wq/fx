@@ -1226,7 +1226,9 @@ pub const Runtime = struct {
         errdefer if (output_file) |value| alloc.free(value);
         const body_owned = try body.toOwnedSlice(alloc);
         if (final) {
-            watch.buffer.deinit(alloc);
+            // Free with the allocator that filled the buffer (Entry.runtime.alloc),
+            // not the caller-supplied one, so a future caller cannot cross-free.
+            watch.buffer.deinit(self.alloc);
             entry.watch = null;
             _ = self.watch_count.fetchSub(1, .monotonic);
         }
