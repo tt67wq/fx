@@ -125,6 +125,16 @@ test "assistant presentation event clone owns nested payloads" {
     try std.testing.expect((Event{ .table = table }).requiresTextDrain());
     try std.testing.expect(@as(Event, .thematic_rule).requiresTextDrain());
     try std.testing.expectEqual(@as(usize, 1), @as(Event, .thematic_rule).retainedByteCount());
+    // ISSUE-55: reasoning delta rides the presentation pipeline as a dim block.
+    // It must wait for earlier text to drain (like .table) so the thinking block
+    // never interleaves with unfinished assistant prose.
+    try std.testing.expect((Event{ .reasoning = @constCast("thinking") }).requiresTextDrain());
+    try std.testing.expectEqual(@as(usize, 8), (Event{ .reasoning = @constCast("thinking") }).retainedByteCount());
+    var reasoning_source = [_]u8{ 't', 'h', 'i', 'n', 'k' };
+    const reasoning_event = try (Event{ .reasoning = &reasoning_source }).clone(alloc);
+    defer reasoning_event.deinit(alloc);
+    reasoning_source[0] = 'X';
+    try std.testing.expectEqualStrings("think", reasoning_event.reasoning);
 }
 
 const isPipeLine = bp.isPipeLine;
