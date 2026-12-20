@@ -253,6 +253,8 @@ pub fn onStreamReasoningChunk(ctx: *anyopaque, chunk: []const u8) void {
     const stream_ctx: *StreamChunkContext = @ptrCast(@alignCast(ctx));
     stream_ctx.markModelOutput();
     stream_ctx.streamed_output_bytes += chunk.len;
+    // ISSUE-55 tier A: zero-risk diagnostic so a traced run shows reasoning flowing.
+    debug_trace.logf("agent", "reasoning chunk bytes={d} preview={s}", .{ chunk.len, debug_trace.preview(chunk, 80) });
     publishTurnPhase(stream_ctx, .thinking);
     if (stream_ctx.token_progress) |progress| {
         pushTokenProgressUpdate(stream_ctx, progress.consumeReasoning(chunk)) catch |err| {
@@ -2004,6 +2006,40 @@ test "stream callbacks publish absolute raw output token progress" {
     try std.testing.expectEqual(expected_output.estimate(), latest.output_tokens);
     try std.testing.expect(!latest.input_exact);
     try std.testing.expect(!latest.output_exact);
+}
+
+test "reasoning chunk emits a debug trace preview (ISSUE-55 tier A)" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(root);
+    const path = try std.Io.Dir.path.resolveAlloc(alloc, &.{ root, "reasoning-trace.log" });
+    defer alloc.free(path);
+
+    debug_trace.resetForTest();
+    defer debug_trace.resetForTest();
+    try debug_trace.configureForTest(alloc, path);
+
+    var capture = StreamCapture{};
+    defer capture.deinit(alloc);
+    var hook_set = capture.hooks();
+    var stream_ctx = StreamChunkContext{
+        .hooks = &hook_set,
+        .turn_id = 7,
+        .step_id = 11,
+        .alloc = alloc,
+    };
+    defer stream_ctx.deinit();
+
+    onStreamReasoningChunk(&stream_ctx, "thinking about the problem");
+
+    var file = try std.Io.Dir.cwd().openFile(io_mod.getIo(), path, .{});
+    defer file.close(io_mod.getIo());
+    const trace = try io_mod.readFileToEnd(alloc, &file, 1 << 20);
+    defer alloc.free(trace);
+    try std.testing.expect(std.mem.find(u8, trace, "reasoning chunk") != null);
+    try std.testing.expect(std.mem.find(u8, trace, "thinking about the problem") != null);
 }
 
 test "streamed presentation suppresses callback-time failures" {
