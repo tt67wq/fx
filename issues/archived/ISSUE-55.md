@@ -1,6 +1,6 @@
 # ISSUE-55: TUI 展示模型 thinking/reasoning 过程
 
-状态: deferred（2026-12-11 T-55 讨论轮裁决：方案就绪暂缓实现，等重开条件；裁决书 .agents/tasks/T-55-ruling.md）
+状态：closed（最小版已落地，2026-12-20）
 
 2026-12-12 复查：reasoning 命中率 167/1516 ≈ 11%（7 天窗，回放含 reasoning 的 assistant 条数口径），未到 30% 重开线。qwen4-max thinking 已开启（ISSUE-56），新样本会继续涨，下周再统计。
 优先级: P2（用户可感知功能，建议 opt-in 默认关）
@@ -87,4 +87,16 @@ reasoning 内容已经流过 fx 的全链路，但用户看不到：协议层解
 **A 档 debug_trace 埋点已落地**（commit 1f300a197e）：onStreamReasoningChunk 内 logf reasoning chunk preview（bounded 80 字节），零 UI 风险。TDD 红→绿（单测 26pass 全新缓存强制重跑），assistant_stream 相关 338 测试全绿 0 fail，reasoning e2e 5pass 无回归，真机 fake-gateway + FX_TRACE_LOG 坐实 trace 含 reasoning chunk preview。fmt/boundary/surface 全 EXIT=0。
 
 **最小版实现待用户拍板**：~345 行方案就绪（正方 proposal 接线图/红测清单），重开条件①达标可开工。真机验收模型须用产 reasoning 的模型（当前 qwen4-max efforts 被 magpie 周期性 strip，见 ISSUE-56/upstream #9896）。
+
+## 落地记录（2026-12-20，closed）
+
+最小版实现合入 main 201640e187（cherry-pick fx-pi1 fe9fa3b6d），推双远端。流式 inline dim 块 + show_thinking profile 布尔（默认关）+ 零持久化零新键位。
+
+**三签齐**：①conductor 亲跑窄跑 acceptance EXIT=0（全新缓存）②worker e2e 5/5 + 全量 10499/10507 零新增失败（唯一 history_snapshot base e275d330c9 同样崩溃，预存 load-flaky 正交）③fx-pi2 独立评审 pass sha=fe9fa3b6d（mutation 反证测试有牙、两独立 worktree 全量亲跑、真机 dim 样式复核 marker_count=1）。
+
+**真机 conductor 亲驱**：main binary build EXIT=0，e2e tui-thinking-display 5 pass 0 fail EXIT=0（off 零渲染/on 单 dim 块/Ctrl+O 可见/resume 不显示/signature-only 零渲染），config get show_thinking 默认 false。
+
+**裁决三硬约束全过**：delta dupe 单 entry 生长（mutation if(false)→resize 红测立即 FAILED）；.thinking 相位 resize 几何（width matrix + tiny heights + 帽 trim 回退）；密文/签名绝不渲染（reasoning_details 只进 replay envelope 不进 delta 流，第 5 e2e 断言）。
+
+**非阻断观察**（评审 N1-N3）：hasLegacyWorkspacePreferences 不列新键属正常；reasoning_display App 级单缓冲 happy path 无并发（subagent 不赋值 hook）；O(n) dim 包裹受 256KiB 帽约束。第二档（持久化/折叠/pretty-print/flag/perf 升级）仍列不做。
 
