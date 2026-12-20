@@ -79,3 +79,12 @@ reasoning 内容已经流过 fx 的全链路，但用户看不到：协议层解
 3. 不看 thinking 无法判断模型跑偏的具体事故
 
 可选立即项（待拍板）：A 档 debug_trace 2 行（onStreamReasoningChunk 内 logf preview），零风险攒使用数据。
+
+## 复测与 A 档落地（2026-12-20）
+
+**重开条件①已触发**：合并会话分析 round 复测最近 20 session reasoning 命中率，session 级 6/20 = 30%（≥30% 重开线），assistant 条数级 650/664 = 97%。qwen4-max thinking 开启后（12-17~12-20）reasoning 大量产出，远超 12-12 记录的 5%。口径：扫 assistant 事件 provider_replay.parts_json 的 reasoning_content 非空。脚本 ~/.fx/scripts/session_analysis_round.py。
+
+**A 档 debug_trace 埋点已落地**（commit 1f300a197e）：onStreamReasoningChunk 内 logf reasoning chunk preview（bounded 80 字节），零 UI 风险。TDD 红→绿（单测 26pass 全新缓存强制重跑），assistant_stream 相关 338 测试全绿 0 fail，reasoning e2e 5pass 无回归，真机 fake-gateway + FX_TRACE_LOG 坐实 trace 含 reasoning chunk preview。fmt/boundary/surface 全 EXIT=0。
+
+**最小版实现待用户拍板**：~345 行方案就绪（正方 proposal 接线图/红测清单），重开条件①达标可开工。真机验收模型须用产 reasoning 的模型（当前 qwen4-max efforts 被 magpie 周期性 strip，见 ISSUE-56/upstream #9896）。
+
