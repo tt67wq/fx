@@ -39,6 +39,10 @@ pub const Event = union(enum) {
     /// what it showed of the attempt when it still can, and otherwise shows
     /// this line after it.
     attempt_restart: []u8,
+    /// One streamed chunk of the model's thinking (ISSUE-55). Display-only:
+    /// it waits for earlier text to drain, then grows one replaceable dim
+    /// block. It never enters the session log or any model-facing record.
+    reasoning: []u8,
 
     pub fn clone(self: Event, alloc: Allocator) Allocator.Error!Event {
         return switch (self) {
@@ -48,13 +52,14 @@ pub const Event = union(enum) {
             .thematic_rule => .thematic_rule,
             .attempt_start => .attempt_start,
             .attempt_restart => |text| .{ .attempt_restart = try alloc.dupe(u8, text) },
+            .reasoning => |delta| .{ .reasoning = try alloc.dupe(u8, delta) },
         };
     }
 
     pub fn requiresTextDrain(self: Event) bool {
         return switch (self) {
             .text, .attempt_restart => false,
-            .table, .code_block, .thematic_rule, .attempt_start => true,
+            .table, .code_block, .thematic_rule, .attempt_start, .reasoning => true,
         };
     }
 
@@ -72,6 +77,7 @@ pub const Event = union(enum) {
             .code_block => |block| block.language.len +| block.code.len,
             .thematic_rule, .attempt_start => 1,
             .attempt_restart => |text| text.len,
+            .reasoning => |delta| delta.len,
         };
     }
 
@@ -82,6 +88,7 @@ pub const Event = union(enum) {
             .code_block => |*block| block.deinit(alloc),
             .thematic_rule, .attempt_start => {},
             .attempt_restart => |text| alloc.free(text),
+            .reasoning => |delta| alloc.free(delta),
         }
         self.* = undefined;
     }
@@ -131,7 +138,7 @@ test "assistant presentation event clone owns nested payloads" {
     try std.testing.expect((Event{ .reasoning = @constCast("thinking") }).requiresTextDrain());
     try std.testing.expectEqual(@as(usize, 8), (Event{ .reasoning = @constCast("thinking") }).retainedByteCount());
     var reasoning_source = [_]u8{ 't', 'h', 'i', 'n', 'k' };
-    const reasoning_event = try (Event{ .reasoning = &reasoning_source }).clone(alloc);
+    var reasoning_event = try (Event{ .reasoning = &reasoning_source }).clone(alloc);
     defer reasoning_event.deinit(alloc);
     reasoning_source[0] = 'X';
     try std.testing.expectEqualStrings("think", reasoning_event.reasoning);

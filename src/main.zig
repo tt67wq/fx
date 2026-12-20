@@ -595,6 +595,12 @@ const App = struct {
     watch_last_poll_ms: i64 = 0,
     shell: TranscriptRuntime = .{},
     pacer: assistant_pacer.AssistantPacer = .{},
+    /// Resolved `show_thinking` preference: stream the model's thinking as
+    /// a dim transcript block while it arrives. Display-only; never saved.
+    show_thinking: bool = false,
+    /// ISSUE-55 display-only thinking accumulation for the replaceable
+    /// transcript block. Pure presentation state; never persisted.
+    reasoning_display: app_worker_runtime.ReasoningDisplay = .{},
 
     terminal_client: terminal_client_runtime.Runtime = .{},
 
@@ -1042,6 +1048,7 @@ const App = struct {
         AgentsAppRuntime.deinitChildren(self);
         self.instances.deinit(self.alloc);
         self.pacer.deinit(self.alloc);
+        self.reasoning_display.deinit(self.alloc);
         main_agent.session_title.deinit(self.alloc);
         SessionAppRuntime.deinitPersistence(self, main_agent);
         self.provider_selection.deinit();
@@ -3499,6 +3506,7 @@ const App = struct {
         try WorkerAppRuntime.tickWithinBudget(self, agent, handlers, app_worker_runtime.interactive_drain_budget_ns);
         const now_ns = io_mod.nanoTimestamp();
         if (!agent.approval_prompt.isActive() and !agent.question_prompt.isActive() and !self.auth.apiKeyEntryActive()) {
+            try app_worker_runtime.flushReasoningDisplay(self);
             try self.pacer.tick(self.alloc, now_ns, self.pacerCallbacks());
         } else {
             self.pacer.pause(now_ns);

@@ -131,6 +131,9 @@ pub const RawEntryClass = enum {
     question_resolution,
     turn_cancellation,
     subagent_status,
+    /// One growing dim block of streamed model thinking (ISSUE-55).
+    /// Display-only; never persisted.
+    reasoning,
     unknown_raw,
 };
 
@@ -203,6 +206,9 @@ pub fn blockKindForRawClass(class: RawEntryClass) TranscriptBlockKind {
         .question_resolution => .cancel_notice,
         .turn_cancellation => .cancel_notice,
         .subagent_status => .subagent_status,
+        // Thinking shares the turn-summary block geometry; it must not take
+        // the cancel-notice tail special case in the painter.
+        .reasoning => .turn_summary,
         .unknown_raw => .unknown_raw,
     };
 }
@@ -262,6 +268,7 @@ pub fn entryClassForEntry(entry: TranscriptEntry) TranscriptEntryClass {
             .question_resolution => .cancel_notice,
             .turn_cancellation => .cancel_notice,
             .subagent_status => .subagent_status,
+            .reasoning => .turn_summary,
             .unknown_raw => .unknown_raw,
         },
     };

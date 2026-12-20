@@ -357,6 +357,7 @@ pub fn Bindings(comptime App: type) type {
                 .propagate_grant = agentPropagateGrant,
                 .push_event = agentPushEvent,
                 .push_text = agentPushText,
+                .push_reasoning_delta = agentPushReasoningDelta,
                 .push_tool_lifecycle = agentPushToolLifecycle,
                 .push_diff_block = agentPushDiffBlock,
                 .push_system_notice = agentPushSystemNotice,
@@ -466,6 +467,7 @@ pub fn Bindings(comptime App: type) type {
                 .write_user_prompt = workerBridgeWriteUserPrompt,
                 .write_user_prompt_with_skill_bindings = workerBridgeWriteUserPromptWithSkillBindings,
                 .append_text = workerBridgeAppendText,
+                .append_reasoning = workerBridgeAppendReasoning,
                 .append_table = workerBridgeAppendTable,
                 .append_code_block = workerBridgeAppendCodeBlock,
                 .append_thematic_rule = workerBridgeAppendThematicRule,
@@ -1255,6 +1257,17 @@ pub fn Bindings(comptime App: type) type {
             }
         }
 
+        fn agentPushReasoningDelta(ctx: *anyopaque, delta: []const u8) !void {
+            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
+            const app = appOf(agent);
+            // ISSUE-55: opt-in display. Off drops the delta before any queue
+            // or allocation work; ask/print hosts never assign this hook.
+            if (comptime @hasField(App, "show_thinking")) {
+                if (!app.show_thinking) return;
+            } else return;
+            try app_worker_runtime.Runtime(App).pushReasoningDelta(app, agent, delta);
+        }
+
         fn agentPushTable(ctx: *anyopaque, table: assistant_presentation.TablePayload) !void {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
@@ -1428,6 +1441,7 @@ pub fn Bindings(comptime App: type) type {
         fn workerBridgeWriteUserPrompt(ctx: *anyopaque, prompt: types.UserTurn) !void {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
+            app_worker_runtime.resetReasoningDisplay(app);
             try app.writeUserPromptCard(agent, prompt);
         }
 
@@ -1439,6 +1453,7 @@ pub fn Bindings(comptime App: type) type {
         ) !void {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
+            app_worker_runtime.resetReasoningDisplay(app);
             if (comptime @hasDecl(App, "writeUserPromptCardWithSkillBindings")) {
                 try app.writeUserPromptCardWithSkillBindings(agent, prompt, skill_bindings, skill_display_spans);
             } else {
@@ -1450,6 +1465,14 @@ pub fn Bindings(comptime App: type) type {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
             try app.pacer.enqueue(app.alloc, text);
+        }
+
+        fn workerBridgeAppendReasoning(ctx: *anyopaque, delta: []const u8) !void {
+            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
+            const app = appOf(agent);
+            if (comptime @hasField(App, "reasoning_display")) {
+                try app.reasoning_display.append(app.alloc, delta);
+            }
         }
 
         fn workerBridgeAppendTable(ctx: *anyopaque, table: assistant_presentation.TablePayload) !void {
@@ -1493,6 +1516,8 @@ pub fn Bindings(comptime App: type) type {
         fn workerBridgeDrainAssistantText(ctx: *anyopaque) !app_worker_runtime.AssistantTextDrainResult {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
+            // Thinking shows before the prose that follows it.
+            try app_worker_runtime.flushReasoningDisplay(app);
             try app.pacer.flushPresentationAtBoundary(
                 app.alloc,
                 io_mod.nanoTimestamp(),
@@ -1648,7 +1673,7 @@ const FakeWorker = struct {
             switch (event) {
                 .assistant_presentation => |presentation| switch (presentation) {
                     .table, .code_block => return error.TestSemanticPresentationPublicationFailure,
-                    .text, .thematic_rule, .attempt_start, .attempt_restart => {},
+                    .text, .thematic_rule, .attempt_start, .attempt_restart, .reasoning => {},
                 },
                 else => {},
             }

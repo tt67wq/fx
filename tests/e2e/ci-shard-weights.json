@@ -76,5 +76,6 @@
   { "file": "codemode-admission.test.ts", "weight": 4 },
   { "file": "codemode-output.test.ts", "weight": 3 },
   { "file": "codemode-cancel.test.ts", "weight": 2 },
-  { "file": "mcp-mrtr.test.ts", "weight": 2 }
+  { "file": "mcp-mrtr.test.ts", "weight": 2 },
+  { "file": "tui-thinking-display.test.ts", "weight": 4 }
 ]

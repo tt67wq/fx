@@ -2800,7 +2800,7 @@ fn finalizedPublicationEntry(self: anytype, next: anytype, entry: TranscriptEntr
     return switch (entry) {
         .raw_bytes => |raw| !raw.inline_hidden and !raw.lifecycle_pinned and switch (raw.class) {
             .tool_status, .command_output, .subagent_status, .welcome => false,
-            .turn_summary, .diff_block, .question_resolution, .turn_cancellation, .unknown_raw => true,
+            .turn_summary, .diff_block, .question_resolution, .turn_cancellation, .reasoning, .unknown_raw => true,
         },
         .semantic_notice => |notice| !notice.inline_hidden and !notice.pending_replacement,
         .assistant_turn => |assistant| !assistant.inline_hidden and
@@ -3015,6 +3015,7 @@ fn themeOwnsRawEntry(class: RawEntryClass) bool {
         .question_resolution,
         .turn_cancellation,
         .subagent_status,
+        .reasoning,
         => true,
         .command_output, .unknown_raw => false,
     };
@@ -3396,6 +3397,21 @@ test "appendCappedWithinCapacity oversized newline tail can retain less than cap
     try std.testing.expectEqual(expected_retained_len, appended);
     try std.testing.expectEqual(expected_retained_len, list.items.len);
     try std.testing.expect(list.items.len < cap);
+}
+
+test "appendCappedWithinCapacity flips replaceable when the trim straddles the span" {
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(std.testing.allocator);
+    var replaceable = true;
+    var replaceable_start: usize = 5;
+
+    try list.appendSlice(std.testing.allocator, "0123456789\n");
+    // ISSUE-55: the cut advances to the next newline past the replaceable
+    // span's start, so the span can no longer be replaced in place.
+    _ = try appendCappedWithinCapacity(&list, std.testing.allocator, "abcdefgh", 12, &replaceable, &replaceable_start);
+    try std.testing.expect(!replaceable);
+    try std.testing.expectEqual(@as(usize, 0), replaceable_start);
+    try std.testing.expectEqualStrings("abcdefgh", list.items);
 }
 
 test "refreshFoldedCommandSummaryIndices uses final preparation indices" {

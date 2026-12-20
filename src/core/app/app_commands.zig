@@ -3380,6 +3380,7 @@ pub fn settingsCatalogSnapshot(app: anytype) settings_catalog.Snapshot {
     if (comptime @hasField(App, "shell") and @hasField(@TypeOf(app.shell), "collapse_tool_calls")) {
         snapshot.collapse_tool_calls = app.shell.collapse_tool_calls;
     }
+    if (comptime @hasField(App, "show_thinking")) snapshot.show_thinking = app.show_thinking;
     if (comptime @hasField(App, "statusline_context")) snapshot.statusline_context = app.statusline_context;
     if (comptime @hasField(App, "statusline_session")) snapshot.statusline_session = app.statusline_session;
     if (comptime @hasField(App, "session_title_generation")) snapshot.session_titles = app.session_title_generation;
@@ -3454,6 +3455,21 @@ pub fn applySettingsCatalogChange(app: anytype, change: settings_catalog.Change)
                 app,
                 "collapse tool calls",
                 .{ .collapse_tool_calls = enabled },
+                runtime_changed,
+            );
+        },
+        .show_thinking => {
+            const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
+            const ChangeApp = @TypeOf(app.*);
+            const current = if (comptime @hasField(ChangeApp, "show_thinking")) app.show_thinking else false;
+            const runtime_changed = enabled != current;
+            if (comptime @hasField(ChangeApp, "show_thinking")) {
+                if (runtime_changed) app.show_thinking = enabled;
+            }
+            try persistUserPreferences(
+                app,
+                "show thinking",
+                .{ .show_thinking = enabled },
                 runtime_changed,
             );
         },

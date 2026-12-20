@@ -15,6 +15,7 @@ const usage = @import("../usage/usage.zig");
 const workspace_access = @import("../core/workspace/workspace_access.zig");
 const types = @import("../core/shared/types.zig");
 const assistant_presentation = @import("../core/agent/assistant_presentation.zig");
+const app_worker_runtime = @import("../core/app/app_worker_runtime.zig");
 const builtin_commands = @import("../builtins/commands.zig");
 
 const surface_frame = @import("footer/surface_frame.zig");
@@ -8112,6 +8113,157 @@ test "transcript capacity stable across appendReplaceableTranscriptLine" {
 
 test "transcript capacity stable across replaceTrailingTranscriptLine" {
     try assertCapacityInvariantUnderWrites(.replace_trailing);
+}
+
+fn harnessReasoningSink(h: *Harness) app_worker_runtime.ReasoningDisplay.Sink {
+    const Thunks = struct {
+        fn replace(ctx: *anyopaque, text: []const u8) anyerror!bool {
+            const host: *Harness = @ptrCast(@alignCast(ctx));
+            return host.shell.replaceTrailingTranscriptLine(host.alloc, &host.metrics, text);
+        }
+        fn appendBlock(ctx: *anyopaque, text: []const u8) anyerror!void {
+            const host: *Harness = @ptrCast(@alignCast(ctx));
+            _ = try host.shell.appendReplaceableTranscriptLineClassified(host.alloc, &host.metrics, text, .reasoning);
+        }
+    };
+    return .{ .ctx = h, .replace = Thunks.replace, .append_block = Thunks.appendBlock };
+}
+
+fn countReasoningEntries(h: *const Harness) usize {
+    var count: usize = 0;
+    for (h.shell.notebook.entries.items) |entry| {
+        if (entry == .raw_bytes and entry.raw_bytes.class == .reasoning) count += 1;
+    }
+    return count;
+}
+
+test "streaming reasoning block stays one replaceable entry across the VT width matrix" {
+    var h = try Harness.init(std.testing.allocator, 80, 24, 4);
+    defer h.deinit();
+    try h.shell.initViewport(&h.metrics, 5);
+
+    // ISSUE-55: thinking streams before attempt_start, while the footer still
+    // shows the thinking spinner. The growing block must stay one entry.
+    var display: app_worker_runtime.ReasoningDisplay = .{};
+    defer display.deinit(h.alloc);
+    const sink = harnessReasoningSink(&h);
+
+    try display.append(h.alloc, "pondering alpha\n");
+    try display.flush(h.alloc, sink);
+    try h.renderTranscriptFrameIfDirty();
+    try h.flush();
+    const entry_id = h.shell.replaceableEntryId().?;
+    try std.testing.expectEqual(@as(usize, 1), countReasoningEntries(&h));
+
+    const steps = [_]struct { cols: u16, delta: []const u8 }{
+        .{ .cols = 20, .delta = "pondering beta\n" },
+        .{ .cols = 40, .delta = "pondering gamma\n" },
+        .{ .cols = 120, .delta = "pondering delta" },
+        .{ .cols = 80, .delta = "" },
+    };
+    for (steps) |step| {
+        if (step.delta.len > 0) {
+            try display.append(h.alloc, step.delta);
+            try display.flush(h.alloc, sink);
+        }
+        try h.driveResize(step.cols, 24, 4, true);
+        try h.renderTranscriptFrameIfDirty();
+        try h.flush();
+        try std.testing.expectEqual(entry_id, h.shell.replaceableEntryId().?);
+        try std.testing.expectEqual(@as(usize, 1), countReasoningEntries(&h));
+        try std.testing.expect((try countGridOccurrences(&h, "pondering alpha")) <= 1);
+        try std.testing.expect((try countGridOccurrences(&h, "pondering beta")) <= 1);
+    }
+
+    try expectGridContains(&h, "pondering alpha");
+    try expectGridContains(&h, "pondering delta");
+    try std.testing.expectEqual(@as(usize, 1), countGridOccurrences(&h, "pondering beta"));
+    try std.testing.expectEqual(@as(usize, 1), countGridOccurrences(&h, "pondering gamma"));
+    try std.testing.expect(h.shell.notebook.replaceable_last_line);
+}
+
+test "reasoning block finalizes when assistant text appends, across tiny heights" {
+    var h = try Harness.init(std.testing.allocator, 60, 10, 4);
+    defer h.deinit();
+    try h.shell.initViewport(&h.metrics, 4);
+
+    var display: app_worker_runtime.ReasoningDisplay = .{};
+    defer display.deinit(h.alloc);
+    const sink = harnessReasoningSink(&h);
+
+    try display.append(h.alloc, "pondering alpha\npondering beta");
+    try display.flush(h.alloc, sink);
+    try h.renderTranscriptFrameIfDirty();
+    try h.flush();
+    try std.testing.expect(h.shell.notebook.replaceable_last_line);
+    try std.testing.expectEqual(@as(usize, 1), countReasoningEntries(&h));
+
+    // The answer prose appends through the real assistant stream path and
+    // finalizes the thinking block without swallowing any of its bytes.
+    _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "the answer is four\n");
+    try std.testing.expect(!h.shell.notebook.replaceable_last_line);
+    try std.testing.expectEqual(@as(usize, 1), countReasoningEntries(&h));
+    var reasoning_bytes: []const u8 = &.{};
+    for (h.shell.notebook.entries.items) |entry| {
+        if (entry == .raw_bytes and entry.raw_bytes.class == .reasoning) reasoning_bytes = entry.raw_bytes.bytes;
+    }
+    try std.testing.expect(std.mem.find(u8, reasoning_bytes, "pondering alpha") != null);
+    try std.testing.expect(std.mem.find(u8, reasoning_bytes, "pondering beta") != null);
+
+    const matrix = [_][2]u16{ .{ 60, 8 }, .{ 40, 6 }, .{ 20, 8 }, .{ 60, 10 } };
+    for (matrix) |size| {
+        try h.driveResize(size[0], size[1], 4, true);
+        try h.renderTranscriptFrameIfDirty();
+        try h.flush();
+        try std.testing.expectEqual(@as(usize, 1), countReasoningEntries(&h));
+        try std.testing.expect(!h.shell.notebook.replaceable_last_line);
+        try std.testing.expect((try countGridOccurrences(&h, "the answer is four")) <= 1);
+    }
+    try expectGridContains(&h, "the answer is four");
+
+    // Later thinking starts its own block; the finalized one keeps its text.
+    try display.append(h.alloc, "pondering gamma");
+    try display.flush(h.alloc, sink);
+    try h.renderTranscriptFrameIfDirty();
+    try h.flush();
+    try std.testing.expectEqual(@as(usize, 2), countReasoningEntries(&h));
+    try expectGridContains(&h, "pondering gamma");
+    try std.testing.expectEqual(@as(usize, 1), countGridOccurrences(&h, "pondering gamma"));
+}
+
+test "reasoning display falls back to a fresh block when the cap trims the span" {
+    var h = try Harness.init(std.testing.allocator, 40, 12, 4);
+    defer h.deinit();
+    h.shell.notebook.max_transcript_bytes = 128;
+    try h.shell.initViewport(&h.metrics, 4);
+
+    var display: app_worker_runtime.ReasoningDisplay = .{};
+    defer display.deinit(h.alloc);
+    const sink = harnessReasoningSink(&h);
+
+    try display.append(h.alloc, "pondering alpha\n");
+    try display.flush(h.alloc, sink);
+    try h.renderTranscriptFrameIfDirty();
+    try h.flush();
+
+    // An intervening write pushes the transcript past its cap; the trim
+    // crosses the replaceable span, so in-place replace must refuse.
+    const filler = text_utils.repeat("filler line\n", 12);
+    try h.shell.writeTranscript(h.alloc, &h.metrics, filler, true);
+    try std.testing.expect(!h.shell.notebook.replaceable_last_line);
+
+    try display.append(h.alloc, "pondering beta");
+    try display.flush(h.alloc, sink);
+    try h.renderTranscriptFrameIfDirty();
+    try h.flush();
+
+    // The fresh block carries only the unshown delta: nothing lost, nothing
+    // repeated, and the display buffer restarted with it.
+    try std.testing.expectEqualStrings("pondering beta", display.buf.items);
+    try expectGridContains(&h, "pondering beta");
+    try std.testing.expectEqual(@as(usize, 1), countGridOccurrences(&h, "pondering beta"));
+    try std.testing.expect((try countGridOccurrences(&h, "pondering alpha")) <= 1);
+    try std.testing.expect(h.shell.notebook.replaceable_last_line);
 }
 
 test "transcript capacity stable across entries-rebuild paint path" {

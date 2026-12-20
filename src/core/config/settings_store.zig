@@ -109,6 +109,7 @@ pub const UserSettingsPatch = struct {
     ultrafast_mode: ?bool = null,
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
+    show_thinking: ?bool = null,
     update_channel: ?update_target.Channel = null,
     startup_scrollback: ?bool = null,
     prompt_history_enabled: ?bool = null,
@@ -146,6 +147,7 @@ pub const UserSettingsPatch = struct {
             self.ultrafast_mode == null and
             self.slash_menu_categories == null and
             self.collapse_tool_calls == null and
+            self.show_thinking == null and
             self.update_channel == null and
             self.startup_scrollback == null and
             self.prompt_history_enabled == null and
@@ -252,6 +254,7 @@ const UserPreferenceField = enum(u4) {
     ultrafast_mode,
     slash_menu_categories,
     collapse_tool_calls,
+    show_thinking,
     update_channel,
     startup_scrollback,
     prompt_history_enabled,
@@ -272,6 +275,7 @@ const UserPreferenceField = enum(u4) {
             .ultrafast_mode => "settings.json.preference-migration.ultrafast_mode.json",
             .slash_menu_categories => "settings.json.preference-migration.slash_menu_categories.json",
             .collapse_tool_calls => "settings.json.preference-migration.collapse_tool_calls.json",
+            .show_thinking => "settings.json.preference-migration.show_thinking.json",
             .update_channel => "settings.json.preference-migration.update_channel.json",
             .startup_scrollback => "settings.json.preference-migration.startup_scrollback.json",
             .prompt_history_enabled => "settings.json.preference-migration.prompt_history_enabled.json",
@@ -290,6 +294,7 @@ const user_preference_fields = [_]UserPreferenceField{
     .ultrafast_mode,
     .slash_menu_categories,
     .collapse_tool_calls,
+    .show_thinking,
     .update_channel,
     .startup_scrollback,
     .prompt_history_enabled,
@@ -1190,6 +1195,19 @@ test "collapse tool calls user patch writes the profile preference" {
     try std.testing.expect(root.object.get("collapse_tool_calls").?.bool);
 }
 
+test "show thinking user patch writes the profile preference" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var parsed = try std.json.parseFromSlice(std.json.Value, arena.allocator(), "{}", .{});
+    defer parsed.deinit();
+    var root = parsed.value;
+
+    const application = try applyUserPatchToRoot(arena.allocator(), &root, .{ .show_thinking = true });
+    try std.testing.expect(application.changed);
+    try std.testing.expect(root.object.get("show_thinking").?.bool);
+}
+
 test "provider patch writes one bounded provider model collection" {
     const alloc = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(alloc);
@@ -1285,6 +1303,7 @@ fn applyUserPatchToRoot(
     }
     if (patch.slash_menu_categories) |value| application.changed = try putBool(arena, &root.object, "slash_menu_categories", value) or application.changed;
     if (patch.collapse_tool_calls) |value| application.changed = try putBool(arena, &root.object, "collapse_tool_calls", value) or application.changed;
+    if (patch.show_thinking) |value| application.changed = try putBool(arena, &root.object, "show_thinking", value) or application.changed;
     if (patch.update_channel) |value| application.changed = try putString(arena, &root.object, "update_channel", value.label()) or application.changed;
     if (patch.startup_scrollback) |value| application.changed = try putBool(arena, &root.object, "startup_scrollback", value) or application.changed;
     if (patch.session_titles) |value| application.changed = try putBool(arena, &root.object, "session_titles", value) or application.changed;
@@ -1438,6 +1457,13 @@ fn cleanupLegacyWorkspacePreferences(
             "collapse_tool_calls",
             .collapse_tool_calls,
             patch.collapse_tool_calls != null,
+            application,
+        );
+        removeLegacyLeaf(
+            &entry.value_ptr.object,
+            "show_thinking",
+            .show_thinking,
+            patch.show_thinking != null,
             application,
         );
         removeLegacyLeaf(

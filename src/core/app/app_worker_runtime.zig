@@ -61,6 +61,7 @@ fn discardCodeBlock(_: *anyopaque, block: assistant_presentation.CodeBlockPayloa
 }
 
 fn discardThematicRule(_: *anyopaque) !void {}
+fn discardReasoning(_: *anyopaque, _: []const u8) !void {}
 fn discardContextCompaction(_: *anyopaque, _: worker_runtime.ContextCompaction) !void {}
 fn discardCredentialRefresh(_: *anyopaque, _: credentials.Credential) !void {}
 
@@ -76,6 +77,9 @@ pub const WorkerEventHandlers = struct {
     write_user_prompt: *const fn (*anyopaque, types.UserTurn) anyerror!void,
     write_user_prompt_with_skill_bindings: ?*const fn (*anyopaque, types.UserTurn, []const worker_runtime.SkillBinding, []const worker_runtime.SkillDisplaySpan) anyerror!void = null,
     append_text: *const fn (*anyopaque, []const u8) anyerror!void,
+    /// One streamed thinking delta (ISSUE-55). Borrows the event's bytes;
+    /// the drain frees them after the handler returns. Display-only.
+    append_reasoning: *const fn (*anyopaque, []const u8) anyerror!void = discardReasoning,
     append_table: *const fn (*anyopaque, assistant_presentation.TablePayload) anyerror!void = discardTable,
     append_code_block: *const fn (*anyopaque, assistant_presentation.CodeBlockPayload) anyerror!void = discardCodeBlock,
     append_thematic_rule: *const fn (*anyopaque) anyerror!void = discardThematicRule,
@@ -96,6 +100,112 @@ pub const AssistantTextDrainResult = enum {
     drained,
     blocked,
 };
+
+/// ISSUE-55 display-only accumulation of streamed model thinking. It lives
+/// in the presentation bridge beside the pacer queue: nothing here enters
+/// the session log, the model's history, or permission evidence. One
+/// replaceable transcript entry grows with the accumulated text; when the
+/// trailing replaceable span is gone (a later append finalized it, or the
+/// transcript cap trimmed across it), the unshown suffix starts a fresh
+/// block so no delta is lost or shown twice.
+pub const ReasoningDisplay = struct {
+    buf: std.ArrayList(u8) = .empty,
+    /// Bytes of `buf` already shown in the active replaceable block.
+    shown_len: usize = 0,
+    dirty: bool = false,
+    block_active: bool = false,
+
+    pub fn deinit(self: *ReasoningDisplay, alloc: std.mem.Allocator) void {
+        self.buf.deinit(alloc);
+    }
+
+    /// Forgets the growing block at a turn boundary. What already showed
+    /// stays in the transcript as history; nothing is erased.
+    pub fn reset(self: *ReasoningDisplay) void {
+        self.buf.clearRetainingCapacity();
+        self.shown_len = 0;
+        self.dirty = false;
+        self.block_active = false;
+    }
+
+    pub fn append(self: *ReasoningDisplay, alloc: std.mem.Allocator, delta: []const u8) !void {
+        try self.buf.appendSlice(alloc, delta);
+        self.dirty = true;
+    }
+
+    pub const Sink = struct {
+        ctx: *anyopaque,
+        replace: *const fn (ctx: *anyopaque, text: []const u8) anyerror!bool,
+        append_block: *const fn (ctx: *anyopaque, text: []const u8) anyerror!void,
+    };
+
+    pub fn flush(self: *ReasoningDisplay, alloc: std.mem.Allocator, sink: Sink) !void {
+        if (!self.dirty) return;
+        self.dirty = false;
+        if (self.buf.items.len == self.shown_len) return;
+        if (self.block_active) {
+            const wrapped = try wrapReasoningDim(alloc, self.buf.items);
+            defer alloc.free(wrapped);
+            if (try sink.replace(sink.ctx, wrapped)) {
+                self.shown_len = self.buf.items.len;
+                return;
+            }
+        }
+        // The replaceable span is gone: start a new block with the unshown
+        // suffix only, so shown text is never repeated and no delta is lost.
+        const fresh = self.buf.items[self.shown_len..];
+        const wrapped = try wrapReasoningDim(alloc, fresh);
+        defer alloc.free(wrapped);
+        try sink.append_block(sink.ctx, wrapped);
+        const fresh_len = fresh.len;
+        @memmove(self.buf.items[0..fresh_len], fresh);
+        self.buf.items.len = fresh_len;
+        self.shown_len = fresh_len;
+        self.block_active = true;
+    }
+};
+
+fn wrapReasoningDim(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
+    const out = try alloc.alloc(u8, ui_render.dim_style.len + text.len + ui_render.reset_style.len + 1);
+    var at: usize = 0;
+    @memcpy(out[at..][0..ui_render.dim_style.len], ui_render.dim_style);
+    at += ui_render.dim_style.len;
+    @memcpy(out[at..][0..text.len], text);
+    at += text.len;
+    @memcpy(out[at..][0..ui_render.reset_style.len], ui_render.reset_style);
+    at += ui_render.reset_style.len;
+    out[at] = '\n';
+    return out;
+}
+
+/// Flushes the host's display-only thinking buffer through its replaceable
+/// transcript line pair. Hosts without the buffer do nothing.
+pub fn flushReasoningDisplay(app: anytype) !void {
+    const App = @TypeOf(app.*);
+    if (comptime !@hasField(App, "reasoning_display")) return;
+    const Thunks = struct {
+        fn replace(ctx: *anyopaque, text: []const u8) anyerror!bool {
+            const host: *App = @ptrCast(@alignCast(ctx));
+            return host.replaceTrailingTranscriptLine(text);
+        }
+        fn appendBlock(ctx: *anyopaque, text: []const u8) anyerror!void {
+            const host: *App = @ptrCast(@alignCast(ctx));
+            _ = try host.appendReplaceableTranscriptLineClassified(text, .reasoning);
+        }
+    };
+    try app.reasoning_display.flush(app.alloc, .{
+        .ctx = app,
+        .replace = Thunks.replace,
+        .append_block = Thunks.appendBlock,
+    });
+}
+
+/// Forgets the host's growing thinking block at a turn boundary or an
+/// attempt restart. Displayed text stays in the transcript as history.
+pub fn resetReasoningDisplay(app: anytype) void {
+    const App = @TypeOf(app.*);
+    if (comptime @hasField(App, "reasoning_display")) app.reasoning_display.reset();
+}
 
 /// Writes one full-detail record for a terminal route recovery outcome, which
 /// preserves the failure in the ctrl+o full transcript's detail section. The
@@ -610,6 +720,12 @@ pub fn Runtime(comptime App: type) type {
                 "chunk_bytes={d}",
                 .{text.len},
             );
+        }
+
+        pub fn pushReasoningDelta(app: *App, agent: *AppAgent, delta: []const u8) !void {
+            try pushEvent(app, agent, .{ .assistant_presentation = .{
+                .reasoning = @constCast(delta),
+            } });
         }
 
         pub fn pushTable(app: *App, agent: *AppAgent, table: assistant_presentation.TablePayload) !void {
@@ -1196,6 +1312,9 @@ pub fn Runtime(comptime App: type) type {
                                     .{text.len},
                                 );
                             },
+                            .reasoning => |delta| {
+                                try handlers.append_reasoning(handlers.ctx, delta);
+                            },
                             .table => |table| {
                                 drain_owns_current = false;
                                 try handlers.append_table(handlers.ctx, table);
@@ -1216,6 +1335,7 @@ pub fn Runtime(comptime App: type) type {
                                 }
                             },
                             .attempt_restart => |fallback| {
+                                resetReasoningDisplay(app);
                                 if (!try replaceRestartedAttempt(app)) {
                                     try handlers.append_text(handlers.ctx, fallback);
                                 }
@@ -4283,6 +4403,212 @@ test "core.app_worker_runtime retains a thematic rule until paced text drains" {
     try Runtime(FakeApp).tick(&app, (&app).agent(), handlers);
     try std.testing.expectEqual(@as(usize, 1), capture.rule_count);
     try std.testing.expectEqual(@as(usize, 0), app.agent().worker.events.items.len);
+}
+
+test "core.app_worker_runtime retains a reasoning delta until paced text drains" {
+    var app = FakeApp.init(std.testing.allocator);
+    defer app.deinit();
+    try app.agent().worker.pushEvent(std.heap.c_allocator, .{
+        .assistant_presentation = .{ .reasoning = @constCast("thinking") },
+    });
+
+    const Capture = struct {
+        drain_count: usize = 0,
+        reasoning_calls: usize = 0,
+        seen: [32]u8 = undefined,
+        seen_len: usize = 0,
+
+        fn drain(raw: *anyopaque) !AssistantTextDrainResult {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.drain_count += 1;
+            return if (self.drain_count == 1) .blocked else .drained;
+        }
+
+        fn appendReasoning(raw: *anyopaque, delta: []const u8) !void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.reasoning_calls += 1;
+            @memcpy(self.seen[self.seen_len..][0..delta.len], delta);
+            self.seen_len += delta.len;
+        }
+    };
+    var capture = Capture{};
+    var handlers = NoopBridge.handlers(&app);
+    handlers.ctx = @ptrCast(&capture);
+    handlers.drain_assistant_text = Capture.drain;
+    handlers.append_reasoning = Capture.appendReasoning;
+
+    // ISSUE-55: reasoning waits for earlier prose exactly like a table does.
+    try Runtime(FakeApp).tick(&app, (&app).agent(), handlers);
+    try std.testing.expectEqual(@as(usize, 0), capture.reasoning_calls);
+    try std.testing.expectEqual(@as(usize, 1), app.agent().worker.events.items.len);
+    try std.testing.expect(app.agent().worker.events.items[0].assistant_presentation == .reasoning);
+
+    try Runtime(FakeApp).tick(&app, (&app).agent(), handlers);
+    try std.testing.expectEqual(@as(usize, 1), capture.reasoning_calls);
+    try std.testing.expectEqualStrings("thinking", capture.seen[0..capture.seen_len]);
+    try std.testing.expectEqual(@as(usize, 0), app.agent().worker.events.items.len);
+}
+
+/// The dim-wrapped form `ReasoningDisplay.flush` sends to the transcript,
+/// built at runtime because the theme styles are runtime values.
+fn expectedReasoningWrap(alloc: std.mem.Allocator, text: []const u8) ![]u8 {
+    return alloc.print("{s}{s}{s}\n", .{ ui_render.dim_style, text, ui_render.reset_style });
+}
+
+test "ReasoningDisplay grows one replaceable block and coalesces deltas" {
+    const alloc = std.testing.allocator;
+    var display: ReasoningDisplay = .{};
+    defer display.deinit(alloc);
+    const Sink = struct {
+        appends: usize = 0,
+        replaces: usize = 0,
+        last: [256]u8 = undefined,
+        last_len: usize = 0,
+
+        fn save(self: *@This(), text: []const u8) void {
+            @memcpy(self.last[0..text.len], text);
+            self.last_len = text.len;
+        }
+        fn replace(ctx: *anyopaque, text: []const u8) anyerror!bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.replaces += 1;
+            self.save(text);
+            return true;
+        }
+        fn appendBlock(ctx: *anyopaque, text: []const u8) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.appends += 1;
+            self.save(text);
+        }
+    };
+    var sink = Sink{};
+    const wired: ReasoningDisplay.Sink = .{
+        .ctx = @ptrCast(&sink),
+        .replace = Sink.replace,
+        .append_block = Sink.appendBlock,
+    };
+
+    try display.append(alloc, "think");
+    try display.append(alloc, "ing");
+    try display.flush(alloc, wired);
+    try std.testing.expectEqual(@as(usize, 1), sink.appends);
+    try std.testing.expectEqual(@as(usize, 0), sink.replaces);
+    const expected_first = try expectedReasoningWrap(alloc, "thinking");
+    defer alloc.free(expected_first);
+    try std.testing.expectEqualStrings(expected_first, sink.last[0..sink.last_len]);
+
+    try display.append(alloc, " more");
+    try display.flush(alloc, wired);
+    try std.testing.expectEqual(@as(usize, 1), sink.appends);
+    try std.testing.expectEqual(@as(usize, 1), sink.replaces);
+    const expected_grown = try expectedReasoningWrap(alloc, "thinking more");
+    defer alloc.free(expected_grown);
+    try std.testing.expectEqualStrings(expected_grown, sink.last[0..sink.last_len]);
+
+    // A flush without new deltas touches nothing.
+    try display.flush(alloc, wired);
+    try std.testing.expectEqual(@as(usize, 1), sink.appends);
+    try std.testing.expectEqual(@as(usize, 1), sink.replaces);
+}
+
+test "ReasoningDisplay starts a fresh block with the unshown suffix when replace fails" {
+    const alloc = std.testing.allocator;
+    var display: ReasoningDisplay = .{};
+    defer display.deinit(alloc);
+
+    const Sink = struct {
+        appends: usize = 0,
+        replaces: usize = 0,
+        refuse_replace: bool = false,
+        last: [256]u8 = undefined,
+        last_len: usize = 0,
+
+        fn save(self: *@This(), text: []const u8) void {
+            @memcpy(self.last[0..text.len], text);
+            self.last_len = text.len;
+        }
+        fn replace(ctx: *anyopaque, text: []const u8) anyerror!bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.replaces += 1;
+            self.save(text);
+            return !self.refuse_replace;
+        }
+        fn appendBlock(ctx: *anyopaque, text: []const u8) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.appends += 1;
+            self.save(text);
+        }
+    };
+    var sink = Sink{};
+    const wired: ReasoningDisplay.Sink = .{
+        .ctx = @ptrCast(&sink),
+        .replace = Sink.replace,
+        .append_block = Sink.appendBlock,
+    };
+
+    try display.append(alloc, "shown");
+    try display.flush(alloc, wired);
+    try std.testing.expectEqual(@as(usize, 1), sink.appends);
+
+    // The cap trimmed across the span (or a later append finalized it):
+    // replace refuses, and only the unshown suffix starts the new block.
+    sink.refuse_replace = true;
+    try display.append(alloc, "fresh");
+    try display.flush(alloc, wired);
+    try std.testing.expectEqual(@as(usize, 1), sink.replaces);
+    try std.testing.expectEqual(@as(usize, 2), sink.appends);
+    const expected_fresh = try expectedReasoningWrap(alloc, "fresh");
+    defer alloc.free(expected_fresh);
+    try std.testing.expectEqualStrings(expected_fresh, sink.last[0..sink.last_len]);
+    try std.testing.expectEqualStrings("fresh", display.buf.items);
+    try std.testing.expectEqual(@as(usize, 5), display.shown_len);
+    try std.testing.expect(display.block_active);
+
+    // The new block keeps growing by replace; nothing repeats.
+    sink.refuse_replace = false;
+    try display.append(alloc, "!");
+    try display.flush(alloc, wired);
+    try std.testing.expectEqual(@as(usize, 2), sink.replaces);
+    try std.testing.expectEqual(@as(usize, 2), sink.appends);
+    const expected_fresh_bang = try expectedReasoningWrap(alloc, "fresh!");
+    defer alloc.free(expected_fresh_bang);
+    try std.testing.expectEqualStrings(expected_fresh_bang, sink.last[0..sink.last_len]);
+}
+
+test "ReasoningDisplay reset forgets the block without erasing history" {
+    const alloc = std.testing.allocator;
+    var display: ReasoningDisplay = .{};
+    defer display.deinit(alloc);
+
+    const Sink = struct {
+        appends: usize = 0,
+        fn replace(_: *anyopaque, _: []const u8) anyerror!bool {
+            return true;
+        }
+        fn appendBlock(ctx: *anyopaque, _: []const u8) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.appends += 1;
+        }
+    };
+    var sink = Sink{};
+    const wired: ReasoningDisplay.Sink = .{
+        .ctx = @ptrCast(&sink),
+        .replace = Sink.replace,
+        .append_block = Sink.appendBlock,
+    };
+
+    try display.append(alloc, "first turn");
+    try display.flush(alloc, wired);
+    display.reset();
+    try std.testing.expectEqual(@as(usize, 0), display.buf.items.len);
+    try std.testing.expectEqual(@as(usize, 0), display.shown_len);
+    try std.testing.expect(!display.dirty);
+    try std.testing.expect(!display.block_active);
+
+    // The next turn's thinking starts its own block, never the old one.
+    try display.append(alloc, "second turn");
+    try display.flush(alloc, wired);
+    try std.testing.expectEqual(@as(usize, 2), sink.appends);
 }
 
 test "core.app_worker_runtime model picker event drains before one callback and modal request" {

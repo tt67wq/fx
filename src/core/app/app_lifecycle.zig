@@ -216,6 +216,9 @@ pub const StartupState = struct {
     fast_mode_source: config_runtime.ConfigSource = .compiled_default,
     slash_menu_categories: bool = true,
     collapse_tool_calls: bool = false,
+    /// Resolved `show_thinking` preference: stream the model's thinking as
+    /// a dim transcript block. Display-only; never saved.
+    show_thinking: bool = false,
     auto_upgrade: bool = true,
     update_channel: update_target.Channel = .stable,
     startup_scrollback: bool = true,
@@ -872,6 +875,7 @@ pub fn resolveSettings(alloc: Allocator, state: *StartupState, detailed: *const 
     state.ultrafast_mode_source = detailed.sources.ultrafast_mode;
     state.slash_menu_categories = settings.slash_menu_categories orelse true;
     state.collapse_tool_calls = settings.collapse_tool_calls orelse false;
+    state.show_thinking = settings.show_thinking orelse false;
     state.auto_upgrade = settings.auto_upgrade orelse true;
     state.update_channel = settings.update_channel orelse .stable;
     state.startup_scrollback = settings.startup_scrollback orelse true;
@@ -1955,6 +1959,43 @@ test "resolveSettings carries response_language into the startup state" {
     detailed.settings.response_language = true;
     try resolveSettings(alloc, &state, &detailed);
     try std.testing.expect(state.enforce_response_language);
+}
+
+test "resolveSettings carries show_thinking from parsed settings into the startup state" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
+    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
+    const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
+    defer alloc.free(home_root);
+    const workspace_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(workspace_root);
+
+    var env = try TestEnv.install(alloc, &.{.{ .key = "HOME", .value = home_root }});
+    defer env.deinit();
+
+    var state: StartupState = .{ .agent_step_limit = agent_steps.default_max_agent_steps };
+    defer state.deinit(alloc);
+
+    // Default off when the profile says nothing.
+    var absent = try config_runtime.loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
+    defer absent.deinit(alloc);
+    try resolveSettings(alloc, &state, &absent);
+    try std.testing.expect(!state.show_thinking);
+
+    // The real load/parse path carries an explicit opt-in through resolution.
+    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"show_thinking\":true}\n");
+    var enabled = try config_runtime.loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
+    defer enabled.deinit(alloc);
+    try resolveSettings(alloc, &state, &enabled);
+    try std.testing.expect(state.show_thinking);
+
+    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"show_thinking\":false}\n");
+    var disabled = try config_runtime.loadMergedSettingsDetailedFromHome(alloc, home_root, workspace_root);
+    defer disabled.deinit(alloc);
+    try resolveSettings(alloc, &state, &disabled);
+    try std.testing.expect(!state.show_thinking);
 }
 
 fn minimalLayout() types.Layout {

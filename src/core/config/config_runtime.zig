@@ -66,6 +66,9 @@ pub const Settings = struct {
     provider_strict: ?bool = null,
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
+    /// Stream the model's thinking as a dim transcript block. Display-only;
+    /// never saved in session history.
+    show_thinking: ?bool = null,
     auto_upgrade: ?bool = null,
     update_channel: ?update_target.Channel = null,
     theme: ?[]const u8 = null,
@@ -173,6 +176,7 @@ pub const ConfigSources = struct {
     fast_mode_model_bound: ConfigSource = .compiled_default,
     slash_menu_categories: ConfigSource = .compiled_default,
     collapse_tool_calls: ConfigSource = .compiled_default,
+    show_thinking: ConfigSource = .compiled_default,
     startup_scrollback: ConfigSource = .compiled_default,
     prompt_history_enabled: ConfigSource = .compiled_default,
     statusline_context: ConfigSource = .compiled_default,
@@ -940,6 +944,7 @@ fn updateConfigSources(sources: *ConfigSources, settings: Settings, source: Conf
     if (settings.fast_mode_model_bound != null) sources.fast_mode_model_bound = source;
     if (settings.slash_menu_categories != null) sources.slash_menu_categories = source;
     if (settings.collapse_tool_calls != null) sources.collapse_tool_calls = source;
+    if (settings.show_thinking != null) sources.show_thinking = source;
     if (settings.session_titles != null) sources.session_titles = source;
     if (settings.response_language != null) sources.response_language = source;
     if (settings.cache_warming != null) sources.cache_warming = source;
@@ -1870,6 +1875,12 @@ fn parseProfileOnlyFields(
         settings.collapse_tool_calls = value.bool;
     }
 
+    if (root.object.get("show_thinking")) |show_thinking_value| {
+        const value = show_thinking_value;
+        if (value != .bool) return error.InvalidShowThinkingType;
+        settings.show_thinking = value.bool;
+    }
+
     if (root.object.get("session_titles")) |session_titles_value| {
         const value = session_titles_value;
         if (value != .bool) return error.InvalidSessionTitlesType;
@@ -2144,6 +2155,7 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
     if (incoming.provider_strict) |value| target.provider_strict = value;
     if (incoming.slash_menu_categories) |value| target.slash_menu_categories = value;
     if (incoming.collapse_tool_calls) |value| target.collapse_tool_calls = value;
+    if (incoming.show_thinking) |value| target.show_thinking = value;
     if (incoming.session_titles) |value| target.session_titles = value;
     if (incoming.response_language) |value| target.response_language = value;
     if (incoming.cache_warming) |value| target.cache_warming = value;
@@ -3122,6 +3134,26 @@ test "collapse tool calls parses merges and rejects invalid types" {
     try std.testing.expectError(
         error.InvalidCollapseToolCallsType,
         parseSettingsJson(std.testing.allocator, "{\"collapse_tool_calls\":\"off\"}"),
+    );
+}
+
+test "show thinking parses merges and rejects invalid types" {
+    var absent = try parseSettingsJson(std.testing.allocator, "{}");
+    defer absent.deinit(std.testing.allocator);
+    try std.testing.expect(absent.show_thinking == null);
+
+    var first = try parseSettingsJson(std.testing.allocator, "{\"show_thinking\":true}");
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expect(first.show_thinking.?);
+
+    var second = try parseSettingsJson(std.testing.allocator, "{\"show_thinking\":false}");
+    defer second.deinit(std.testing.allocator);
+    try mergeSettings(&first, &second, std.testing.allocator);
+    try std.testing.expect(!first.show_thinking.?);
+
+    try std.testing.expectError(
+        error.InvalidShowThinkingType,
+        parseSettingsJson(std.testing.allocator, "{\"show_thinking\":\"off\"}"),
     );
 }
 
