@@ -106,8 +106,8 @@ fx-pi1（MiniMax-M4）独立评审 990f3456bf：
 
 评审确认的后续缺口（重开条件补充，非本轮范围）：
 - N1：run_script python/shell+file 的 canonical 命令内嵌随机临时目录，指纹每次不同，streak 永远到不了 3（python 脚本循环护栏失效）。
-- N2：嵌套 .denied 不穿透（直接被拒计 streak，嵌套被拒不计），可无限重试被拒命令。
-- N3：仅 success 信封提取，脚本抛异常让外层变 failure 即可藏住嵌套失败。
+- N2：嵌套 .denied 不穿透——已修（19ffe3db29），denied 与 failure 同计。
+- N3：仅 success 信封提取——已修（19ffe3db29），提取不再看信封状态；真机失败信封 3 步停验证通过。
 - N4：32 槽静默溢出，b2c2 每轮 92+ 次嵌套调用正好卡在这量级，overflow 标志无人读。
 - N8：无 bridge.call→recordNestedCall→提取 的端到端测试（host 层 owning 单测已补）。
 - wasi 路径（executeWorkspaceToolCallInner）无提取点，自 990f3456bf 即存在，发行目标不受影响。
