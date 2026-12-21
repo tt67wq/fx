@@ -105,7 +105,7 @@ fx-pi1（MiniMax-M4）独立评审 990f3456bf：
 - 第二轮 pass sha=00aa6be427：同形探针复跑字节正确；补探针验证提取副本存活 + 双调 deinitRecords 不双 free；GPA 无泄漏；生产 arena 路径 free 是 no-op 多一层余量；全部验收 EXIT=0。review 存档 fx-pi1 分支 2f9aabd8dd。
 
 评审确认的后续缺口（重开条件补充，非本轮范围）：
-- N1：run_script python/shell+file 的 canonical 命令内嵌随机临时目录，指纹每次不同，streak 永远到不了 3（python 脚本循环护栏失效）——python 分支已修（d5797d7317）：CanonicalCall/记录新增 streak_arguments_json 逻辑身份（language+code+原始 file 值+钳制 timeout，intent 不计），提取优先用身份；执行 argv 与安检载荷不变。真机 fake-gateway 同码 python exit-2 三步停（EXIT=1、notice 在 stderr）。shell+file 分支（CTX_FILE 随机路径）仍未覆盖，留作重开条件。
+- N1：run_script python/shell+file 的 canonical 命令内嵌随机临时目录，指纹每次不同，streak 永远到不了 3（python 脚本循环护栏失效）——python 分支已修（d5797d7317）：CanonicalCall/记录新增 streak_arguments_json 逻辑身份（language+code+原始 file 值+钳制 timeout，intent 不计），提取优先用身份；执行 argv 与安检载荷不变。真机 fake-gateway 同码 python exit-2 三步停（EXIT=1、notice 在 stderr）。shell+file 分支已修（810af27b8f）：身份条件扩为 python 或带 file，{language, code, 原始 file 值, 钳制 timeout}；shell 无 file 保持 canonical 身份。两条红测先行，真机 shell+file 同码 exit-2 三步停（EXIT=1、notice），python 场景回归仍 3 步停。
 - N2：嵌套 .denied 不穿透——已修（19ffe3db29），denied 与 failure 同计。
 - N3：仅 success 信封提取——已修（19ffe3db29），提取不再看信封状态；真机失败信封 3 步停验证通过。
 - N4：32 槽静默溢出，b2c2 每轮 92+ 次嵌套调用正好卡在这量级，overflow 标志无人读。已修（c55903e811，B-prime 双账本）：混合 32 槽账本与正文/摘要/excerpt 全不变，另设 8 槽 failure-only 账本专供 streak 提取；cancelled 占失败槽但不计数（用户拍板）。红测先行两条，真机 40 成功嵌套 + 失败 python 三步停验证通过。残余（真机压测已证，/tmp/n4_stress.py）：A 单脚本 10 次同码失败 3 步停；B 8 个固定不同失败 + 4 同码，跨轮 streak 仍 3 步停；C 前 8 次失败每轮变身份（Date.now）+ 同码失败落槽外，护栏失明跑满 8 步 EXIT=0——单脚本失败超 8 且前 8 个身份不重复时截断，记录为重开线。 N4 独立评审（fx-pi1 / MiniMax-M4，review 47dab6ccf1）pass 无 blocking：fresh-cache 三套件全绿、11 探针零泄漏、4 变异有牙（提取改回混合账本恰红两条新测）、cancelled 挤占经代码核实生产不可达（入口短路 + Cancelled 不提取）、HostState 7264B 远低于哨兵；conductor 亲跑复核 31/264/29 全 EXIT=0。非阻塞：失败账本毒化守门已补（5611eca676）：读回 + 双指针不等断言，去 dupe 变异崩溃证明有牙、双调 deinit 无仓库测试（N3）、e2e 自动化仍缺（N6）。
@@ -116,4 +116,4 @@ N1 python 分支独立评审（fx-pi1 / MiniMax-M4，review commit f236eb5561）
 - 判定 pass，无 blocking。身份语义 9 场景探针全绿（同码同身份、intent 不计、timeout 钳制、file 原样、shell/run_command 行为不变）；0xAA 毒化 + 双调 deinitRecords + GPA 无泄漏，去 dupe 变异探针崩溃证明有牙。
 - 真机 A/B：HEAD 3 步停 EXIT=1 有 notice；身份置空等价基线 1157 步烧满预算无 notice。
 - conductor 复核：codemode 264/264、shell failures 29/29、extraction 27/27 全 EXIT=0。review 存档 .agents/tasks/T-65-N1-review/review.md。
-- 评审非阻塞记录（后续可选，未排期）：身份所有权无仓库测试守门——已补（85e918760c）：既有毒化测试加 streak 身份源 + 双毒化 + 读回断言，去 dupe 变异崩溃证明有牙；双调 deinitRecords 守门已补（0a7f065e58）：显式二次 deinit + 双计数清零断言，去计数重置变异 double free 证明有牙；四类身份语义无仓库测试；大 code 身份复制内存量级；OOM 静默退空身份护栏失效（与 arguments_json 现行为一致）；无自动化 e2e 三步停。shell+file 缺口维持重开条件。
+- 评审非阻塞记录（后续可选，未排期）：身份所有权无仓库测试守门——已补（85e918760c）：既有毒化测试加 streak 身份源 + 双毒化 + 读回断言，去 dupe 变异崩溃证明有牙；双调 deinitRecords 守门已补（0a7f065e58）：显式二次 deinit + 双计数清零断言，去计数重置变异 double free 证明有牙；四类身份语义无仓库测试；大 code 身份复制内存量级；OOM 静默退空身份护栏失效（与 arguments_json 现行为一致）；无自动化 e2e 三步停。shell+file 缺口已修（810af27b8f）。
