@@ -105,7 +105,7 @@ fx-pi1（MiniMax-M4）独立评审 990f3456bf：
 - 第二轮 pass sha=00aa6be427：同形探针复跑字节正确；补探针验证提取副本存活 + 双调 deinitRecords 不双 free；GPA 无泄漏；生产 arena 路径 free 是 no-op 多一层余量；全部验收 EXIT=0。review 存档 fx-pi1 分支 2f9aabd8dd。
 
 评审确认的后续缺口（重开条件补充，非本轮范围）：
-- N1：run_script python/shell+file 的 canonical 命令内嵌随机临时目录，指纹每次不同，streak 永远到不了 3（python 脚本循环护栏失效）。
+- N1：run_script python/shell+file 的 canonical 命令内嵌随机临时目录，指纹每次不同，streak 永远到不了 3（python 脚本循环护栏失效）——python 分支已修（d5797d7317）：CanonicalCall/记录新增 streak_arguments_json 逻辑身份（language+code+原始 file 值+钳制 timeout，intent 不计），提取优先用身份；执行 argv 与安检载荷不变。真机 fake-gateway 同码 python exit-2 三步停（EXIT=1、notice 在 stderr）。shell+file 分支（CTX_FILE 随机路径）仍未覆盖，留作重开条件。
 - N2：嵌套 .denied 不穿透——已修（19ffe3db29），denied 与 failure 同计。
 - N3：仅 success 信封提取——已修（19ffe3db29），提取不再看信封状态；真机失败信封 3 步停验证通过。
 - N4：32 槽静默溢出，b2c2 每轮 92+ 次嵌套调用正好卡在这量级，overflow 标志无人读。
