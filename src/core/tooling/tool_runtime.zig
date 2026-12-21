@@ -744,7 +744,9 @@ fn executeWorkspaceToolCallInner(
         .runtime = ctx,
         .derived_surface = ctx.codemode_derived_surface,
         .script_call = call,
+        .record_allocator = arena,
     };
+    defer codemode_host.deinitRecords();
     var dispatch_metadata: DispatchMetadata = .{};
     var dispatch_ctx = typedDispatchContextForCall(ctx, arena, call);
     dispatch_metadata.attach(&dispatch_ctx);
@@ -857,7 +859,9 @@ fn executeRegisteredTool(
         .runtime = ctx,
         .derived_surface = ctx.codemode_derived_surface,
         .script_call = call,
+        .record_allocator = arena,
     };
+    defer codemode_host.deinitRecords();
     var vision_provider = VisionProviderState{
         .runtime = ctx,
         .authorized_image_catalog = authorized_image_catalog,
@@ -970,7 +974,9 @@ fn executeRegisteredTool(
             try nested_failures.append(arena, .{
                 .id = record.name,
                 .name = "shell",
-                .arguments_json = record.arguments_json,
+                // The record's copy dies with this call (deinitRecords);
+                // the streak reads the result later, so own it here too.
+                .arguments_json = try arena.dupe(u8, record.arguments_json),
             });
         }
         execution.nested_shell_failures = nested_failures.items;
@@ -1325,10 +1331,11 @@ pub const NestedCallRecord = struct {
     /// and any permission wait; a rolled-back clock clamps to 0.
     /// ISSUE-11 skeleton field: recording is wired in the green change.
     duration_ms: u64 = 0,
-    /// Canonical arguments of the nested call, borrowed from the bridge
-    /// arena for the life of the script call. Empty when the producer did
-    /// not supply them. ISSUE-65: the failure streak reads this to treat a
-    /// nested shell failure like the direct call with the same arguments.
+    /// Canonical arguments of the nested call, owned by record_allocator
+    /// (the bridge's per-call arena dies before the streak reads them).
+    /// Empty when the producer did not supply them or the copy failed.
+    /// ISSUE-65: the failure streak reads this to treat a nested shell
+    /// failure like the direct call with the same arguments.
     arguments_json: []const u8 = "",
 };
 
@@ -1420,6 +1427,12 @@ pub const CodemodeHostState = struct {
     /// allocation, the tool thread reads after eval returns, and the state
     /// dies with the call so nothing leaks across calls.
     nested_calls: [max_nested_call_records]NestedCallRecord = @splat(.{}),
+    /// Owns the recorded argument copies. The bridge's per-call arena dies
+    /// when each nested call returns, but the failure streak reads these
+    /// records after the whole script eval (T-65 review B1), so a record
+    /// must own its bytes. Set to the executing call's result allocator;
+    /// null (direct host-state tests) keeps the borrowed slice.
+    record_allocator: ?Allocator = null,
     /// The last nested-call argument rejection's detail, described above.
     /// Cleared at the start of every bridge call; read by the host only
     /// when that call returned error.InvalidToolArguments.
@@ -1439,9 +1452,28 @@ pub const CodemodeHostState = struct {
             self.nested_call_overflow = true;
             return;
         }
-        self.nested_calls[self.nested_call_count] = .{ .name = name, .outcome = outcome, .duration_ms = duration_ms, .arguments_json = arguments_json orelse "" };
+        const raw_args = arguments_json orelse "";
+        // Own the bytes: the source arena dies with the nested call. A
+        // failed copy drops the arguments (the streak skips empty args)
+        // rather than record a dangling slice.
+        const owned_args = if (self.record_allocator) |alloc|
+            (alloc.dupe(u8, raw_args) catch "")
+        else
+            raw_args;
+        self.nested_calls[self.nested_call_count] = .{ .name = name, .outcome = outcome, .duration_ms = duration_ms, .arguments_json = owned_args };
         self.nested_call_count += 1;
         self.nested_output_excerpt.set(name, outcome, duration_ms, output_text orelse "");
+    }
+
+    /// Frees the argument copies recordNestedCall owns. Call on every exit
+    /// of the executing tool call, after the failure extraction has read
+    /// the records.
+    pub fn deinitRecords(self: *CodemodeHostState) void {
+        const alloc = self.record_allocator orelse return;
+        for (self.nested_calls[0..self.nested_call_count]) |record| {
+            if (record.arguments_json.len > 0) alloc.free(record.arguments_json);
+        }
+        self.nested_call_count = 0;
     }
 
     pub fn nestedCallCount(self: *const CodemodeHostState) usize {
@@ -3035,7 +3067,7 @@ test "codemode nested call summary records exits and overflow" {
 // ISSUE-23b: the failure-body excerpt slot keeps the most recent
 // returned nested call's model-visible output. One fixed slot, cleared by
 // exits with no output, frozen past record capacity.
-test "codemode host records carry the canonical arguments of failed shell calls" {
+test "codemode host records own the canonical arguments after the call arena dies" {
     var rt = TestRuntime{};
     defer rt.deinit(std.testing.allocator);
     var host = CodemodeHostState{
@@ -3045,14 +3077,21 @@ test "codemode host records carry the canonical arguments of failed shell calls"
             .name = "codemode",
             .arguments_json = "{}",
         },
+        .record_allocator = std.testing.allocator,
     };
-    const args = "{\"action\":\"run\",\"command\":\"curl gradle\"}";
+    defer host.deinitRecords();
+    // The bridge hands canonical arguments from its per-call arena, which
+    // dies when that nested call returns (T-65 review B1). The record must
+    // own a copy: poison the source after recording and read it back.
+    var source = "{\"action\":\"run\",\"command\":\"curl gradle\"}".*;
+    const args: []const u8 = &source;
     host.recordNestedCall("run_command", .failure, 5, args, null);
     host.recordNestedCall("read_file", .ok, 1, null, null);
     host.recordNestedCall("run_command", .ok, 2, args, null);
-    try std.testing.expectEqualStrings(args, host.nested_calls[0].arguments_json);
+    @memset(&source, 0xAA);
+    try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[0].arguments_json);
     try std.testing.expectEqualStrings("", host.nested_calls[1].arguments_json);
-    try std.testing.expectEqualStrings(args, host.nested_calls[2].arguments_json);
+    try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[2].arguments_json);
 }
 
 test "codemode nested output excerpt stores a short model output verbatim" {
