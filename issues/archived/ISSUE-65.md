@@ -111,3 +111,9 @@ fx-pi1（MiniMax-M4）独立评审 990f3456bf：
 - N4：32 槽静默溢出，b2c2 每轮 92+ 次嵌套调用正好卡在这量级，overflow 标志无人读。
 - N8：无 bridge.call→recordNestedCall→提取 的端到端测试（host 层 owning 单测已补）。
 - wasi 路径（executeWorkspaceToolCallInner）无提取点，自 990f3456bf 即存在，发行目标不受影响。
+
+N1 python 分支独立评审（fx-pi1 / MiniMax-M4，review commit f236eb5561）：
+- 判定 pass，无 blocking。身份语义 9 场景探针全绿（同码同身份、intent 不计、timeout 钳制、file 原样、shell/run_command 行为不变）；0xAA 毒化 + 双调 deinitRecords + GPA 无泄漏，去 dupe 变异探针崩溃证明有牙。
+- 真机 A/B：HEAD 3 步停 EXIT=1 有 notice；身份置空等价基线 1157 步烧满预算无 notice。
+- conductor 复核：codemode 264/264、shell failures 29/29、extraction 27/27 全 EXIT=0。review 存档 .agents/tasks/T-65-N1-review/review.md。
+- 评审非阻塞记录（后续可选，未排期）：身份所有权/双调无仓库测试守门（最小补法：既有毒化测试加 streak 参数）；四类身份语义无仓库测试；大 code 身份复制内存量级；OOM 静默退空身份护栏失效（与 arguments_json 现行为一致）；无自动化 e2e 三步停。shell+file 缺口维持重开条件。
