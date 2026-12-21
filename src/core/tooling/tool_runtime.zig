@@ -3164,6 +3164,11 @@ test "codemode host records own the canonical arguments after the call arena die
     try std.testing.expect(host.nested_calls[0].streak_arguments_json.ptr != host.nested_failures[0].streak_arguments_json.ptr);
     try std.testing.expectEqualStrings("", host.nested_calls[1].arguments_json);
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[2].arguments_json);
+    // N4 review N3: deinit is idempotent for both ledgers; the deferred
+    // deinitRecords runs again after this explicit one.
+    host.deinitRecords();
+    try std.testing.expectEqual(@as(usize, 0), host.nested_call_count);
+    try std.testing.expectEqual(@as(usize, 0), host.nested_failure_count);
 }
 
 // T-65 review N2/N3: the extraction must count denied nested shell calls
