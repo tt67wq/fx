@@ -1,7 +1,7 @@
 # ISSUE-65: 用 jev 裁决探查型循环（廉价触发器 + 疑似时判一次）
 
-状态: open（演进点记录，待测量频率后拍板实现）
-优先级: P2（真实伤害大但当前频率低，需新证据）
+状态: closed（最小版已落地：嵌套 shell 失败穿透现有 streak 护栏，2026-12-21）
+优先级: P1（2026-12-21 b2c2 实证：单会话 670 次同族调用，用户 9 次打断无效）
 来源: Harness²+Jev 文章（Ling @savvy_luvvvv 12-13）对照 fx；用户报告「几百次循环还没完成」
 关联: ISSUE-57（探查型循环护栏，deferred；本 issue 是其 jev 增强版）
 
@@ -50,3 +50,48 @@ jev 调用频率≈真循环频率（约 1 段/周），成本可忽略；判断
 
 **重开线（≥3 真探查循环/周）无法从此计数判定**：每段需人工核「无进展重复」（同命令族+零写入+无用户输入+≥120s 未打断）。命令族归一化成本超原估（ISSUE-57 裁决难点），未设计前 65 维持 deferred。用户报告的「几百次循环」在粗计数里体现为长 streak（max 238/525），但多为 conductor 自身长任务链而非模型无进展打转，需具体 session 人工核才能定真循环频率。
 
+
+## 真实循环实证（2026-12-21，session b2c2，重开条件满足）
+
+最近 6 小时（11:32–13:36，turn 325–333）下载 gradle 陷入循环：
+
+- 同族 curl gradle-8.11.1-all.zip 调用约 670 次（92/144/93/73/64/59/55/52/38 每轮），零写入、零进展。
+- 用户每 10 分钟发「继续吧，先把 Java 装完」共 9 次，每次模型重新堆参数再试，打断无效。
+- 环境根因：services.gradle.org 307 → GitHub release 下载，本机网络对 GitHub 返回 422 错误页；最简 curl 同样 422，腾讯/华为镜像 405。链路死，与参数无关。
+- 模型放大器：拿到 422 不诊断网络，反而往 curl 堆不存在的 flag（--ech cascade/view-transition 等 CSS 词汇），脚本 6.7KB→7.3KB，嵌套 curl exit 2（参数错误），请求根本没发出。
+- 护栏缺位根因：嵌套 run_command 失败被 codemode 成功信封包裹（外层 state=completed exit_code=0），现有 ShellExecutionFailureRetryState 只认 name=="shell" 且 status==.failure，完全看不见。
+
+本例满足重开线：真探查循环、同族连发远超 15、零写入、用户 120s 未有效打断（9 次「继续」均无效）。且揭示比粗计数更准的廉价触发器：嵌套失败穿透到现有 streak 护栏即可，无需命令族归一化、无需 jev。
+
+## 实现方案（最小版，用户拍板 2026-12-21）
+
+把 codemode 嵌套 shell 失败穿透给现有 ShellExecutionFailureRetryState，复用其 3 步 streak + 文件变更重置语义：
+
+1. NestedCallRecord 增 arguments_json（bridge 已持有 canonical.arguments_json，零分配借用）。
+2. ToolExecutionResult 增 nested_shell_failures 字段；executeRegisteredTool 在 codemode 成功返回时从 host state 提取嵌套 shell 失败合成 ToolCall 列表。
+3. orchestrator observe 点除现有 shell 失败外，遍历 nested_shell_failures 喂同一 streak state（同 digest 算法，跨直接/嵌套一致）。
+4. 触发后走现有 finishFailedTurnWithNotice 路径，notice 文案不变。
+
+不做：jev 裁决层（本例证明纯 streak 已够）、命令族归一化（精确 arguments 匹配已覆盖本例；参数漂移变体留重开条件）、成功无进展循环（另案）。
+
+验收：红测（嵌套失败 3 步停、文件变更重置、直接+嵌套混合 streak 累计、成功信封不掩盖）+ FailureStreak.tla 模型同步 + 真机 fake-gateway 驱动。
+
+## 落地记录（2026-12-21）
+
+改动 8 文件 +249/-25：
+
+- bridge.zig 4 处 recordNestedCall 传 canonical.arguments_json（零分配借用，bridge arena 活过脚本调用）。
+- tool_runtime.zig NestedCallRecord.arguments_json + 5 参 recordNestedCall；executeRegisteredTool 在 codemode 成功信封时提取 run_command/run_script 失败记录合成 shell ToolCall 列表（ToolExecutionResult.nested_shell_failures）。
+- tool_admission.zig failureDigest 提为 pub 共享，直接/嵌套同参数同 digest。
+- orchestrator.zig observe 点遍历 nested_shell_failures 喂同一 streak state；触发走现有 finishFailedTurnWithNotice，notice 文案不变。
+- FailureStreak.tla 注释记录嵌套等价语义（抽象不变，Cmds 按 arguments 命名）。
+
+验证全绿：
+
+- 红测先行：failureDigest 缺失/arguments_json 字段缺失编译红留证；修后红1/红2/红3（混合 streak+文件重置+成功不计数）、存量 shell-streak、codemode 嵌套套件、identical-failure escalation、processQueuedPrompt 全套 EXIT=0（fresh cache）。
+- 编排层新测试 2 个：成功信封内同一嵌套失败 3 步停+notice 出现；无嵌套失败的信封 3 步不停。均绿。
+- TLA check.sh 5 配置 ok（mutants 按设计违反）；bun failure-streak 驱动 2 pass（32 turns，9 段被护栏停）。
+- zig build EXIT=0（0.0.17）；zig fmt --check、agents boundary、public surface 全 0。
+- 真机 fake-gateway 驱动：gate 开 + 3 步同嵌套失败 → 第 3 步护栏停、notice 入 session log、EXIT=1、第 4 步 SHOULD_NOT_REACH 未送达。注意 fake gateway 须按「请求带 tools」区分 agent 步与 cache-warmer 步，否则计数错位（首版误判未触发的根因）。
+
+不做（重开条件）：参数漂移变体（模型每次堆新 flag，精确 arguments 不匹配）；成功无进展循环；jev 裁决层与命令族归一化。
