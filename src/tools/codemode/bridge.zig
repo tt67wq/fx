@@ -605,15 +605,16 @@ fn canonicalRunScript(
         try out.writer.print(",\"timeout_ms\":{d}", .{value});
     }
     try out.writer.writeByte('}');
-    // N1 (python branch): the argv embeds the per-call random temp dir,
-    // so the streak identity is the logical script instead: language,
-    // code, the original file value, and the clamped timeout. intent is
-    // a comment and never enters the identity. shell without file keeps
-    // the canonical command as its identity (already deterministic).
+    // N1: the argv embeds the per-call random temp dir (python script
+    // body or the shell CTX_FILE copy), so the streak identity is the
+    // logical script instead: language, code, the original file value,
+    // and the clamped timeout. intent is a comment and never enters the
+    // identity. shell without file keeps the canonical command as its
+    // identity (already deterministic).
     var streak: []const u8 = "";
-    if (language == .python) {
+    if (language == .python or ctx_file_source != null) {
         var s_out: std.Io.Writer.Allocating = .init(arena);
-        try s_out.writer.writeAll("{\"language\":\"python\",\"code\":");
+        try s_out.writer.print("{{\"language\":\"{s}\",\"code\":", .{@tagName(language)});
         try std.json.Stringify.value(code_value.string, .{}, &s_out.writer);
         if (object.get("file")) |file_value| {
             try s_out.writer.writeAll(",\"file\":");
@@ -1094,6 +1095,51 @@ test "run_script python streak identity is stable across calls with the same cod
     try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "fx-run-script-") == null);
     try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "print(") != null);
 }
+test "run_script shell+file streak identity is stable across calls with the same code" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const ws_root = try arena.print("/tmp/fx-run-script-sf-{d}", .{io_mod.nanoTimestamp()});
+    try std.Io.Dir.cwd().createDirPath(io_mod.getIo(), ws_root);
+    defer std.Io.Dir.cwd().deleteTree(io_mod.getIo(), ws_root) catch {};
+    const temp_base = try std.Io.Dir.path.join(arena, &.{ ws_root, "tmp" });
+    try std.Io.Dir.cwd().createDirPath(io_mod.getIo(), temp_base);
+    const data_path = try std.Io.Dir.path.join(arena, &.{ ws_root, "data.txt" });
+    {
+        var data = try std.Io.Dir.cwd().createFile(io_mod.getIo(), data_path, .{ .truncate = true });
+        defer data.close(io_mod.getIo());
+        try data.writeStreamingAll(io_mod.getIo(), "ctx-bytes");
+    }
+    var temp_dir_a: ?[]const u8 = null;
+    var temp_dir_b: ?[]const u8 = null;
+    const args = "{\"language\":\"shell\",\"code\":\"exit 2\",\"file\":\"data.txt\"}";
+    const a = try canonicalNestedCall(arena, .{ .name = "run_script" }, args, .{ .workspace_root = ws_root, .temp_base = temp_base }, &temp_dir_a, null);
+    const b = try canonicalNestedCall(arena, .{ .name = "run_script" }, args, .{ .workspace_root = ws_root, .temp_base = temp_base }, &temp_dir_b, null);
+    // N1 shell+file branch: the argv embeds the random CTX_FILE temp dir,
+    // so the streak identity must be the logical script instead.
+    try std.testing.expect(!std.mem.eql(u8, a.arguments_json, b.arguments_json));
+    try std.testing.expectEqualStrings(a.streak_arguments_json, b.streak_arguments_json);
+    try std.testing.expect(a.streak_arguments_json.len > 0);
+    try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "fx-run-script-") == null);
+    try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "exit 2") != null);
+    try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "data.txt") != null);
+}
+
+test "run_script shell without file keeps the canonical command as identity" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const temp_base = try arena.print("/tmp/fx-run-script-sn-{d}", .{io_mod.nanoTimestamp()});
+    try std.Io.Dir.cwd().createDirPath(io_mod.getIo(), temp_base);
+    defer std.Io.Dir.cwd().deleteTree(io_mod.getIo(), temp_base) catch {};
+    const args = "{\"language\":\"shell\",\"code\":\"exit 2\"}";
+    const a = try canonicalNestedCall(arena, .{ .name = "run_script" }, args, .{ .workspace_root = temp_base, .temp_base = temp_base }, null, null);
+    // No file means no temp dir: the canonical argv is already
+    // deterministic and stays the identity (empty streak field).
+    try std.testing.expectEqualStrings("", a.streak_arguments_json);
+    try std.testing.expect(std.mem.find(u8, a.arguments_json, "exit 2") != null);
+}
+
 test "run_script file param copies a workspace file and prefixes CTX_FILE" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
