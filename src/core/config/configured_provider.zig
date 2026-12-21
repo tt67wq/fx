@@ -299,14 +299,30 @@ fn parse_metadata(alloc: Allocator, value: std.json.Value) ParseError![]const Mo
 /// silently narrowed.
 fn parse_efforts(alloc: Allocator, value: ?std.json.Value) ParseError![]types.ReasoningEffort {
     const present = value orelse return &.{};
-    if (present != .array) return error.InvalidModelMetadata;
-    if (present.array.items.len > types.ReasoningEffort.max_options) return error.InvalidModelMetadata;
-    const efforts = try alloc.alloc(types.ReasoningEffort, present.array.items.len);
+    // Two accepted shapes: this fork's string array, and the upstream object
+    // map whose keys name the efforts (magpie syncs that form). Map values
+    // are upstream request fragments; the declared capability is the keys.
+    const names: []const []const u8 = switch (present) {
+        .array => blk: {
+            const items = present.array.items;
+            const list = try alloc.alloc([]const u8, items.len);
+            errdefer alloc.free(list);
+            for (items, 0..) |item, i| {
+                if (item != .string) return error.InvalidModelMetadata;
+                list[i] = item.string;
+            }
+            break :blk list;
+        },
+        .object => present.object.keys(),
+        else => return error.InvalidModelMetadata,
+    };
+    defer if (present == .array) alloc.free(names);
+    if (names.len > types.ReasoningEffort.max_options) return error.InvalidModelMetadata;
+    const efforts = try alloc.alloc(types.ReasoningEffort, names.len);
     var initialized: usize = 0;
     errdefer alloc.free(efforts);
-    for (present.array.items) |item| {
-        if (item != .string) return error.InvalidModelMetadata;
-        efforts[initialized] = types.ReasoningEffort.parse(item.string) orelse return error.InvalidModelMetadata;
+    for (names) |name| {
+        efforts[initialized] = types.ReasoningEffort.parse(name) orelse return error.InvalidModelMetadata;
         initialized += 1;
     }
     return efforts;
@@ -595,6 +611,41 @@ test "configured provider invalid schemas fail explicitly" {
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"reasoning_efforts\":[\"this-effort-name-is-deliberately-longer-than-the-supported-wire-boundary-of-sixty-four-bytes\"]}}}}", .err = error.InvalidModelMetadata },
     };
     for (cases) |case| try std.testing.expectError(case.err.?, Registry.parse_json(std.testing.allocator, case.json));
+}
+
+test "configured provider reasoning efforts accept the official object map form" {
+    const alloc = std.testing.allocator;
+    // magpie writes the upstream map shape: each effort name keys a request
+    // fragment. The declared capability is the key list; fragments are not
+    // interpreted here.
+    var registry = try Registry.parse_json(alloc, "{\"local\":{" ++ test_required_fields ++
+        ",\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"low\":{\"reasoning_effort\":\"low\"},\"high\":{\"reasoning_effort\":\"high\"}}}}}}");
+    defer registry.deinit(alloc);
+    const metadata = registry.get("local").?.model("m").?;
+    try std.testing.expectEqual(@as(usize, 2), metadata.reasoning_efforts.len);
+    var found_low = false;
+    var found_high = false;
+    for (metadata.reasoning_efforts) |effort| {
+        if (std.mem.eql(u8, effort.label(), "low")) found_low = true;
+        if (std.mem.eql(u8, effort.label(), "high")) found_high = true;
+    }
+    try std.testing.expect(found_low and found_high);
+}
+
+test "configured provider reasoning effort maps reject invalid names and oversize lists" {
+    const alloc = std.testing.allocator;
+    const cases = [_][]const u8{
+        "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"contains space\":{}}}}}}",
+        "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"reasoning_efforts\":{\"this-effort-name-is-deliberately-longer-than-the-supported-wire-boundary-of-sixty-four-bytes\":{}}}}}}",
+    };
+    for (cases) |json| try std.testing.expectError(error.InvalidModelMetadata, Registry.parse_json(alloc, json));
+}
+
+test "configured provider reasoning effort map accepts an empty object" {
+    const alloc = std.testing.allocator;
+    var registry = try Registry.parse_json(alloc, "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"reasoning_efforts\":{}}}}}");
+    defer registry.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 0), registry.get("local").?.model("m").?.reasoning_efforts.len);
 }
 
 test "configured provider reasoning efforts accept empty and default lists" {
