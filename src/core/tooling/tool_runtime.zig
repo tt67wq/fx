@@ -1331,6 +1331,12 @@ pub const NestedCallRecord = struct {
 /// Fixed failure-body summary capacity; past it only the overflow flag.
 pub const max_nested_call_records: usize = 32;
 
+/// Fixed capacity of the separate failure ledger the streak reads (N4,
+/// plan B-prime). Successes never occupy it, so a long successful script
+/// can no longer push failures out of the guard's view. cancelled exits
+/// take a slot but the extraction skips them, matching direct-call rules.
+pub const max_nested_failure_records: usize = 8;
+
 /// Fixed failure-body excerpt capacity for the most recent returned nested
 /// call's model-visible output. One slot, not per-record excerpts: the
 /// state is a per-call stack variable and the failure body shows one
@@ -1403,9 +1409,9 @@ pub const NestedArgumentError = struct {
 /// The returned calls own their arguments in `arena`; the host record
 /// copies die with the executing call.
 fn extractNestedShellFailures(arena: Allocator, host: *const CodemodeHostState) Allocator.Error![]types.ToolCall {
-    if (host.nested_call_count == 0) return &.{};
+    if (host.nested_failure_count == 0) return &.{};
     var nested_failures: std.ArrayList(types.ToolCall) = .empty;
-    for (host.nested_calls[0..host.nested_call_count]) |record| {
+    for (host.nested_failures[0..host.nested_failure_count]) |record| {
         if (record.outcome != .failure and record.outcome != .denied) continue;
         if (!std.mem.eql(u8, record.name, "run_command") and
             !std.mem.eql(u8, record.name, "run_script")) continue;
@@ -1458,6 +1464,10 @@ pub const CodemodeHostState = struct {
     nested_argument_error: NestedArgumentError = .{},
     nested_call_count: usize = 0,
     nested_call_overflow: bool = false,
+    /// N4: failure-only ledger for the streak; the mixed ledger above
+    /// keeps feeding the model-visible summary unchanged.
+    nested_failures: [max_nested_failure_records]NestedCallRecord = @splat(.{}),
+    nested_failure_count: usize = 0,
     /// The last returned nested call's output excerpt, described above.
     /// Cleared by every exit that carries no output text; past record
     /// capacity it freezes so the excerpt never names a dropped record.
@@ -1467,6 +1477,7 @@ pub const CodemodeHostState = struct {
     /// excerpt slot). Past capacity keeps the recorded entries, raises
     /// the overflow flag, and leaves the excerpt frozen.
     pub fn recordNestedCall(self: *CodemodeHostState, name: []const u8, outcome: NestedCallOutcome, duration_ms: u64, arguments_json: ?[]const u8, output_text: ?[]const u8, streak_arguments_json: ?[]const u8) void {
+        if (outcome != .ok) self.recordNestedFailure(name, outcome, duration_ms, arguments_json, streak_arguments_json);
         if (self.nested_call_count >= max_nested_call_records) {
             self.nested_call_overflow = true;
             return;
@@ -1489,6 +1500,26 @@ pub const CodemodeHostState = struct {
         self.nested_output_excerpt.set(name, outcome, duration_ms, output_text orelse "");
     }
 
+    /// N4: appends one non-ok exit to the failure ledger with owned
+    /// argument copies, independent of the mixed ledger's capacity. Past
+    /// its own capacity the oldest view is kept and later exits drop, the
+    /// same bounded-state rule as the mixed ledger.
+    fn recordNestedFailure(self: *CodemodeHostState, name: []const u8, outcome: NestedCallOutcome, duration_ms: u64, arguments_json: ?[]const u8, streak_arguments_json: ?[]const u8) void {
+        if (self.nested_failure_count >= max_nested_failure_records) return;
+        const raw_args = arguments_json orelse "";
+        const owned_args = if (self.record_allocator) |alloc|
+            (alloc.dupe(u8, raw_args) catch "")
+        else
+            raw_args;
+        const raw_streak = streak_arguments_json orelse "";
+        const owned_streak = if (self.record_allocator) |alloc|
+            (if (raw_streak.len > 0) (alloc.dupe(u8, raw_streak) catch "") else "")
+        else
+            raw_streak;
+        self.nested_failures[self.nested_failure_count] = .{ .name = name, .outcome = outcome, .duration_ms = duration_ms, .arguments_json = owned_args, .streak_arguments_json = owned_streak };
+        self.nested_failure_count += 1;
+    }
+
     /// Frees the argument copies recordNestedCall owns. Call on every exit
     /// of the executing tool call, after the failure extraction has read
     /// the records.
@@ -1498,7 +1529,12 @@ pub const CodemodeHostState = struct {
             if (record.arguments_json.len > 0) alloc.free(record.arguments_json);
             if (record.streak_arguments_json.len > 0) alloc.free(record.streak_arguments_json);
         }
+        for (self.nested_failures[0..self.nested_failure_count]) |record| {
+            if (record.arguments_json.len > 0) alloc.free(record.arguments_json);
+            if (record.streak_arguments_json.len > 0) alloc.free(record.streak_arguments_json);
+        }
         self.nested_call_count = 0;
+        self.nested_failure_count = 0;
     }
 
     pub fn nestedCallCount(self: *const CodemodeHostState) usize {
@@ -3176,6 +3212,66 @@ test "nested failure extraction prefers the streak identity over the random argv
     // unchanged failure even though the argv differs every call.
     try std.testing.expectEqualStrings(identity, failures[0].arguments_json);
     try std.testing.expectEqualStrings(identity, failures[1].arguments_json);
+}
+
+// T-65 review N4 (plan B-prime): the mixed 32-slot ledger keeps feeding
+// the model-visible summary, but the streak reads a separate failure
+// ledger, so successes can never push failures out of the guard's view.
+test "nested failure extraction survives mixed-ledger overflow" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = std.testing.allocator,
+    };
+    defer host.deinitRecords();
+    // Fill the mixed ledger with successes, exactly the b2c2 shape: the
+    // failing calls all land past slot 32.
+    for (0..max_nested_call_records + 8) |_| {
+        host.recordNestedCall("glob_files", .ok, 0, null, null, null);
+    }
+    try std.testing.expect(host.nested_call_overflow);
+    const argv_a = "{\"action\":\"run\",\"command\":\"python3 /tmp/fx-run-script-aaaa/script.py\"}";
+    const argv_b = "{\"action\":\"run\",\"command\":\"python3 /tmp/fx-run-script-bbbb/script.py\"}";
+    const argv_c = "{\"action\":\"run\",\"command\":\"python3 /tmp/fx-run-script-cccc/script.py\"}";
+    const identity = "{\"language\":\"python\",\"code\":\"import sys; sys.exit(2)\"}";
+    host.recordNestedCall("run_script", .failure, 1, argv_a, null, identity);
+    host.recordNestedCall("run_script", .failure, 1, argv_b, null, identity);
+    host.recordNestedCall("run_script", .failure, 1, argv_c, null, identity);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
+    // All three failures reach the streak with the same identity even
+    // though the mixed ledger overflowed long before the first failure.
+    try std.testing.expectEqual(@as(usize, 3), failures.len);
+    try std.testing.expectEqualStrings(identity, failures[0].arguments_json);
+    try std.testing.expectEqualStrings(identity, failures[1].arguments_json);
+    try std.testing.expectEqualStrings(identity, failures[2].arguments_json);
+}
+
+// cancelled occupies a failure-ledger slot (user ruling) but never counts
+// toward the streak, matching the direct-call semantics.
+test "nested failure ledger keeps cancelled slots but extraction skips them" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = std.testing.allocator,
+    };
+    defer host.deinitRecords();
+    const args = "{\"action\":\"run\",\"command\":\"exit 2\"}";
+    for (0..max_nested_call_records) |_| {
+        host.recordNestedCall("glob_files", .ok, 0, null, null, null);
+    }
+    host.recordNestedCall("run_command", .cancelled, 1, args, null, null);
+    host.recordNestedCall("run_command", .failure, 1, args, null, null);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
+    try std.testing.expectEqual(@as(usize, 1), failures.len);
+    try std.testing.expectEqualStrings(args, failures[0].arguments_json);
 }
 
 test "nested failure extraction runs for a failed codemode envelope too" {
