@@ -116,4 +116,4 @@ N1 python 分支独立评审（fx-pi1 / MiniMax-M4，review commit f236eb5561）
 - 判定 pass，无 blocking。身份语义 9 场景探针全绿（同码同身份、intent 不计、timeout 钳制、file 原样、shell/run_command 行为不变）；0xAA 毒化 + 双调 deinitRecords + GPA 无泄漏，去 dupe 变异探针崩溃证明有牙。
 - 真机 A/B：HEAD 3 步停 EXIT=1 有 notice；身份置空等价基线 1157 步烧满预算无 notice。
 - conductor 复核：codemode 264/264、shell failures 29/29、extraction 27/27 全 EXIT=0。review 存档 .agents/tasks/T-65-N1-review/review.md。
-- 评审非阻塞记录（后续可选，未排期）：身份所有权/双调无仓库测试守门（最小补法：既有毒化测试加 streak 参数）；四类身份语义无仓库测试；大 code 身份复制内存量级；OOM 静默退空身份护栏失效（与 arguments_json 现行为一致）；无自动化 e2e 三步停。shell+file 缺口维持重开条件。
+- 评审非阻塞记录（后续可选，未排期）：身份所有权无仓库测试守门——已补（85e918760c）：既有毒化测试加 streak 身份源 + 双毒化 + 读回断言，去 dupe 变异崩溃证明有牙；双调 deinitRecords 仍无仓库测试；四类身份语义无仓库测试；大 code 身份复制内存量级；OOM 静默退空身份护栏失效（与 arguments_json 现行为一致）；无自动化 e2e 三步停。shell+file 缺口维持重开条件。
