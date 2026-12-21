@@ -1114,20 +1114,20 @@ describe("lean auto mode reliability", () => {
   );
 
   test(
-    "rtk remains reviewer owned as an unresolved executable boundary",
+    "an unresolved executable wrapper remains reviewer owned",
     async () => {
       const root = createIsolatedRoot();
-      const marker = join(root.root, "rtk-must-not-run");
-      const bin = installRecorder(root, "rtk", marker);
+      const marker = join(root.root, "env-must-not-run");
+      const bin = installRecorder(root, "env", marker);
       const gateway = startGateway(
         [
-          cleanCommandCall("rtk git status --short", "review_rtk"),
+          cleanCommandCall("env git status --short", "review_env"),
           (body) => {
             expect(body).toContain("review_caution");
-            return fakeGatewayFinalText("rtk remained blocked");
+            return fakeGatewayFinalText("the wrapper remained blocked");
           },
         ],
-        [fakeGatewayHeldDecision("rtk_review")],
+        [fakeGatewayHeldDecision("env_review")],
       );
       const result = await runFx(
         ["ask", "--quiet", "--json", "--no-save", "Do not run unresolved wrappers."],

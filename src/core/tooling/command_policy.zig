@@ -626,7 +626,7 @@ test "command risk note detects direct destructive effects only" {
     try std.testing.expect(command_risk_note_for("git reset -hq --hard") == null);
     try std.testing.expect(command_risk_note_for("git -C clean status") == null);
     try std.testing.expect(command_risk_note_for("git --unknown clean -fd") == null);
-    try std.testing.expect(command_risk_note_for("rtk rm -rf generated") == null);
+    try std.testing.expect(command_risk_note_for("env rm -rf generated") == null);
     try std.testing.expectEqual(
         DestructiveEffect.remove_files,
         destructive_effect_for("git rm -- -n").?,

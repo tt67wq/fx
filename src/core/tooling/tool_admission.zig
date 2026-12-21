@@ -918,7 +918,7 @@ test "direct git push branch proof accepts only explicit literal operands" {
         )).?,
     );
     for ([_][]const u8{
-        "rtk git push origin feature/media-ui",
+        "env git push origin feature/media-ui",
         "git push origin HEAD",
         "git push origin $BRANCH",
         "git push origin \"${BRANCH}\"",
@@ -5093,7 +5093,7 @@ test "delegated command effects remain reviewer owned" {
         "git checkout feature/repro",
         "git switch feature/repro",
         "git pull --ff-only",
-        "rtk rm -rf generated",
+        "env rm -rf generated",
         "printf ok # harmless; rm victim",
         "cat <<EOF\nrm victim\nEOF",
         "rm --help",

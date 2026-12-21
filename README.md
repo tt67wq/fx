@@ -25,20 +25,6 @@ Codemode is off by default and is enabled per profile in `~/.fx/settings.json`:
 }
 ```
 
-## rtk (experimental)
-
-When enabled, shell commands are rewritten through [rtk](https://www.rtk-ai.app/), a CLI proxy that filters and summarizes command output before it reaches the model. Treat compressed output as the command result; run a command with an explicit `rtk` prefix, such as `rtk git status`, when you need the full uncompressed output. Unknown commands, failures, timeouts, and empty rewrites fall back to the original command.
-
-Like codemode, rtk is off by default:
-
-```json
-{
-  "experimental": {
-    "rtk": true
-  }
-}
-```
-
 ## Next-prompt suggestions (opt-in)
 
 After a turn finishes normally, fx can ask a small model for your likely next prompt and show it as dim ghost text in the empty composer. Press Tab or Right Arrow to insert the suggestion without sending it; Esc dismisses it, and typing hides it. Tab keeps its existing meanings first: menus, completions, and inline completion all win over accepting a suggestion.
