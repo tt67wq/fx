@@ -95,3 +95,19 @@ jev 调用频率≈真循环频率（约 1 段/周），成本可忽略；判断
 - 真机 fake-gateway 驱动：gate 开 + 3 步同嵌套失败 → 第 3 步护栏停、notice 入 session log、EXIT=1、第 4 步 SHOULD_NOT_REACH 未送达。注意 fake gateway 须按「请求带 tools」区分 agent 步与 cache-warmer 步，否则计数错位（首版误判未触发的根因）。
 
 不做（重开条件）：参数漂移变体（模型每次堆新 flag，精确 arguments 不匹配）；成功无进展循环；jev 裁决层与命令族归一化。
+
+## 独立评审轮（2026-12-21，两轮收口）
+
+fx-pi1（MiniMax-M4）独立评审 990f3456bf：
+
+- 第一轮 changes-requested：B1 use-after-free——bridge 是 per-call arena，每次嵌套调用返回即 deinit，记录的 arguments_json 借用切片在 streak 读取时已悬垂（0xAA 毒化探针实证）。初版「arena 活过脚本调用」判断错误。
+- 修复 00aa6be427：record_allocator（执行调用 result arena）dupe owning copy + deinitRecords 两路径 defer 释放 + 提取点再 dupe 进 result arena。红测（毒化源 buffer）先行。
+- 第二轮 pass sha=00aa6be427：同形探针复跑字节正确；补探针验证提取副本存活 + 双调 deinitRecords 不双 free；GPA 无泄漏；生产 arena 路径 free 是 no-op 多一层余量；全部验收 EXIT=0。review 存档 fx-pi1 分支 2f9aabd8dd。
+
+评审确认的后续缺口（重开条件补充，非本轮范围）：
+- N1：run_script python/shell+file 的 canonical 命令内嵌随机临时目录，指纹每次不同，streak 永远到不了 3（python 脚本循环护栏失效）。
+- N2：嵌套 .denied 不穿透（直接被拒计 streak，嵌套被拒不计），可无限重试被拒命令。
+- N3：仅 success 信封提取，脚本抛异常让外层变 failure 即可藏住嵌套失败。
+- N4：32 槽静默溢出，b2c2 每轮 92+ 次嵌套调用正好卡在这量级，overflow 标志无人读。
+- N8：无 bridge.call→recordNestedCall→提取 的端到端测试（host 层 owning 单测已补）。
+- wasi 路径（executeWorkspaceToolCallInner）无提取点，自 990f3456bf 即存在，发行目标不受影响。
