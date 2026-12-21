@@ -1,8 +1,38 @@
 # fx
 
-## 0.0.16
+## 0.0.17
 
 <!-- release:start -->
+
+**See the model think, watch background commands from the conversation, and get a crash record when fx goes down.**
+
+### New Features
+
+- Model thinking streams into the transcript as a dim secondary block while the model reasons. Turn it on with fx config set show_thinking true; the block also appears in the Ctrl+O full transcript, stays out of saved sessions, and never renders encrypted or signature-only reasoning.
+- Background shell sessions can deliver watched output to the agent inbox, so a long build or tail -f reports back without polling.
+- A panic or segfault now leaves a two-line crash record under ~/.fx/ that /trace can read.
+- Next-prompt ghost text suggests a follow-up prompt after a turn ends; accept it with Tab. Configure the suggestion model with fx config set prompt_suggestions.model.
+- Codemode scripts keep store/load state across calls within a session, can run Python through a configurable interpreter (experimental.codemode_python), and accept timeouts up to 300000ms.
+- A response_language profile setting turns off the reply-language guard.
+- auto_compact_tokens caps where automatic compaction starts on large-window models; values below 50000 are refused and 0 keeps the percentage-based behavior.
+
+### Improvements
+
+- Edited rule files reach the conversation at the start of the next turn instead of waiting for a tool to reach them, and sent rules survive a resume.
+- The turn token line shows cache reads and reasoning tokens parsed from provider usage details.
+- The model context status line names the auto-compact point, and each turn carries a model-side context status note.
+- Moving the MCP catalog out of the cached stable prefix keeps prompt caching intact when servers change mid-session.
+- MCP no-store capped results keep both head and tail instead of only the head.
+- read_tool_result rejects unknown argument keys instead of silently ignoring them.
+- Superseded stream rewrites log as superseded rather than failed, and steering failures report the real cause.
+- fx config set refuses provider-prefixed suggestion model IDs, and credential-gate failures leave a trace.
+
+### Breaking Changes
+
+- The experimental rtk output-compression hook is removed, including the experimental.rtk setting. Codemode scripts filter command output themselves; remove the key from settings.json if present.
+<!-- release:end -->
+
+## 0.0.16
 
 **fx uses 41% fewer tokens. The CLI is 2.8% smaller. libfx npm downloads are about 60% smaller. Edit files up to 4× larger, now up to 16 MiB.**
 
@@ -56,7 +86,6 @@
 - libfx now requires Node.js `^20.19.0 || >=22.12.0`, including when loaded with `require()`.
 - libfx 0.0.15 cannot reopen saved turns containing the new context updates. Upgrade every worker sharing their session store before starting new turns.
 
-<!-- release:end -->
 
 ## 0.0.15
 
