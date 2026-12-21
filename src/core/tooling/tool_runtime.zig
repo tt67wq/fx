@@ -3110,11 +3110,17 @@ test "codemode host records own the canonical arguments after the call arena die
     // own a copy: poison the source after recording and read it back.
     var source = "{\"action\":\"run\",\"command\":\"curl gradle\"}".*;
     const args: []const u8 = &source;
-    host.recordNestedCall("run_command", .failure, 5, args, null, null);
+    // N1 review guard: the streak identity is arena memory too, so it
+    // gets the same poison treatment as the canonical arguments.
+    var id_source = "{\"language\":\"python\",\"code\":\"print(1)\"}".*;
+    const identity: []const u8 = &id_source;
+    host.recordNestedCall("run_script", .failure, 5, args, null, identity);
     host.recordNestedCall("read_file", .ok, 1, null, null, null);
     host.recordNestedCall("run_command", .ok, 2, args, null, null);
     @memset(&source, 0xAA);
+    @memset(&id_source, 0xAA);
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[0].arguments_json);
+    try std.testing.expectEqualStrings("{\"language\":\"python\",\"code\":\"print(1)\"}", host.nested_calls[0].streak_arguments_json);
     try std.testing.expectEqualStrings("", host.nested_calls[1].arguments_json);
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[2].arguments_json);
 }
