@@ -159,7 +159,7 @@ fn call(
     );
     if (outcome.decision.isDenied() or outcome.tool_failure != null) {
         const reason = try deniedReason(arena, tool.name, outcome);
-        state.recordNestedCall(tool.name, if (outcome.tool_failure != null) .failure else .denied, nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, reason);
+        state.recordNestedCall(tool.name, if (outcome.tool_failure != null) .failure else .denied, nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, reason, canonical.streak_arguments_json);
         return deniedResult(allocator, reason);
     }
 
@@ -174,7 +174,7 @@ fn call(
         .max_tool_result_bytes = ctx.max_tool_result_bytes,
         .classification_complete = true,
     }) catch |err| {
-        state.recordNestedCall(tool.name, mapNestedOutcome(null, err), nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, null);
+        state.recordNestedCall(tool.name, mapNestedOutcome(null, err), nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, null, canonical.streak_arguments_json);
         return err;
     };
     // Ownership (ISSUE-29 item 2): result.command_replay_capture is always
@@ -196,13 +196,13 @@ fn call(
     // Wait-for-completion, then discard: a cancel that arrived during the
     // nested call must not hand the script a usable value.
     if (state.cancelled()) {
-        state.recordNestedCall(tool.name, .cancelled, nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, null);
+        state.recordNestedCall(tool.name, .cancelled, nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, null, canonical.streak_arguments_json);
         return error.Cancelled;
     }
 
     // F2: a normal return can carry status .failure (missing file, non-zero
     // exit) or observe cancellation; record the real outcome, not .ok.
-    state.recordNestedCall(tool.name, mapNestedOutcome(result, null), nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, result.model_output);
+    state.recordNestedCall(tool.name, mapNestedOutcome(result, null), nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, result.model_output, canonical.streak_arguments_json);
     if (isShellBackedFaceName(tool.name)) {
         return shellResult(allocator, arena, result);
     }
@@ -212,6 +212,10 @@ fn call(
 const CanonicalCall = struct {
     name: []const u8,
     arguments_json: []const u8,
+    /// The failure-streak identity: the logical action without per-call
+    /// randomness (the python temp dir). Empty means arguments_json is
+    /// already deterministic and serves as the identity (T-65 review N1).
+    streak_arguments_json: []const u8 = "",
 };
 
 /// Writes the model-visible field detail for one argument rejection into
@@ -601,7 +605,27 @@ fn canonicalRunScript(
         try out.writer.print(",\"timeout_ms\":{d}", .{value});
     }
     try out.writer.writeByte('}');
-    return .{ .name = "shell", .arguments_json = try out.toOwnedSlice() };
+    // N1 (python branch): the argv embeds the per-call random temp dir,
+    // so the streak identity is the logical script instead: language,
+    // code, the original file value, and the clamped timeout. intent is
+    // a comment and never enters the identity. shell without file keeps
+    // the canonical command as its identity (already deterministic).
+    var streak: []const u8 = "";
+    if (language == .python) {
+        var s_out: std.Io.Writer.Allocating = .init(arena);
+        try s_out.writer.writeAll("{\"language\":\"python\",\"code\":");
+        try std.json.Stringify.value(code_value.string, .{}, &s_out.writer);
+        if (object.get("file")) |file_value| {
+            try s_out.writer.writeAll(",\"file\":");
+            try std.json.Stringify.value(file_value.string, .{}, &s_out.writer);
+        }
+        if (timeout_ms) |value| {
+            try s_out.writer.print(",\"timeout_ms\":{d}", .{value});
+        }
+        try s_out.writer.writeByte('}');
+        streak = try s_out.toOwnedSlice();
+    }
+    return .{ .name = "shell", .arguments_json = try out.toOwnedSlice(), .streak_arguments_json = streak };
 }
 
 /// The script-facing schema behind tools.list's run_script entry. The tool
@@ -1048,6 +1072,28 @@ test "run_script python canonicalizes to a fixed python3 argv through a fx temp 
     try std.testing.expectEqualStrings("print('hi')", content);
 }
 
+// T-65 review N1 (python branch): the streak identity of a python
+// run_script must not contain the per-call random temp dir, so the same
+// code lands on the same failure streak across calls.
+test "run_script python streak identity is stable across calls with the same code" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const temp_base = try arena.print("/tmp/fx-run-script-n1-{d}", .{io_mod.nanoTimestamp()});
+    try std.Io.Dir.cwd().createDirPath(io_mod.getIo(), temp_base);
+    defer std.Io.Dir.cwd().deleteTree(io_mod.getIo(), temp_base) catch {};
+    var temp_dir_a: ?[]const u8 = null;
+    var temp_dir_b: ?[]const u8 = null;
+    const args = "{\"language\":\"python\",\"code\":\"print('hi')\"}";
+    const a = try canonicalNestedCall(arena, .{ .name = "run_script" }, args, .{ .workspace_root = temp_base, .temp_base = temp_base }, &temp_dir_a, null);
+    const b = try canonicalNestedCall(arena, .{ .name = "run_script" }, args, .{ .workspace_root = temp_base, .temp_base = temp_base }, &temp_dir_b, null);
+    // Execution argv still differs (random temp dirs); the streak identity
+    // must not.
+    try std.testing.expect(!std.mem.eql(u8, a.arguments_json, b.arguments_json));
+    try std.testing.expectEqualStrings(a.streak_arguments_json, b.streak_arguments_json);
+    try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "fx-run-script-") == null);
+    try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "print(") != null);
+}
 test "run_script file param copies a workspace file and prefixes CTX_FILE" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

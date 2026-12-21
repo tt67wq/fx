@@ -1322,6 +1322,10 @@ pub const NestedCallRecord = struct {
     /// ISSUE-65: the failure streak reads this to treat a nested shell
     /// failure like the direct call with the same arguments.
     arguments_json: []const u8 = "",
+    /// The logical identity without per-call randomness (N1 python temp
+    /// dir). Owned like arguments_json; empty means arguments_json is the
+    /// identity.
+    streak_arguments_json: []const u8 = "",
 };
 
 /// Fixed failure-body summary capacity; past it only the overflow flag.
@@ -1405,11 +1409,17 @@ fn extractNestedShellFailures(arena: Allocator, host: *const CodemodeHostState) 
         if (record.outcome != .failure and record.outcome != .denied) continue;
         if (!std.mem.eql(u8, record.name, "run_command") and
             !std.mem.eql(u8, record.name, "run_script")) continue;
-        if (record.arguments_json.len == 0) continue;
+        // N1: the logical identity wins over the argv, which for python
+        // embeds a fresh random temp dir on every call.
+        const identity = if (record.streak_arguments_json.len > 0)
+            record.streak_arguments_json
+        else
+            record.arguments_json;
+        if (identity.len == 0) continue;
         try nested_failures.append(arena, .{
             .id = record.name,
             .name = "shell",
-            .arguments_json = try arena.dupe(u8, record.arguments_json),
+            .arguments_json = try arena.dupe(u8, identity),
         });
     }
     return nested_failures.items;
@@ -1456,7 +1466,7 @@ pub const CodemodeHostState = struct {
     /// model-visible output text that exit carries (null clears the
     /// excerpt slot). Past capacity keeps the recorded entries, raises
     /// the overflow flag, and leaves the excerpt frozen.
-    pub fn recordNestedCall(self: *CodemodeHostState, name: []const u8, outcome: NestedCallOutcome, duration_ms: u64, arguments_json: ?[]const u8, output_text: ?[]const u8) void {
+    pub fn recordNestedCall(self: *CodemodeHostState, name: []const u8, outcome: NestedCallOutcome, duration_ms: u64, arguments_json: ?[]const u8, output_text: ?[]const u8, streak_arguments_json: ?[]const u8) void {
         if (self.nested_call_count >= max_nested_call_records) {
             self.nested_call_overflow = true;
             return;
@@ -1469,7 +1479,12 @@ pub const CodemodeHostState = struct {
             (alloc.dupe(u8, raw_args) catch "")
         else
             raw_args;
-        self.nested_calls[self.nested_call_count] = .{ .name = name, .outcome = outcome, .duration_ms = duration_ms, .arguments_json = owned_args };
+        const raw_streak = streak_arguments_json orelse "";
+        const owned_streak = if (self.record_allocator) |alloc|
+            (if (raw_streak.len > 0) (alloc.dupe(u8, raw_streak) catch "") else "")
+        else
+            raw_streak;
+        self.nested_calls[self.nested_call_count] = .{ .name = name, .outcome = outcome, .duration_ms = duration_ms, .arguments_json = owned_args, .streak_arguments_json = owned_streak };
         self.nested_call_count += 1;
         self.nested_output_excerpt.set(name, outcome, duration_ms, output_text orelse "");
     }
@@ -1481,6 +1496,7 @@ pub const CodemodeHostState = struct {
         const alloc = self.record_allocator orelse return;
         for (self.nested_calls[0..self.nested_call_count]) |record| {
             if (record.arguments_json.len > 0) alloc.free(record.arguments_json);
+            if (record.streak_arguments_json.len > 0) alloc.free(record.streak_arguments_json);
         }
         self.nested_call_count = 0;
     }
@@ -3059,8 +3075,8 @@ test "codemode nested call summary records exits and overflow" {
             .arguments_json = "{}",
         },
     };
-    host.recordNestedCall("read_file", .ok, 0, null, null);
-    host.recordNestedCall("run_command", .denied, 0, null, null);
+    host.recordNestedCall("read_file", .ok, 0, null, null, null);
+    host.recordNestedCall("run_command", .denied, 0, null, null, null);
     try std.testing.expectEqual(@as(usize, 2), host.nestedCallCount());
     try std.testing.expectEqualStrings("read_file", host.nested_calls[0].name);
     try std.testing.expectEqual(NestedCallOutcome.ok, host.nested_calls[0].outcome);
@@ -3068,7 +3084,7 @@ test "codemode nested call summary records exits and overflow" {
 
     // Filling past the fixed capacity keeps the recorded entries and raises
     // the overflow flag instead of dropping recorded ones.
-    for (0..40) |_| host.recordNestedCall("glob_files", .ok, 0, null, null);
+    for (0..40) |_| host.recordNestedCall("glob_files", .ok, 0, null, null, null);
     try std.testing.expect(host.nested_call_overflow);
     try std.testing.expectEqual(max_nested_call_records, host.nestedCallCount());
 }
@@ -3094,9 +3110,9 @@ test "codemode host records own the canonical arguments after the call arena die
     // own a copy: poison the source after recording and read it back.
     var source = "{\"action\":\"run\",\"command\":\"curl gradle\"}".*;
     const args: []const u8 = &source;
-    host.recordNestedCall("run_command", .failure, 5, args, null);
-    host.recordNestedCall("read_file", .ok, 1, null, null);
-    host.recordNestedCall("run_command", .ok, 2, args, null);
+    host.recordNestedCall("run_command", .failure, 5, args, null, null);
+    host.recordNestedCall("read_file", .ok, 1, null, null, null);
+    host.recordNestedCall("run_command", .ok, 2, args, null, null);
     @memset(&source, 0xAA);
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[0].arguments_json);
     try std.testing.expectEqualStrings("", host.nested_calls[1].arguments_json);
@@ -3117,16 +3133,43 @@ test "nested failure extraction counts denied shell calls like failures" {
     };
     defer host.deinitRecords();
     const args = "{\"action\":\"run\",\"command\":\"rm -rf /\"}";
-    host.recordNestedCall("run_command", .denied, 1, args, null);
-    host.recordNestedCall("run_command", .failure, 1, args, null);
-    host.recordNestedCall("run_command", .cancelled, 1, args, null);
-    host.recordNestedCall("run_command", .ok, 1, args, null);
+    host.recordNestedCall("run_command", .denied, 1, args, null, null);
+    host.recordNestedCall("run_command", .failure, 1, args, null, null);
+    host.recordNestedCall("run_command", .cancelled, 1, args, null, null);
+    host.recordNestedCall("run_command", .ok, 1, args, null, null);
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
     // denied + failure count; cancelled and ok do not. Same arguments dedupe
     // happens later in observe, so extraction keeps both records.
     try std.testing.expectEqual(@as(usize, 2), failures.len);
+}
+
+// T-65 review N1: a python run_script argv embeds a per-call random temp
+// dir. The streak identity must be the logical script, so extraction
+// prefers streak_arguments_json when the producer supplied it.
+test "nested failure extraction prefers the streak identity over the random argv" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = std.testing.allocator,
+    };
+    defer host.deinitRecords();
+    const argv_a = "{\"action\":\"run\",\"command\":\"python3 /tmp/fx-run-script-aaaa/script.py\"}";
+    const argv_b = "{\"action\":\"run\",\"command\":\"python3 /tmp/fx-run-script-bbbb/script.py\"}";
+    const identity = "{\"language\":\"python\",\"code\":\"print(1)\"}";
+    host.recordNestedCall("run_script", .failure, 1, argv_a, null, identity);
+    host.recordNestedCall("run_script", .failure, 1, argv_b, null, identity);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
+    try std.testing.expectEqual(@as(usize, 2), failures.len);
+    // Both records surface the same identity, so the streak sees one
+    // unchanged failure even though the argv differs every call.
+    try std.testing.expectEqualStrings(identity, failures[0].arguments_json);
+    try std.testing.expectEqualStrings(identity, failures[1].arguments_json);
 }
 
 test "nested failure extraction runs for a failed codemode envelope too" {
@@ -3139,7 +3182,7 @@ test "nested failure extraction runs for a failed codemode envelope too" {
     };
     defer host.deinitRecords();
     const args = "{\"action\":\"run\",\"command\":\"curl gradle\"}";
-    host.recordNestedCall("run_command", .failure, 1, args, null);
+    host.recordNestedCall("run_command", .failure, 1, args, null, null);
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     // The helper takes only the host records, so envelope status cannot
@@ -3160,7 +3203,7 @@ test "codemode nested output excerpt stores a short model output verbatim" {
             .arguments_json = "{}",
         },
     };
-    host.recordNestedCall("run_command", .ok, 123, null, "{\"output_delta\":\"hello probes\"}");
+    host.recordNestedCall("run_command", .ok, 123, null, "{\"output_delta\":\"hello probes\"}", null);
     try std.testing.expectEqualStrings("{\"output_delta\":\"hello probes\"}", host.nested_output_excerpt.text);
     try std.testing.expectEqualStrings("run_command", host.nested_output_excerpt.name);
     try std.testing.expectEqual(NestedCallOutcome.ok, host.nested_output_excerpt.outcome);
@@ -3183,7 +3226,7 @@ test "codemode nested output excerpt keeps head and tail of oversized output" {
     @memset(big, 'x');
     @memcpy(big[0..9], "HEAD-SENT");
     @memcpy(big[big.len - 9 ..], "TAIL-SENT");
-    host.recordNestedCall("run_command", .failure, 999, null, big);
+    host.recordNestedCall("run_command", .failure, 999, null, big, null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, "HEAD-SENT") != null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, "TAIL-SENT") != null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, " bytes omitted]...") != null);
@@ -3201,10 +3244,10 @@ test "codemode nested output excerpt clears on an exit without output" {
             .arguments_json = "{}",
         },
     };
-    host.recordNestedCall("run_command", .ok, 5, null, "first output");
+    host.recordNestedCall("run_command", .ok, 5, null, "first output", null);
     // The latest exit carries no output text: the slot must be empty, not
     // still holding the previous call's text.
-    host.recordNestedCall("read_file", .ok, 5, null, null);
+    host.recordNestedCall("read_file", .ok, 5, null, null, null);
     try std.testing.expectEqualStrings("", host.nested_output_excerpt.text);
 }
 
@@ -3219,11 +3262,11 @@ test "codemode nested output excerpt freezes past record capacity" {
             .arguments_json = "{}",
         },
     };
-    for (0..max_nested_call_records - 1) |_| host.recordNestedCall("glob_files", .ok, 0, null, null);
-    host.recordNestedCall("run_command", .ok, 5, null, "last real output");
+    for (0..max_nested_call_records - 1) |_| host.recordNestedCall("glob_files", .ok, 0, null, null, null);
+    host.recordNestedCall("run_command", .ok, 5, null, "last real output", null);
     // The 33rd exit raises the overflow flag and must not clear or
     // rewrite the excerpt: it never names a dropped record.
-    for (0..40) |_| host.recordNestedCall("glob_files", .ok, 0, null, null);
+    for (0..40) |_| host.recordNestedCall("glob_files", .ok, 0, null, null, null);
     try std.testing.expect(host.nested_call_overflow);
     try std.testing.expectEqualStrings("last real output", host.nested_output_excerpt.text);
     try std.testing.expectEqualStrings("run_command", host.nested_output_excerpt.name);
@@ -3245,17 +3288,17 @@ test "codemode nested output excerpt stores the coverage matrix shapes" {
         },
     };
     // Row 1: the command ran to completion and its full delta is there.
-    host.recordNestedCall("run_command", .ok, 31496, null, "{\"state\":\"exited\",\"output_delta\":\"probe one\\n\"}");
+    host.recordNestedCall("run_command", .ok, 31496, null, "{\"state\":\"exited\",\"output_delta\":\"probe one\\n\"}", null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, "probe one") != null);
     try std.testing.expectEqual(NestedCallOutcome.ok, host.nested_output_excerpt.outcome);
     // Row 2: the yield fired first, so the snapshot reports running and
     // still carries the bytes produced so far.
-    host.recordNestedCall("run_command", .ok, 30001, null, "{\"state\":\"running\",\"session_id\":\"shell-xyz\",\"output_delta\":\"partial probe\\n\"}");
+    host.recordNestedCall("run_command", .ok, 30001, null, "{\"state\":\"running\",\"session_id\":\"shell-xyz\",\"output_delta\":\"partial probe\\n\"}", null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, "state\":\"running") != null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, "partial probe") != null);
     // Row 3: the command was killed by its own timeout; the snapshot
     // keeps the error name and the bytes produced before the kill.
-    host.recordNestedCall("run_command", .failure, 60001, null, "{\"error\":\"TimeoutExpired\",\"output_delta\":\"killed probe\"}");
+    host.recordNestedCall("run_command", .failure, 60001, null, "{\"error\":\"TimeoutExpired\",\"output_delta\":\"killed probe\"}", null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, "TimeoutExpired") != null);
     try std.testing.expect(std.mem.find(u8, host.nested_output_excerpt.text, "killed probe") != null);
     try std.testing.expectEqual(NestedCallOutcome.failure, host.nested_output_excerpt.outcome);
