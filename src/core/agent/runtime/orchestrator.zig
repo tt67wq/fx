@@ -12706,6 +12706,15 @@ fn processQueuedPromptLoop(
                 tool_call,
                 execution,
             );
+            // ISSUE-65: nested shell failures inside a successful codemode
+            // envelope join the same streak as direct shell failures.
+            for (execution.nested_shell_failures) |nested_call| {
+                try shell_execution_failure_retry.observe(
+                    arena,
+                    nested_call,
+                    .{ .status = .failure, .model_output = "" },
+                );
+            }
             try runtime_tool_presentation.finishExecutedToolStatus(
                 deps,
                 call_allocator,

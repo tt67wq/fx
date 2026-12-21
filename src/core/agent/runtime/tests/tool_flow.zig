@@ -945,6 +945,69 @@ test "tool execution result propagates inner search usage exactly once" {
     try std.testing.expectEqual(@as(u32, 2), hooks.inner_usages.items[0].web_search_requests);
 }
 
+test "nested shell failures inside a successful codemode envelope end the turn on the third unchanged step" {
+    const alloc = std.testing.allocator;
+    const nested_args = "{\"action\":\"run\",\"command\":\"curl gradle\"}";
+    const nested_failure: types.ToolCall = .{ .id = "n", .name = "shell", .arguments_json = nested_args };
+    const codemode_call = toolCall("cm", "codemode", "{\"script\":\"1\"}");
+    const calls = [_]ToolCall{codemode_call};
+    // Three steps each run one codemode call whose envelope succeeds but
+    // carries the same failed nested shell call; the third ends the turn.
+    const completions = [_]FakeCompletion{
+        .{ .tool_calls = &calls },
+        .{ .tool_calls = &calls },
+        .{ .tool_calls = &calls },
+        .{ .content = "should not reach" },
+    };
+    var gateway = FakeGateway.init(alloc, &completions);
+    defer gateway.deinit();
+    var hooks = FakeAgentRuntimeDeps.init(alloc);
+    defer hooks.deinit();
+    const plan: test_support.FakeExecPlan = .{ .result = .{
+        .model_output = "ok",
+        .nested_shell_failures = &.{nested_failure},
+    } };
+    hooks.exec_plans = &.{ plan, plan, plan };
+    var fixture = PromptFixture{};
+
+    try runFakePrompt(&gateway, &hooks, fixture.config(), fixture.job());
+
+    // The turn ended after three codemode steps with the repeated-failure
+    // notice, not after the fourth completion.
+    try std.testing.expectEqual(@as(usize, 3), hooks.executed_names.items.len);
+    var saw_notice = false;
+    for (hooks.texts.items) |text| {
+        if (std.mem.find(u8, text, "Repeated identical shell failures") != null) saw_notice = true;
+    }
+    try std.testing.expect(saw_notice);
+}
+
+test "a successful codemode envelope without nested failures never ends the turn" {
+    const alloc = std.testing.allocator;
+    const codemode_call = toolCall("cm", "codemode", "{\"script\":\"1\"}");
+    const calls = [_]ToolCall{codemode_call};
+    const completions = [_]FakeCompletion{
+        .{ .tool_calls = &calls },
+        .{ .tool_calls = &calls },
+        .{ .tool_calls = &calls },
+        .{ .content = "final" },
+    };
+    var gateway = FakeGateway.init(alloc, &completions);
+    defer gateway.deinit();
+    var hooks = FakeAgentRuntimeDeps.init(alloc);
+    defer hooks.deinit();
+    const plan: test_support.FakeExecPlan = .{ .result = .{ .model_output = "ok" } };
+    hooks.exec_plans = &.{ plan, plan, plan };
+    var fixture = PromptFixture{};
+
+    try runFakePrompt(&gateway, &hooks, fixture.config(), fixture.job());
+
+    try std.testing.expectEqual(@as(usize, 3), hooks.executed_names.items.len);
+    for (hooks.texts.items) |text| {
+        try std.testing.expect(std.mem.find(u8, text, "Repeated identical shell failures") == null);
+    }
+}
+
 test "processQueuedPrompt presents invalid registered call without running it" {
     const alloc = std.testing.allocator;
     const calls = [_]ToolCall{toolCall("call_1", "web_fetch", "{\"url\":1}")};

@@ -159,7 +159,7 @@ fn call(
     );
     if (outcome.decision.isDenied() or outcome.tool_failure != null) {
         const reason = try deniedReason(arena, tool.name, outcome);
-        state.recordNestedCall(tool.name, if (outcome.tool_failure != null) .failure else .denied, nestedDurationMs(started_ms, io_mod.milliTimestamp()), reason);
+        state.recordNestedCall(tool.name, if (outcome.tool_failure != null) .failure else .denied, nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, reason);
         return deniedResult(allocator, reason);
     }
 
@@ -174,7 +174,7 @@ fn call(
         .max_tool_result_bytes = ctx.max_tool_result_bytes,
         .classification_complete = true,
     }) catch |err| {
-        state.recordNestedCall(tool.name, mapNestedOutcome(null, err), nestedDurationMs(started_ms, io_mod.milliTimestamp()), null);
+        state.recordNestedCall(tool.name, mapNestedOutcome(null, err), nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, null);
         return err;
     };
     // Ownership (ISSUE-29 item 2): result.command_replay_capture is always
@@ -196,13 +196,13 @@ fn call(
     // Wait-for-completion, then discard: a cancel that arrived during the
     // nested call must not hand the script a usable value.
     if (state.cancelled()) {
-        state.recordNestedCall(tool.name, .cancelled, nestedDurationMs(started_ms, io_mod.milliTimestamp()), null);
+        state.recordNestedCall(tool.name, .cancelled, nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, null);
         return error.Cancelled;
     }
 
     // F2: a normal return can carry status .failure (missing file, non-zero
     // exit) or observe cancellation; record the real outcome, not .ok.
-    state.recordNestedCall(tool.name, mapNestedOutcome(result, null), nestedDurationMs(started_ms, io_mod.milliTimestamp()), result.model_output);
+    state.recordNestedCall(tool.name, mapNestedOutcome(result, null), nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, result.model_output);
     if (isShellBackedFaceName(tool.name)) {
         return shellResult(allocator, arena, result);
     }

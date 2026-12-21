@@ -269,6 +269,16 @@ pub const ShellExecutionFailureRetryState = struct {
         self.current.clearRetainingCapacity();
     }
 
+    /// The streak identity of one shell call's arguments. Shared so a
+    /// nested failure synthesized from a codemode record lands on the same
+    /// streak as the direct call with the same arguments.
+    pub fn failureDigest(arguments_json: []const u8) TerminalValidationDigest {
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        hash.update("fx.shell-execution-failure.v1\x00");
+        hash.update(arguments_json);
+        return hash.finalResult();
+    }
+
     pub fn observe(
         self: *ShellExecutionFailureRetryState,
         alloc: Allocator,
@@ -278,10 +288,7 @@ pub const ShellExecutionFailureRetryState = struct {
         if (!std.mem.eql(u8, call.name, "shell") or execution.status != .failure) {
             return;
         }
-        var hash = std.crypto.hash.sha2.Sha256.init(.{});
-        hash.update("fx.shell-execution-failure.v1\x00");
-        hash.update(call.arguments_json);
-        const digest = hash.finalResult();
+        const digest = failureDigest(call.arguments_json);
         if (findStreak(self.current.items, digest) != null) return;
         try self.current.append(alloc, .{ .digest = digest, .steps = 0 });
     }
@@ -595,6 +602,71 @@ test "shell execution failures end the turn on the third unchanged step" {
     try std.testing.expectEqual(@as(usize, 2), state.previous.items.len);
     try std.testing.expectEqual(@as(u32, 4), state.previous.items[0].steps);
     try std.testing.expectEqual(@as(u32, 2), state.previous.items[1].steps);
+}
+
+test "nested shell failures join the same streak as direct shell failures" {
+    const alloc = std.testing.allocator;
+    const args = "{\"action\":\"run\",\"command\":\"curl gradle\"}";
+    const direct: ToolCall = .{ .id = "d", .name = "shell", .arguments_json = args };
+    const nested: ToolCall = .{ .id = "n", .name = "shell", .arguments_json = args };
+    const failed = ToolExecutionResult{ .status = .failure, .model_output = "exit 2" };
+    var state: ShellExecutionFailureRetryState = .{};
+    defer state.deinit(alloc);
+
+    // The digest helper is shared so a nested failure synthesized from a
+    // codemode record lands on the same streak as the direct call.
+    try std.testing.expectEqualSlices(
+        u8,
+        &ShellExecutionFailureRetryState.failureDigest(direct.arguments_json),
+        &ShellExecutionFailureRetryState.failureDigest(nested.arguments_json),
+    );
+
+    // Two direct failures then one nested failure with the same arguments
+    // end the turn on the third unchanged step.
+    for ([_]bool{ false, false, true }) |stops| {
+        state.beginBatch();
+        try state.observe(alloc, direct, failed);
+        try std.testing.expectEqual(stops, state.finishBatch(false));
+    }
+}
+
+test "nested and direct shell failures accumulate one streak across steps" {
+    const alloc = std.testing.allocator;
+    const args = "{\"action\":\"run\",\"command\":\"curl gradle\"}";
+    const direct: ToolCall = .{ .id = "d", .name = "shell", .arguments_json = args };
+    const nested: ToolCall = .{ .id = "n", .name = "shell", .arguments_json = args };
+    const failed = ToolExecutionResult{ .status = .failure, .model_output = "exit 2" };
+    const succeeded = ToolExecutionResult{ .model_output = "ok" };
+    var state: ShellExecutionFailureRetryState = .{};
+    defer state.deinit(alloc);
+
+    // Step 1: direct failure. Step 2: nested failure with same arguments.
+    // Step 3: direct failure again. The third unchanged step ends the turn.
+    state.beginBatch();
+    try state.observe(alloc, direct, failed);
+    try std.testing.expectEqual(false, state.finishBatch(false));
+    state.beginBatch();
+    try state.observe(alloc, nested, failed);
+    try std.testing.expectEqual(false, state.finishBatch(false));
+    state.beginBatch();
+    try state.observe(alloc, direct, failed);
+    try std.testing.expectEqual(true, state.finishBatch(false));
+
+    // A file change resets the streak: the next failure counts as first.
+    state.deinit(alloc);
+    state.beginBatch();
+    try state.observe(alloc, nested, failed);
+    try std.testing.expectEqual(false, state.finishBatch(true));
+    state.beginBatch();
+    try state.observe(alloc, direct, failed);
+    try std.testing.expectEqual(false, state.finishBatch(false));
+
+    // A successful codemode envelope with no nested failure does not count.
+    state.deinit(alloc);
+    state.beginBatch();
+    try state.observe(alloc, direct, succeeded);
+    try std.testing.expectEqual(false, state.finishBatch(false));
+    try std.testing.expectEqual(@as(usize, 0), state.previous.items.len);
 }
 
 test "identical failure escalation counts exact repeats within one turn" {

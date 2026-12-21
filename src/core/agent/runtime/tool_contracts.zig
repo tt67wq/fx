@@ -116,6 +116,11 @@ pub const ToolExecutionResult = struct {
     deferred_tool_completion: ?DeferredToolCompletion = null,
     command_replay_capture: ?*command_replay_store.Capture = null,
     result_commit: ?result_commit.Token = null,
+    /// ISSUE-65: failed shell calls a codemode script made through the
+    /// bridge, synthesized as direct shell calls so the failure streak
+    /// guard sees them. Borrowed from the execution arena; empty for
+    /// every producer except a successful codemode call.
+    nested_shell_failures: []const types.ToolCall = &.{},
 };
 
 test "tool result retains one memory payload across preparation" {
