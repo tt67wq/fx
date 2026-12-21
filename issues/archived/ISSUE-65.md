@@ -108,7 +108,7 @@ fx-pi1（MiniMax-M4）独立评审 990f3456bf：
 - N1：run_script python/shell+file 的 canonical 命令内嵌随机临时目录，指纹每次不同，streak 永远到不了 3（python 脚本循环护栏失效）——python 分支已修（d5797d7317）：CanonicalCall/记录新增 streak_arguments_json 逻辑身份（language+code+原始 file 值+钳制 timeout，intent 不计），提取优先用身份；执行 argv 与安检载荷不变。真机 fake-gateway 同码 python exit-2 三步停（EXIT=1、notice 在 stderr）。shell+file 分支（CTX_FILE 随机路径）仍未覆盖，留作重开条件。
 - N2：嵌套 .denied 不穿透——已修（19ffe3db29），denied 与 failure 同计。
 - N3：仅 success 信封提取——已修（19ffe3db29），提取不再看信封状态；真机失败信封 3 步停验证通过。
-- N4：32 槽静默溢出，b2c2 每轮 92+ 次嵌套调用正好卡在这量级，overflow 标志无人读。
+- N4：32 槽静默溢出，b2c2 每轮 92+ 次嵌套调用正好卡在这量级，overflow 标志无人读。已修（c55903e811，B-prime 双账本）：混合 32 槽账本与正文/摘要/excerpt 全不变，另设 8 槽 failure-only 账本专供 streak 提取；cancelled 占失败槽但不计数（用户拍板）。红测先行两条，真机 40 成功嵌套 + 失败 python 三步停验证通过。残余：单脚本失败超 8 次仍截断（与混合账本同规则的有界状态），记录为重开线。
 - N8：无 bridge.call→recordNestedCall→提取 的端到端测试（host 层 owning 单测已补）。
 - wasi 路径（executeWorkspaceToolCallInner）无提取点，自 990f3456bf 即存在，发行目标不受影响。
 
