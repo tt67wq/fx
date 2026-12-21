@@ -3157,6 +3157,11 @@ test "codemode host records own the canonical arguments after the call arena die
     @memset(&id_source, 0xAA);
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[0].arguments_json);
     try std.testing.expectEqualStrings("{\"language\":\"python\",\"code\":\"print(1)\"}", host.nested_calls[0].streak_arguments_json);
+    // N4 review N2: the failure ledger owns its own copies too.
+    try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_failures[0].arguments_json);
+    try std.testing.expectEqualStrings("{\"language\":\"python\",\"code\":\"print(1)\"}", host.nested_failures[0].streak_arguments_json);
+    try std.testing.expect(host.nested_calls[0].arguments_json.ptr != host.nested_failures[0].arguments_json.ptr);
+    try std.testing.expect(host.nested_calls[0].streak_arguments_json.ptr != host.nested_failures[0].streak_arguments_json.ptr);
     try std.testing.expectEqualStrings("", host.nested_calls[1].arguments_json);
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[2].arguments_json);
 }
