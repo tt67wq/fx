@@ -1125,6 +1125,32 @@ test "run_script shell+file streak identity is stable across calls with the same
     try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "data.txt") != null);
 }
 
+test "run_script streak identity ignores intent and clamps the timeout" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const temp_base = try arena.print("/tmp/fx-run-script-id-{d}", .{io_mod.nanoTimestamp()});
+    try std.Io.Dir.cwd().createDirPath(io_mod.getIo(), temp_base);
+    defer std.Io.Dir.cwd().deleteTree(io_mod.getIo(), temp_base) catch {};
+    const env = RunScriptEnv{ .workspace_root = temp_base, .temp_base = temp_base };
+    // intent is a transcript comment: two calls that differ only in
+    // intent must share one streak identity.
+    const a = try canonicalNestedCall(arena, .{ .name = "run_script" }, "{\"language\":\"python\",\"code\":\"print(1)\",\"intent\":\"first try\"}", env, null, null);
+    const b = try canonicalNestedCall(arena, .{ .name = "run_script" }, "{\"language\":\"python\",\"code\":\"print(1)\",\"intent\":\"retry after edit\"}", env, null, null);
+    try std.testing.expectEqualStrings(a.streak_arguments_json, b.streak_arguments_json);
+    try std.testing.expect(std.mem.find(u8, a.streak_arguments_json, "intent") == null);
+    // The identity carries the clamped timeout, not the raw request:
+    // an over-max and an at-max request are the same execution budget.
+    const over = try canonicalNestedCall(arena, .{ .name = "run_script" }, "{\"language\":\"python\",\"code\":\"print(1)\",\"timeout_ms\":999999999}", env, null, null);
+    const at_max = try canonicalNestedCall(arena, .{ .name = "run_script" }, "{\"language\":\"python\",\"code\":\"print(1)\",\"timeout_ms\":300000}", env, null, null);
+    try std.testing.expectEqualStrings(over.streak_arguments_json, at_max.streak_arguments_json);
+    try std.testing.expect(std.mem.find(u8, over.streak_arguments_json, "300000") != null);
+    try std.testing.expect(std.mem.find(u8, over.streak_arguments_json, "999999999") == null);
+    // A different effective timeout is a different identity.
+    const under = try canonicalNestedCall(arena, .{ .name = "run_script" }, "{\"language\":\"python\",\"code\":\"print(1)\",\"timeout_ms\":5000}", env, null, null);
+    try std.testing.expect(!std.mem.eql(u8, over.streak_arguments_json, under.streak_arguments_json));
+}
+
 test "run_script shell without file keeps the canonical command as identity" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
