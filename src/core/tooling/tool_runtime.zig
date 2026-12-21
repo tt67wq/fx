@@ -961,26 +961,11 @@ fn executeRegisteredTool(
     execution.selected_dynamic_tools = selected_dynamic_tool_sink.tools.items;
     execution.context_notices = context_notice_sink.notices.items;
     execution.result_commit = result_commit_token;
-    // ISSUE-65: a successful codemode envelope can hide failed nested shell
-    // calls. Surface them so the failure streak guard treats each like the
-    // direct shell call with the same arguments.
-    if (execution.status == .success and codemode_host.nested_call_count > 0) {
-        var nested_failures: std.ArrayList(types.ToolCall) = .empty;
-        for (codemode_host.nested_calls[0..codemode_host.nested_call_count]) |record| {
-            if (record.outcome != .failure) continue;
-            if (!std.mem.eql(u8, record.name, "run_command") and
-                !std.mem.eql(u8, record.name, "run_script")) continue;
-            if (record.arguments_json.len == 0) continue;
-            try nested_failures.append(arena, .{
-                .id = record.name,
-                .name = "shell",
-                // The record's copy dies with this call (deinitRecords);
-                // the streak reads the result later, so own it here too.
-                .arguments_json = try arena.dupe(u8, record.arguments_json),
-            });
-        }
-        execution.nested_shell_failures = nested_failures.items;
-    }
+    // ISSUE-65: a codemode envelope can hide failed nested shell calls,
+    // whether the envelope succeeded or the script threw after the failure
+    // (T-65 review N3). Surface them so the failure streak guard treats each
+    // like the direct shell call with the same arguments.
+    execution.nested_shell_failures = try extractNestedShellFailures(arena, &codemode_host);
     if (dispatch_ctx.cancel_flag) |cancel_flag| {
         if (cancel_flag.load(.seq_cst) and
             tool_dispatch.toolActivityKind(registry, call.name) == .command)
@@ -1405,6 +1390,30 @@ pub const NestedArgumentError = struct {
         self.text = self.bytes[0..take];
     }
 };
+
+/// Surfaces the nested shell calls a codemode script ran that failed or
+/// were denied, as the direct shell calls with the same arguments. Denied
+/// counts because a direct denied shell call counts (T-65 review N2);
+/// cancelled and ok do not. Runs regardless of the envelope status (N3):
+/// a script that throws after a failed nested call must not hide it.
+/// The returned calls own their arguments in `arena`; the host record
+/// copies die with the executing call.
+fn extractNestedShellFailures(arena: Allocator, host: *const CodemodeHostState) Allocator.Error![]types.ToolCall {
+    if (host.nested_call_count == 0) return &.{};
+    var nested_failures: std.ArrayList(types.ToolCall) = .empty;
+    for (host.nested_calls[0..host.nested_call_count]) |record| {
+        if (record.outcome != .failure and record.outcome != .denied) continue;
+        if (!std.mem.eql(u8, record.name, "run_command") and
+            !std.mem.eql(u8, record.name, "run_script")) continue;
+        if (record.arguments_json.len == 0) continue;
+        try nested_failures.append(arena, .{
+            .id = record.name,
+            .name = "shell",
+            .arguments_json = try arena.dupe(u8, record.arguments_json),
+        });
+    }
+    return nested_failures.items;
+}
 
 pub const CodemodeHostState = struct {
     /// Whether this call's sandbox forwards the registry-derived face
@@ -3092,6 +3101,52 @@ test "codemode host records own the canonical arguments after the call arena die
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[0].arguments_json);
     try std.testing.expectEqualStrings("", host.nested_calls[1].arguments_json);
     try std.testing.expectEqualStrings("{\"action\":\"run\",\"command\":\"curl gradle\"}", host.nested_calls[2].arguments_json);
+}
+
+// T-65 review N2/N3: the extraction must count denied nested shell calls
+// (a direct denied shell call counts) and must run even when the codemode
+// envelope itself failed (a script that throws after a failed nested call
+// must not hide the failure from the streak).
+test "nested failure extraction counts denied shell calls like failures" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = std.testing.allocator,
+    };
+    defer host.deinitRecords();
+    const args = "{\"action\":\"run\",\"command\":\"rm -rf /\"}";
+    host.recordNestedCall("run_command", .denied, 1, args, null);
+    host.recordNestedCall("run_command", .failure, 1, args, null);
+    host.recordNestedCall("run_command", .cancelled, 1, args, null);
+    host.recordNestedCall("run_command", .ok, 1, args, null);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
+    // denied + failure count; cancelled and ok do not. Same arguments dedupe
+    // happens later in observe, so extraction keeps both records.
+    try std.testing.expectEqual(@as(usize, 2), failures.len);
+}
+
+test "nested failure extraction runs for a failed codemode envelope too" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = std.testing.allocator,
+    };
+    defer host.deinitRecords();
+    const args = "{\"action\":\"run\",\"command\":\"curl gradle\"}";
+    host.recordNestedCall("run_command", .failure, 1, args, null);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    // The helper takes only the host records, so envelope status cannot
+    // suppress extraction; the call site must not gate on .success.
+    const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
+    try std.testing.expectEqual(@as(usize, 1), failures.len);
+    try std.testing.expectEqualStrings(args, failures[0].arguments_json);
 }
 
 test "codemode nested output excerpt stores a short model output verbatim" {
