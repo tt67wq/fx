@@ -47,6 +47,7 @@ const credits_lookup = @import("core/app/credits_lookup.zig");
 const app_auth_runtime = @import("core/app/app_auth_runtime.zig");
 const app_entry_runtime = @import("core/app/app_entry_runtime.zig");
 const crash_panic = @import("core/app/crash_panic.zig");
+const trace_report = @import("core/app/trace_report.zig");
 const app_input_runtime = @import("core/app/app_input_runtime.zig");
 const input_full_transcript_runtime = @import("core/app/input_full_transcript_runtime.zig");
 const input_submit_runtime = @import("core/app/input_submit_runtime.zig");
@@ -458,6 +459,12 @@ const App = struct {
             url_opener.native_opener
         else
             host.unavailable_url_opener;
+    }
+
+    /// Saves the crash report for `err`. The caller owns the path and frees it
+    /// with `app.alloc`; null means the report was not saved.
+    pub fn writeCrashReport(self: *Self, err: anyerror) ?[]u8 {
+        return trace_report.writeCrashReport(self.alloc, err);
     }
 
     pub fn creditsProvider(self: *const Self) gateway_provider.CreditsProvider {
@@ -5424,6 +5431,8 @@ test {
     _ = @import("gateway/web_search_types.zig");
     _ = @import("tools/web/content.zig");
     _ = @import("tools/web/html_to_markdown.zig");
+    _ = @import("tools/web/fetch.zig");
+    _ = @import("tools/web/http_fetch.zig");
     _ = @import("tools/filesystem/read_file.zig");
     _ = @import("tools/codemode/fuzz.zig");
     _ = @import("tools/codemode/host.zig");
