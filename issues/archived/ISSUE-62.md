@@ -57,3 +57,15 @@
 - zig fmt --check、check-public-surface 均 0。全量留给 CI Linux（本机 macOS 全量 command_runner 环境性挂起，既有口径）。
 
 残留边界（记录不阻塞）：plain 输出无范围元信息（end_byte/total_bytes），调用方自负偏移记账；search 选择器（T/M/L 检索）不支持 plain，仍走包装格式。
+
+## 2026-12-22 独立评审收口（T-62b-review，pass）
+
+fx-pi1 独立评审 pass sha=36c129ebe6（review commit 5099588bb6，147 行报告存 .agents/tasks/T-62b-review/review.md）。三签齐：窄跑+e2e 亲验绿、评审 approve、conductor 真机验证。8 个真机边界探针（CRLF/空文件/超EOF/长行/二进制/默认格式）无 panic，stderr 干净。
+
+非阻塞 findings 备案（无阻塞项）：
+1. read_file plain 非严格原始字节：无尾换行文件被追加换行；超 2000 字符长行截断附 "... (line truncated)"。schema 措辞 "Raw file text" 相对行管线言过其实；如需真字节路径或措辞修正，重开小修。
+2. query plain 口径不一致：rtr 保留 "N|" 行号前缀（测试钉死），command_replay 原样块无行号；对脚本仍是轻度解析点。
+3. search 选择器 + plain:true 静默忽略，且 search 分支 decode 提前 return，plain 连 bool 校验都不经过；建议后续拒绝该组合或至少校验类型。
+4. 图像/二进制 handle + plain 静默忽略（"plain 仅作用于文本"未写进属性描述）。
+5. plain range 无 end_byte/total_bytes 元信息（已在落地记录）。
+6. diff 8 文件 vs 任务书 6：多出为 issue 档案移动，文档非越界，备案。
