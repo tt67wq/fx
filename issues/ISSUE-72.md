@@ -61,4 +61,20 @@ codemode 现用 quickjs-ng（C，vendor 70,624 行，二进制含 988 个 JS 符
 
 选 PUC Lua 5.4（官方参考实现）。理由：维护最稳、C 源码 ~30 个文件直接进 zig build（与 vendor/quickjs 同构）、语义干净（整数除法/utf8/<close>）。LuaJIT 留作解释速度不足时的备选。
 
-注意：三轮 A/B 数据（216 样本）在 LuaJIT 2.1（5.1 语义）上取得；换 5.4 需在讨论/实现轮补一轮小样本回归（差异主要在库不在核心，预期结论不变）。沙箱裁剪清单：io/os/debug/package 不注册，loadstring env 隔离，JSON 用手写 shim（实验 ~80 行版已验证）。
+注意：三轮 A/B 数据（216 样本）在 LuaJIT 2.1（5.1 语义）上取得；5.4 回归已于 2026-12-22 补完（96 次 96.9%，见下），结论不变。沙箱裁剪清单：io/os/debug/package 不注册，loadstring env 隔离，JSON 用手写 shim（实验 ~80 行版已验证）。
+
+
+## 5.4 回归结果（2026-12-22，选型后补测）
+
+PUC Lua 5.4.8（GitHub lua/lua v5.4.8 源码本地编译，lua.org 下载被 405 挡）跑同一套 12 任务 × 4 模型 × 2 次 = 96 次：**93/96 = 96.9%**，与 LuaJIT 轮的 97.2% 持平。
+
+| 模型 | Lua 5.4 |
+|------|---------|
+| qwen4-max | 24/24 |
+| MiniMax-M4 | 24/24 |
+| deepseek-flash | 21/24 |
+| k3.2-flash | 24/24 |
+
+3 个失败全在 deepseek，且全是老毛病非 5.4 语义坑：1 次模型拒答输出散文（syntax）、1 次多返回 steps 字段（semantic）、1 次幻觉 tools.read_file（runtime，与 LuaJIT 轮同款）。5.4 特有语义（整数除法/utf8/<close>）零踩坑。结论：选型回归通过，LuaJIT→5.4 结论不变。
+
+实验资产：/tmp/lua54-src/lua54（二进制）、async_results_lua54*.json 四份。harness 已切 5.4 并支持 lua-only 模式（第 4 参）。
