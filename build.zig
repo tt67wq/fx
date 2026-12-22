@@ -67,6 +67,7 @@ pub fn build(b: *std.Build) void {
     // any startup path; the codemode sandbox runtime activates it lazily in a
     // later phase. Compile flags follow the T-5 size-spike measurement.
     addQuickJs(b, exe.root_module, target, optimize);
+    addLua(b, exe.root_module, target, optimize);
     const session_manager = addSessionManager(b, exe.root_module, target, optimize, null, fuzz_corpora);
     session_manager.sanitize_thread = sanitize_thread;
 
@@ -152,6 +153,7 @@ pub fn build(b: *std.Build) void {
     fuzz_root.addImport("session_manager", session_manager);
     fuzz_root.addImport("test_paths", test_paths_module);
     addQuickJs(b, fuzz_root, target, optimize);
+    addLua(b, fuzz_root, target, optimize);
     addFuzzStep(b, fuzz_step, fuzz_corpora, fuzz_target, .{
         .fx = fuzz_root,
         .session_manager = session_manager,
@@ -463,6 +465,36 @@ fn readFuzzCorpora(b: *std.Build) []const FuzzCorpus {
     }
     rejectUnregisteredCorpusFolders(b, registry.targets);
     return corpora;
+}
+
+/// PUC Lua 5.4 for the codemode Lua sandbox (ISSUE-72). The core sources
+/// exclude lua.c (standalone interpreter) and onelua.c (amalgamation);
+/// LUA_USE_POSIX matches the macOS/Linux release targets.
+fn addLua(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) void {
+    module.addIncludePath(b.path("vendor/lua"));
+    module.addCSourceFiles(.{
+        .root = b.path("vendor/lua"),
+        .files = &.{
+            "lapi.c",     "lauxlib.c", "lbaselib.c", "lcode.c",   "lcorolib.c",
+            "lctype.c",   "ldblib.c",  "ldebug.c",   "ldo.c",     "ldump.c",
+            "lfunc.c",    "lgc.c",     "linit.c",    "liolib.c",  "llex.c",
+            "lmathlib.c", "lmem.c",    "loadlib.c",  "lobject.c", "lopcodes.c",
+            "loslib.c",   "lparser.c", "lstate.c",   "lstring.c", "lstrlib.c",
+            "ltable.c",   "ltablib.c", "ltm.c",      "lundump.c", "lutf8lib.c",
+            "lvm.c",      "lzio.c",
+        },
+        .flags = &.{
+            "-DLUA_USE_POSIX",
+            "-fno-sanitize-coverage=trace-cmp,inline-8bit-counters",
+        },
+    });
+    const headers = b.addTranslateC(.{
+        .root_source_file = b.path("vendor/lua/fx_lua.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    headers.addIncludePath(b.path("vendor/lua"));
+    module.addImport("lua", headers.createModule());
 }
 
 /// Zig 0.17 removed @cImport, so codemode imports the vendored public header
