@@ -1,0 +1,167 @@
+const std = @import("std");
+const io_mod = @import("../../core/shared/io.zig");
+const bindings = @import("bindings.zig");
+const lua_host = @import("lua_host.zig");
+
+const Host = lua_host.Host;
+const Allocator = std.mem.Allocator;
+
+// T-72 phase A contract (conductor-written red tests). The Lua host mirrors
+// host.zig's surface: same Options/Result/EvalError semantics, sync tools.call
+// instead of async promises. The worker implements lua_host.zig until these
+// go green; do not weaken any assertion.
+
+const EchoBackend = struct {
+    calls: usize = 0,
+    last_args: ?[]u8 = null,
+    fn call(raw_ctx: ?*anyopaque, allocator: Allocator, _: bindings.Tool, args_json: []const u8) anyerror![]u8 {
+        const self: *EchoBackend = @ptrCast(@alignCast(raw_ctx.?));
+        self.calls += 1;
+        if (self.last_args) |old| allocator.free(old);
+        self.last_args = try allocator.dupe(u8, args_json);
+        return allocator.dupe(u8, "{\"content\":\"pong\"}");
+    }
+    fn deinit(self: *EchoBackend, allocator: Allocator) void {
+        if (self.last_args) |old| allocator.free(old);
+    }
+};
+
+fn withBackend(host: *Host, backend: *EchoBackend) void {
+    host.setToolBackend(.{ .ctx = backend, .call = EchoBackend.call });
+}
+
+test "lua host returns the script return value as result text" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var result = try host.eval("return 40 + 2");
+    defer result.deinit();
+    try std.testing.expectEqualStrings("42", result.value);
+}
+
+test "lua host returns string results verbatim and table results as JSON" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var r1 = try host.eval("return \"hello\"");
+    defer r1.deinit();
+    try std.testing.expectEqualStrings("hello", r1.value);
+    var r2 = try host.eval("return {ok=true, n=7}");
+    defer r2.deinit();
+    // JSON object: order-insensitive check via substring presence.
+    try std.testing.expect(std.mem.find(u8, r2.value, "\"ok\":true") != null);
+    try std.testing.expect(std.mem.find(u8, r2.value, "\"n\":7") != null);
+}
+
+test "lua host nil return is empty result text" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var result = try host.eval("local x = 1");
+    defer result.deinit();
+    try std.testing.expectEqualStrings("", result.value);
+}
+
+test "lua host print goes to text buffer and console.log to console buffer" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var result = try host.eval("print(\"out\") console.log(\"err\") return 1");
+    defer result.deinit();
+    try std.testing.expect(std.mem.find(u8, result.text, "out") != null);
+    try std.testing.expect(std.mem.find(u8, result.console, "err") != null);
+}
+
+test "lua host tools.call forwards name and args JSON to the backend" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var backend = EchoBackend{};
+    defer backend.deinit(std.testing.allocator);
+    withBackend(&host, &backend);
+    var result = try host.eval(
+        \\local r = tools.call("read_file", {path="/tmp/x"})
+        \\return r.content
+    );
+    defer result.deinit();
+    try std.testing.expectEqualStrings("pong", result.value);
+    try std.testing.expectEqual(@as(usize, 1), backend.calls);
+    try std.testing.expect(std.mem.find(u8, backend.last_args.?, "\"/tmp/x\"") != null);
+}
+
+test "lua host refuses a tool outside the injected face" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var backend = EchoBackend{};
+    defer backend.deinit(std.testing.allocator);
+    withBackend(&host, &backend);
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\return tools.call("not_a_tool", {})
+    ));
+    try std.testing.expectEqual(@as(usize, 0), backend.calls);
+}
+
+test "lua host syntax error is ScriptError at compile stage" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("this is not lua !!!"));
+    try std.testing.expectEqual(lua_host.ErrorStage.compile, host.lastErrorStage());
+}
+
+test "lua host runtime error is ScriptError at runtime stage with message" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("error(\"boom\")"));
+    try std.testing.expectEqual(lua_host.ErrorStage.runtime, host.lastErrorStage());
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "boom") != null);
+}
+
+test "lua host kills a busy loop at the timeout budget" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 1000 });
+    defer host.deinit();
+    const start = io_mod.milliTimestamp();
+    try std.testing.expectError(error.Timeout, host.eval("while true do end"));
+    const elapsed = io_mod.milliTimestamp() - start;
+    try std.testing.expect(elapsed < 3000);
+    try std.testing.expect(host.timed_out);
+}
+
+test "lua host cancel flag interrupts a busy loop as Cancelled" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 30000 });
+    defer host.deinit();
+    var flag = std.atomic.Value(bool).init(false);
+    host.cancel_flag = &flag;
+    const Setter = struct {
+        fn run(f: *std.atomic.Value(bool)) void {
+            io_mod.sleep(300 * std.time.ns_per_ms);
+            f.store(true, .release);
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, Setter.run, .{&flag});
+    defer thread.join();
+    try std.testing.expectError(error.Cancelled, host.eval("while true do end"));
+    try std.testing.expect(host.cancelled());
+}
+
+test "lua host store persists writes only after a successful eval" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var ok = try host.eval("store(\"k\", \"v1\") return 1");
+    ok.deinit();
+    const json = (try host.storeWritesJson(std.testing.allocator)) orelse return error.TestUnexpectedResult;
+    defer std.testing.allocator.free(json);
+    try std.testing.expect(std.mem.find(u8, json, "\"v1\"") != null);
+    // A failing eval must not surface its store writes.
+    try std.testing.expectError(error.ScriptError, host.eval("store(\"k\", \"bad\") error(\"no\")"));
+    const after = try host.storeWritesJson(std.testing.allocator);
+    if (after) |j| {
+        defer std.testing.allocator.free(j);
+        try std.testing.expect(std.mem.find(u8, j, "bad") == null);
+    }
+}
+
+test "lua host second eval starts from a clean state" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var r1 = try host.eval("leaked_global = 5 return 1");
+    r1.deinit();
+    var r2 = try host.eval("return tostring(leaked_global)");
+    defer r2.deinit();
+    try std.testing.expectEqualStrings("nil", r2.value);
+}
