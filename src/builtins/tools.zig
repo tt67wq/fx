@@ -48,7 +48,7 @@ const glob_files_description =
 const grep_files_description =
     "Search file contents for literal text (not a regex).";
 const read_file_description =
-    "Read a text file as numbered lines, or view an image file (PNG, JPEG, GIF, WebP). For part of a large file, pass start_line and line_count.";
+    "Read a text file as numbered lines, or view an image file (PNG, JPEG, GIF, WebP). For part of a large file, pass start_line and line_count. plain=true returns raw file text without wrapper tags.";
 const write_file_description =
     "Create a file, or overwrite one, with the complete content given.";
 const edit_file_description =
@@ -252,6 +252,7 @@ pub const read_file = ToolSpec{
                 .{ .name = "path", .json_type = .string, .description = path_description },
                 .{ .name = "start_line", .json_type = .integer, .description = "1-based first line." },
                 .{ .name = "line_count", .json_type = .integer },
+                .{ .name = "plain", .json_type = .boolean, .description = "Raw file text, no line numbers or wrapper tags." },
             },
             .required = &.{"path"},
         },
@@ -707,6 +708,7 @@ const read_tool_result_properties = [_]model_tool_schema.Property{
     .{ .name = "query", .json_type = .string, .description = "Text to find in the handle's output." },
     .{ .name = "start_byte", .json_type = .integer, .description = "1-based." },
     .{ .name = "byte_count", .json_type = .integer },
+    .{ .name = "plain", .json_type = .boolean, .description = "Return stored bytes or query matches without wrapper tags." },
     .{
         .name = "search",
         .json_type = .array,
@@ -1217,6 +1219,7 @@ test "built-in read_file owns product metadata schema and callbacks" {
     try std.testing.expect(std.mem.find(u8, schema_json, "\"required\":[\"path\"]") != null);
     try std.testing.expect(std.mem.find(u8, schema_json, "\"start_line\"") != null);
     try std.testing.expect(std.mem.find(u8, schema_json, "\"line_count\"") != null);
+    try std.testing.expect(std.mem.find(u8, schema_json, "\"plain\":{\"type\":\"boolean\"") != null);
     try std.testing.expect(std.mem.find(u8, schema_json, "\"path\":{\"type\":\"string\",\"description\":\"Relative to the workspace, or absolute.\"}") != null);
     try std.testing.expectEqual(tool_dispatch.ExecutorKind.read_file, read_file.executor_kind);
     try std.testing.expectEqual(types.ToolActivityKind.read, read_file.activity_kind);
@@ -1727,9 +1730,10 @@ test "built-in read_tool_result owns product metadata schema and callbacks" {
     try std.testing.expect(!input_schema.get("additionalProperties").?.bool);
     const properties = input_schema.get("properties").?.object;
     try std.testing.expect(properties.get("request") == null);
-    for ([_][]const u8{ "handle", "query", "start_byte", "byte_count", "search" }) |name| {
+    for ([_][]const u8{ "handle", "query", "start_byte", "byte_count", "search", "plain" }) |name| {
         try std.testing.expect(properties.get(name) != null);
     }
+    try std.testing.expectEqualStrings("boolean", properties.get("plain").?.object.get("type").?.string);
     try std.testing.expectEqual(@as(i64, 3), properties.get("search").?.object.get("maxItems").?.integer);
     try std.testing.expect(std.mem.find(u8, properties.get("search").?.object.get("description").?.string, "Without a handle") != null);
     try std.testing.expectEqual(tool_dispatch.ExecutorKind.read_tool_result, read_tool_result.executor_kind);

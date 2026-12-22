@@ -1336,9 +1336,20 @@ pub fn readAgentPageManaged(
     start_byte: usize,
     byte_count: usize,
 ) ![]u8 {
+    return readAgentPageManagedOptions(alloc, capability, handle, start_byte, byte_count, false);
+}
+
+pub fn readAgentPageManagedOptions(
+    alloc: Allocator,
+    capability: *session_child_store.SessionChildCapability,
+    handle: []const u8,
+    start_byte: usize,
+    byte_count: usize,
+    plain: bool,
+) ![]u8 {
     var reader = try Reader.openHandle(alloc, capability, handle);
     defer reader.deinit();
-    return readAgentPage(alloc, &reader, handle, start_byte, byte_count);
+    return readAgentPage(alloc, &reader, handle, start_byte, byte_count, plain);
 }
 
 pub fn readAgentPageEphemeral(
@@ -1348,9 +1359,20 @@ pub fn readAgentPageEphemeral(
     start_byte: usize,
     byte_count: usize,
 ) ![]u8 {
+    return readAgentPageEphemeralOptions(alloc, store, handle, start_byte, byte_count, false);
+}
+
+pub fn readAgentPageEphemeralOptions(
+    alloc: Allocator,
+    store: *EphemeralStore,
+    handle: []const u8,
+    start_byte: usize,
+    byte_count: usize,
+    plain: bool,
+) ![]u8 {
     var reader = try Reader.openEphemeralHandle(alloc, store, handle);
     defer reader.deinit();
-    return readAgentPage(alloc, &reader, handle, start_byte, byte_count);
+    return readAgentPage(alloc, &reader, handle, start_byte, byte_count, plain);
 }
 
 fn readAgentPage(
@@ -1359,6 +1381,7 @@ fn readAgentPage(
     handle: []const u8,
     start_byte: usize,
     byte_count: usize,
+    plain: bool,
 ) ![]u8 {
     const requested_start = if (start_byte == 0) 0 else start_byte - 1;
     var projected_offset: usize = 0;
@@ -1395,6 +1418,7 @@ fn readAgentPage(
 
     const response_start = page_start orelse @min(requested_start, projected_offset);
     const response_end = try std.math.add(usize, response_start, page.items.len);
+    if (plain) return alloc.dupe(u8, page.items);
     return alloc.print(
         "<command_output handle=\"{s}\" start_byte=\"{d}\" end_byte=\"{d}\" total_bytes=\"{d}\">\n{s}</command_output>",
         .{ handle, response_start + 1, response_end, projected_offset, page.items },
@@ -1408,11 +1432,22 @@ pub fn searchAgentQueryManaged(
     query: []const u8,
     max_response_bytes: usize,
 ) ![]u8 {
+    return searchAgentQueryManagedOptions(alloc, capability, handle, query, max_response_bytes, false);
+}
+
+pub fn searchAgentQueryManagedOptions(
+    alloc: Allocator,
+    capability: *session_child_store.SessionChildCapability,
+    handle: []const u8,
+    query: []const u8,
+    max_response_bytes: usize,
+    plain: bool,
+) ![]u8 {
     const trimmed_query = std.mem.trim(u8, query, " \t\r\n");
     if (trimmed_query.len == 0) return error.InvalidQuery;
     var reader = try Reader.openHandle(alloc, capability, handle);
     defer reader.deinit();
-    return searchAgentQuery(alloc, &reader, handle, trimmed_query, max_response_bytes);
+    return searchAgentQuery(alloc, &reader, handle, trimmed_query, max_response_bytes, plain);
 }
 
 pub fn searchAgentQueryEphemeral(
@@ -1422,11 +1457,22 @@ pub fn searchAgentQueryEphemeral(
     query: []const u8,
     max_response_bytes: usize,
 ) ![]u8 {
+    return searchAgentQueryEphemeralOptions(alloc, store, handle, query, max_response_bytes, false);
+}
+
+pub fn searchAgentQueryEphemeralOptions(
+    alloc: Allocator,
+    store: *EphemeralStore,
+    handle: []const u8,
+    query: []const u8,
+    max_response_bytes: usize,
+    plain: bool,
+) ![]u8 {
     const trimmed_query = std.mem.trim(u8, query, " \t\r\n");
     if (trimmed_query.len == 0) return error.InvalidQuery;
     var reader = try Reader.openEphemeralHandle(alloc, store, handle);
     defer reader.deinit();
-    return searchAgentQuery(alloc, &reader, handle, trimmed_query, max_response_bytes);
+    return searchAgentQuery(alloc, &reader, handle, trimmed_query, max_response_bytes, plain);
 }
 
 fn searchAgentQuery(
@@ -1435,6 +1481,7 @@ fn searchAgentQuery(
     handle: []const u8,
     trimmed_query: []const u8,
     max_response_bytes: usize,
+    plain: bool,
 ) ![]u8 {
     var matches: std.ArrayList(u8) = .empty;
     defer matches.deinit(alloc);
@@ -1453,6 +1500,7 @@ fn searchAgentQuery(
         if (match_count >= 50 or matches.items.len >= max_response_bytes) break;
     }
     if (match_count == 0) try matches.appendSlice(alloc, "(no matches)\n");
+    if (plain) return matches.toOwnedSlice(alloc);
     return alloc.print(
         "<command_output_query handle=\"{s}\">\nquery: {f}\n{s}</command_output_query>",
         .{ handle, std.json.fmt(trimmed_query, .{}), matches.items },

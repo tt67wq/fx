@@ -27,6 +27,8 @@ pub const Input = struct {
     path: []u8,
     start_line: usize = 1,
     line_count: usize = tool_dispatch.default_max_read_file_lines,
+    /// Returns raw file text (selected lines, no numbers or wrapper tags).
+    plain: bool = false,
 
     /// Frees the owned normalized path.
     pub fn deinit(self: *Input, alloc: Allocator) void {
@@ -58,6 +60,12 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
         .missing => {},
         .value => |value| input.line_count = @min(value, max_line_count),
         .failure => |body| return .{ .failure = body },
+    }
+    if (parsed.value.object.get("plain")) |value| {
+        if (value != .bool) {
+            return .{ .failure = try ctx.allocator.dupe(u8, "read_file field \"plain\" must be a boolean") };
+        }
+        input.plain = value.bool;
     }
 
     return .{ .input = .{ .ptr = input, .deinit_fn = inputDeinit } };
@@ -395,9 +403,15 @@ fn formatReadOutput(
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();
 
-    out.writer.print("<path>{s}</path>\n<content>\n", .{rel}) catch return error.OutOfMemory;
+    if (!input.plain) {
+        out.writer.print("<path>{s}</path>\n<content>\n", .{rel}) catch return error.OutOfMemory;
+    }
     if (records.len > 0) {
-        writeRecords(&out.writer, records) catch return error.OutOfMemory;
+        if (input.plain) {
+            writePlainRecords(&out.writer, records) catch return error.OutOfMemory;
+        } else {
+            writeRecords(&out.writer, records) catch return error.OutOfMemory;
+        }
     } else if (scan.total_lines > 0 and input.start_line > scan.total_lines) {
         out.writer.print("... [start_line {d} is beyond end of file; total lines {d}]\n", .{ input.start_line, scan.total_lines }) catch return error.OutOfMemory;
     }
@@ -406,8 +420,17 @@ fn formatReadOutput(
     if (include_sentinel and (records.len > 0 or scan.display_truncated)) {
         writeTruncationSentinel(&out.writer, records.len, scan.total_lines, snapshot_covers_full_file) catch return error.OutOfMemory;
     }
-    out.writer.writeAll("</content>") catch return error.OutOfMemory;
+    if (!input.plain) {
+        out.writer.writeAll("</content>") catch return error.OutOfMemory;
+    }
     return try out.toOwnedSlice();
+}
+
+fn writePlainRecords(writer: *std.Io.Writer, records: []const LineRecord) !void {
+    for (records) |record| {
+        try writer.writeAll(record.text);
+        try writer.writeByte('\n');
+    }
 }
 
 fn writeRecords(writer: *std.Io.Writer, records: []const LineRecord) !void {
@@ -559,6 +582,51 @@ test "read_file reads workspace-relative path" {
     try std.testing.expectEqual(.success, result.status);
     try std.testing.expectEqualStrings("<path>notes/today.txt</path>\n<content>\n1\thello\n</content>", result.body);
     try std.testing.expect(result.tool_result_memory.?.model_view_covers_full_file.?);
+}
+
+test "read_file plain returns the file text without wrapper tags" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var file = try tmp.dir.createFile(std.testing.io, "plain.txt", .{});
+        defer file.close(io_mod.getIo());
+        try file.writeStreamingAll(io_mod.getIo(), "alpha\nbeta\n");
+    }
+    const workspace = try workspaceRoot(alloc, tmp);
+    defer alloc.free(workspace);
+    const args = try alloc.print("{{\"path\":\"{s}\",\"plain\":true}}", .{"plain.txt"});
+    defer alloc.free(args);
+
+    const result = try dispatchReadFileInWorkspace(alloc, workspace, args);
+    defer result.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(.success, result.status);
+    try std.testing.expectEqualStrings("alpha\nbeta\n", result.body);
+}
+
+test "read_file plain keeps the truncation sentinel without wrapper tags" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var file = try tmp.dir.createFile(std.testing.io, "many.txt", .{});
+        defer file.close(io_mod.getIo());
+        try file.writeStreamingAll(io_mod.getIo(), "one\ntwo\nthree\n");
+    }
+    const workspace = try workspaceRoot(alloc, tmp);
+    defer alloc.free(workspace);
+    const args = try alloc.print("{{\"path\":\"{s}\",\"line_count\":2,\"plain\":true}}", .{"many.txt"});
+    defer alloc.free(args);
+
+    const result = try dispatchReadFileInWorkspace(alloc, workspace, args);
+    defer result.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(.success, result.status);
+    try std.testing.expectEqualStrings(
+        "one\ntwo\n... [showing 2 of 3 lines; use start_line/line_count to read more.]\n",
+        result.body,
+    );
 }
 
 test "read_file external absolute path preserves absolute display" {

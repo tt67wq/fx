@@ -321,3 +321,70 @@ test("a large return value is stored and readable the same way", async () => {
     rmSync(root.workspace, { recursive: true, force: true });
   }
 }, 90000);
+
+test("plain output strips wrapper tags for read_file and read_tool_result", async () => {
+  const root = createIsolatedRoot();
+  writeFileSync(join(root.workspace, "plain-e2e.txt"), "PLAIN-E2E-ALPHA\nPLAIN-E2E-BETA\n");
+  const script =
+    'const raw = await tools.read_file({ path: "plain-e2e.txt", plain: true });\n' +
+    'text(raw);\n1;';
+  const big =
+    'text(' + JSON.stringify(HEAD_SENTINEL) + ' + "a".repeat(' + FILL + ') + ' +
+    JSON.stringify(MID_SENTINEL) + ' + "b".repeat(' + FILL + ') + ' +
+    JSON.stringify(TAIL_SENTINEL) + ');\n1;';
+  const midStart = HEAD_SENTINEL.length + FILL + 1;
+  const midCount = MID_SENTINEL.length + 16;
+  let step = 0;
+  let canonicalHandle = "";
+  const gateway = startDynamicFakeGateway((body: string) => {
+    switch (step++) {
+      case 0:
+        return fakeGatewayToolCall("plain-rf-1", "codemode", { script });
+      case 1: {
+        const output = toolResultOutput(body, "plain-rf-1");
+        // The plain read_file output has no wrapper tags and no line numbers.
+        expect(output).toContain("PLAIN-E2E-ALPHA\nPLAIN-E2E-BETA");
+        expect(output).not.toContain("<path>");
+        expect(output).not.toContain("<content>");
+        return fakeGatewayToolCall("plain-big-1", "codemode", { script: big });
+      }
+      case 2: {
+        const output = toolResultOutput(body, "plain-big-1");
+        const match = output.match(
+          /<tool_result_handle>([^<]+)<\/tool_result_handle>/,
+        );
+        canonicalHandle = match?.[1] ?? "";
+        expect(canonicalHandle.endsWith(".txt")).toBe(true);
+        const nested =
+          "const mid = await tools.read_tool_result({ handle: " +
+          JSON.stringify(canonicalHandle.replace(/\.txt$/, "")) +
+          ", start_byte: " + midStart + ", byte_count: " + midCount +
+          ", plain: true });\n" +
+          "text(mid);\n1;";
+        return fakeGatewayToolCall("plain-rtr-1", "codemode", { script: nested });
+      }
+      case 3: {
+        const output = toolResultOutput(body, "plain-rtr-1");
+        expect(output).toContain(MID_SENTINEL);
+        // The plain range read has no wrapper tags: this is the exact trap
+        // that broke 17 real scripts in the 2026-12-15..22 window.
+        expect(output).not.toContain("<tool_result ");
+        expect(output).not.toContain("</tool_result>");
+        return fakeGatewayFinalText("PLAIN_E2E_DONE");
+      }
+      default:
+        return new Response("unexpected request", { status: 500 });
+    }
+  });
+  gateways.push(gateway);
+  try {
+    const result = await runFx(
+      ["ask", "--quiet", "--json", "run the plain output test"],
+      { cwd: root.workspace, env: gatewayEnv(root, gateway), timeoutMs: TIMEOUT },
+    );
+    expect(result.code, "stderr: " + result.stderr.slice(0, 400)).toBe(0);
+    expect(result.stdout).toContain("PLAIN_E2E_DONE");
+  } finally {
+    rmSync(root.workspace, { recursive: true, force: true });
+  }
+}, 90000);

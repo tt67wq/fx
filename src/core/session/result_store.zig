@@ -466,6 +466,10 @@ pub fn formatStoredResultOutput(alloc: Allocator, handle: []const u8, preview: [
 }
 
 pub fn readByRange(alloc: Allocator, result_dir: []const u8, handle: []const u8, start_byte: usize, byte_count: usize) ![]u8 {
+    return readByRangeOptions(alloc, result_dir, handle, start_byte, byte_count, false);
+}
+
+pub fn readByRangeOptions(alloc: Allocator, result_dir: []const u8, handle: []const u8, start_byte: usize, byte_count: usize, plain: bool) ![]u8 {
     var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
         alloc,
         result_dir,
@@ -473,12 +477,13 @@ pub fn readByRange(alloc: Allocator, result_dir: []const u8, handle: []const u8,
         .read_only,
     );
     defer capability.deinit();
-    return readByRangeManaged(
+    return readByRangeManagedOptions(
         alloc,
         &capability,
         handle,
         start_byte,
         byte_count,
+        plain,
     );
 }
 
@@ -489,6 +494,17 @@ pub fn readByRangeManaged(
     start_byte: usize,
     byte_count: usize,
 ) ![]u8 {
+    return readByRangeManagedOptions(alloc, capability, handle, start_byte, byte_count, false);
+}
+
+pub fn readByRangeManagedOptions(
+    alloc: Allocator,
+    capability: *session_child_store.SessionChildCapability,
+    handle: []const u8,
+    start_byte: usize,
+    byte_count: usize,
+    plain: bool,
+) ![]u8 {
     try validateHandle(handle);
     const text = try readStoredTextManaged(alloc, capability, handle);
     defer alloc.free(text);
@@ -497,6 +513,7 @@ pub fn readByRangeManaged(
     const end = @min(text.len, start + requested);
     const safe_start = text_utils.utf8ForwardBoundary(text, start);
     const safe_end = text_utils.utf8BackwardBoundary(text, end);
+    if (plain) return alloc.dupe(u8, text[safe_start..safe_end]);
     return alloc.print(
         "<tool_result handle=\"{s}\" start_byte=\"{d}\" end_byte=\"{d}\" total_bytes=\"{d}\">\n{s}\n</tool_result>",
         .{ handle, safe_start + 1, safe_end, text.len, text[safe_start..safe_end] },
@@ -524,6 +541,10 @@ pub fn readForReplayManaged(
 }
 
 pub fn searchByQuery(alloc: Allocator, result_dir: []const u8, handle: []const u8, query: []const u8) ![]u8 {
+    return searchByQueryOptions(alloc, result_dir, handle, query, false);
+}
+
+pub fn searchByQueryOptions(alloc: Allocator, result_dir: []const u8, handle: []const u8, query: []const u8, plain: bool) ![]u8 {
     var capability = try session_child_store.SessionChildCapability.initLegacyRoute(
         alloc,
         result_dir,
@@ -531,7 +552,7 @@ pub fn searchByQuery(alloc: Allocator, result_dir: []const u8, handle: []const u
         .read_only,
     );
     defer capability.deinit();
-    return searchByQueryManaged(alloc, &capability, handle, query);
+    return searchByQueryManagedOptions(alloc, &capability, handle, query, plain);
 }
 
 pub fn searchByQueryManaged(
@@ -539,6 +560,16 @@ pub fn searchByQueryManaged(
     capability: *session_child_store.SessionChildCapability,
     handle: []const u8,
     query: []const u8,
+) ![]u8 {
+    return searchByQueryManagedOptions(alloc, capability, handle, query, false);
+}
+
+pub fn searchByQueryManagedOptions(
+    alloc: Allocator,
+    capability: *session_child_store.SessionChildCapability,
+    handle: []const u8,
+    query: []const u8,
+    plain: bool,
 ) ![]u8 {
     try validateHandle(handle);
     const trimmed_query = std.mem.trim(u8, query, " \t\r\n");
@@ -548,9 +579,11 @@ pub fn searchByQueryManaged(
 
     var out: std.Io.Writer.Allocating = .init(alloc);
     errdefer out.deinit();
-    try out.writer.print("<tool_result_query handle=\"{s}\">\nquery: ", .{handle});
-    try std.json.Stringify.value(trimmed_query, .{}, &out.writer);
-    try out.writer.writeAll("\n");
+    if (!plain) {
+        try out.writer.print("<tool_result_query handle=\"{s}\">\nquery: ", .{handle});
+        try std.json.Stringify.value(trimmed_query, .{}, &out.writer);
+        try out.writer.writeAll("\n");
+    }
 
     var matches: usize = 0;
     var line_number: usize = 1;
@@ -563,7 +596,7 @@ pub fn searchByQueryManaged(
     }
 
     if (matches == 0) try out.writer.writeAll("(no matches)\n");
-    try out.writer.writeAll("</tool_result_query>");
+    if (!plain) try out.writer.writeAll("</tool_result_query>");
     return try out.toOwnedSlice();
 }
 

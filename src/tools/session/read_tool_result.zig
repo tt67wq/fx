@@ -22,6 +22,8 @@ pub const Input = struct {
         /// context compaction.
         search: [][]u8,
     } = .{ .range = .{} },
+    /// Returns the stored bytes (or query matches) without wrapper tags.
+    plain: bool = false,
 
     pub fn deinit(self: *Input, alloc: Allocator) void {
         alloc.free(self.handle);
@@ -49,7 +51,7 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
     } else parsed.value.object;
     // Unknown keys are rejected, not ignored: a misspelled selector such as
     // "offset" once silently fell back to a range read and hid the mistake.
-    const known_keys = [_][]const u8{ "handle", "query", "start_byte", "byte_count", "search" };
+    const known_keys = [_][]const u8{ "handle", "query", "start_byte", "byte_count", "search", "plain" };
     var key_iter = args.iterator();
     while (key_iter.next()) |entry| {
         const key = entry.key_ptr.*;
@@ -61,7 +63,7 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
             }
         }
         if (!known) {
-            return .{ .failure = try std.fmt.allocPrint(ctx.allocator, "read_tool_result has no field \"{s}\"; use handle, query, start_byte, byte_count, or search (start_byte is the 1-based offset)", .{key}) };
+            return .{ .failure = try std.fmt.allocPrint(ctx.allocator, "read_tool_result has no field \"{s}\"; use handle, query, start_byte, byte_count, search, or plain (start_byte is the 1-based offset)", .{key}) };
         }
     }
     if (args.get("search")) |value| {
@@ -98,6 +100,12 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
         if (value.string.len > 0) {
             input.selector = .{ .query = try ctx.allocator.dupe(u8, value.string) };
         }
+    }
+    if (args.get("plain")) |value| {
+        if (value != .bool) {
+            return .{ .failure = try ctx.allocator.dupe(u8, "read_tool_result field \"plain\" must be a boolean") };
+        }
+        input.plain = value.bool;
     }
 
     return .{ .input = .{ .ptr = input, .deinit_fn = inputDeinit } };
@@ -209,25 +217,27 @@ pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput)
 fn readOutput(ctx: tool_dispatch.DispatchContext, input: *Input) ![]u8 {
     if (ctx.session_child_capability) |capability| {
         const ordinary = switch (input.selector) {
-            .query => |query| result_store.searchByQueryManaged(ctx.allocator, capability, input.handle, query),
-            .range => |range| result_store.readByRangeManaged(ctx.allocator, capability, input.handle, range.start_byte, range.byte_count),
+            .query => |query| result_store.searchByQueryManagedOptions(ctx.allocator, capability, input.handle, query, input.plain),
+            .range => |range| result_store.readByRangeManagedOptions(ctx.allocator, capability, input.handle, range.start_byte, range.byte_count, input.plain),
             .search => unreachable,
         };
         return ordinary catch |err| switch (err) {
             error.ResultHandleNotFound => switch (input.selector) {
-                .query => |query| command_replay_store.searchAgentQueryManaged(
+                .query => |query| command_replay_store.searchAgentQueryManagedOptions(
                     ctx.allocator,
                     capability,
                     input.handle,
                     query,
                     result_store.read_max_bytes,
+                    input.plain,
                 ),
-                .range => |range| command_replay_store.readAgentPageManaged(
+                .range => |range| command_replay_store.readAgentPageManagedOptions(
                     ctx.allocator,
                     capability,
                     input.handle,
                     range.start_byte,
                     range.byte_count,
+                    input.plain,
                 ),
                 .search => unreachable,
             },
@@ -237,19 +247,21 @@ fn readOutput(ctx: tool_dispatch.DispatchContext, input: *Input) ![]u8 {
 
     if (ctx.ephemeral_command_replay) |store| {
         return switch (input.selector) {
-            .query => |query| command_replay_store.searchAgentQueryEphemeral(
+            .query => |query| command_replay_store.searchAgentQueryEphemeralOptions(
                 ctx.allocator,
                 store,
                 input.handle,
                 query,
                 result_store.read_max_bytes,
+                input.plain,
             ),
-            .range => |range| command_replay_store.readAgentPageEphemeral(
+            .range => |range| command_replay_store.readAgentPageEphemeralOptions(
                 ctx.allocator,
                 store,
                 input.handle,
                 range.start_byte,
                 range.byte_count,
+                input.plain,
             ),
             .search => unreachable,
         };
@@ -257,8 +269,8 @@ fn readOutput(ctx: tool_dispatch.DispatchContext, input: *Input) ![]u8 {
 
     const dir = ctx.tool_result_dir.?;
     return switch (input.selector) {
-        .query => |query| result_store.searchByQuery(ctx.allocator, dir, input.handle, query),
-        .range => |range| result_store.readByRange(ctx.allocator, dir, input.handle, range.start_byte, range.byte_count),
+        .query => |query| result_store.searchByQueryOptions(ctx.allocator, dir, input.handle, query, input.plain),
+        .range => |range| result_store.readByRangeOptions(ctx.allocator, dir, input.handle, range.start_byte, range.byte_count, input.plain),
         .search => unreachable,
     };
 }
@@ -657,6 +669,68 @@ test "large web_search result is previewed and available through read_tool_resul
     const result = try call(.{ .allocator = alloc, .tool_result_dir = dir }, input);
     defer result.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, result.success, "needle from full search result") != null);
+}
+
+test "read_tool_result plain returns stored bytes without wrapper tags" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(dir);
+
+    const handle = try result_store.storeLargeResult(alloc, dir, "plain_call", "run_command", "PLAIN-RANGE-BODY");
+    defer alloc.free(handle);
+
+    const args_json = try alloc.print("{{\"handle\":\"{s}\",\"plain\":true}}", .{handle});
+    defer alloc.free(args_json);
+    const decoded = try decode(.{ .allocator = alloc }, args_json);
+    const input = switch (decoded) {
+        .input => |value| value,
+        .failure => return error.TestUnexpectedDecodeFailure,
+    };
+    defer input.deinit(alloc);
+
+    const result = try call(.{ .allocator = alloc, .tool_result_dir = dir }, input);
+    defer result.deinit(alloc);
+    try std.testing.expectEqualStrings("PLAIN-RANGE-BODY", result.success);
+}
+
+test "read_tool_result plain query returns matching lines without wrapper tags" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(dir);
+
+    const handle = try result_store.storeLargeResult(alloc, dir, "plain_q", "run_command", "first line\nNEEDLE-LINE here\nlast line");
+    defer alloc.free(handle);
+
+    const args_json = try alloc.print("{{\"handle\":\"{s}\",\"query\":\"NEEDLE-LINE\",\"plain\":true}}", .{handle});
+    defer alloc.free(args_json);
+    const decoded = try decode(.{ .allocator = alloc }, args_json);
+    const input = switch (decoded) {
+        .input => |value| value,
+        .failure => return error.TestUnexpectedDecodeFailure,
+    };
+    defer input.deinit(alloc);
+
+    const result = try call(.{ .allocator = alloc, .tool_result_dir = dir }, input);
+    defer result.deinit(alloc);
+    try std.testing.expectEqualStrings("2|NEEDLE-LINE here\n", result.success);
+}
+
+test "read_tool_result rejects a non-boolean plain" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const alloc = arena_state.allocator();
+    const decoded = try decode(.{ .allocator = alloc }, "{\"handle\":\"result-x\",\"plain\":\"yes\"}");
+    const body = switch (decoded) {
+        .failure => |body| body,
+        .input => return error.TestExpectedDecodeFailure,
+    };
+    defer alloc.free(body);
+    try std.testing.expect(std.mem.find(u8, body, "plain") != null);
+    try std.testing.expect(std.mem.find(u8, body, "boolean") != null);
 }
 
 test "persisted provider search results remain readable" {
