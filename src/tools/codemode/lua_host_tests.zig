@@ -165,3 +165,140 @@ test "lua host second eval starts from a clean state" {
     defer r2.deinit();
     try std.testing.expectEqualStrings("nil", r2.value);
 }
+
+// Regression tests for the round-2 review findings (T-72-lua-fix-a2). These
+// pin the memory-safety and budget guarantees the original 12 did not cover.
+
+test "lua host pcall-wrapped busy loop still times out" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 300 });
+    defer host.deinit();
+    const start = io_mod.milliTimestamp();
+    try std.testing.expectError(error.Timeout, host.eval("for i=1,5 do pcall(function() while true do end end) end return 1"));
+    try std.testing.expect(host.timed_out);
+    try std.testing.expect(io_mod.milliTimestamp() - start < 5000);
+}
+
+test "lua host pcall-wrapped busy loop still cancels" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 30000 });
+    defer host.deinit();
+    var flag = std.atomic.Value(bool).init(false);
+    host.cancel_flag = &flag;
+    const Setter = struct {
+        fn run(f: *std.atomic.Value(bool)) void {
+            io_mod.sleep(200 * std.time.ns_per_ms);
+            f.store(true, .release);
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, Setter.run, .{&flag});
+    defer thread.join();
+    try std.testing.expectError(error.Cancelled, host.eval("for i=1,5 do pcall(function() while true do end end) end return 1"));
+    try std.testing.expect(host.cancelled());
+}
+
+test "lua host coroutine busy loop dies at the timeout budget" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 300 });
+    defer host.deinit();
+    try std.testing.expectError(error.Timeout, host.eval("local co = coroutine.create(function() while true do end end) return coroutine.resume(co)"));
+    try std.testing.expect(host.timed_out);
+}
+
+test "lua host deeply nested table renders without corrupting the stack" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var r = try host.eval("local t = {} local cur = t for i=1,70 do cur.n = {} cur = cur.n end return t");
+    defer r.deinit();
+    // 70 nested objects: the JSON carries one '{' per level.
+    var opens: usize = 0;
+    for (r.value) |ch| {
+        if (ch == '{') opens += 1;
+    }
+    try std.testing.expect(opens >= 70);
+}
+
+test "lua host deeply nested table survives store and load both directions" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var r = try host.eval(
+        \\local t = {} local cur = t
+        \\for i=1,70 do cur.n = {} cur = cur.n end
+        \\store("deep", t)
+        \\local v = load("deep")
+        \\return type(v)
+    );
+    defer r.deinit();
+    try std.testing.expectEqualStrings("table", r.value);
+}
+
+test "lua host boolean table key renders as a JSON object" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var r = try host.eval("return {[true]=1}");
+    defer r.deinit();
+    try std.testing.expectEqualStrings("{\"true\":1}", r.value);
+}
+
+test "lua host store of a function raises instead of persisting null" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("store(\"k\", print) return 1"));
+    const writes = try host.storeWritesJson(std.testing.allocator);
+    try std.testing.expect(writes == null);
+}
+
+test "lua host refused store write leaks nothing" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    // Over the per-value cap: refused, and std.testing.allocator proves the
+    // arena and JSON text are freed on the error path.
+    try std.testing.expectError(error.ScriptError, host.eval("store(\"k\", string.rep(\"x\", 300000)) return 1"));
+}
+
+test "lua host non-string error object keeps a message" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("error({code=1})"));
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(msg.len > 0);
+}
+
+test "lua host caught oom does not poison a later plain error" {
+    var host = Host.init(std.testing.allocator, .{ .memory_limit_bytes = 1024 * 1024 });
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\pcall(function()
+        \\  local t = {}
+        \\  for i=1,100000 do t[i] = string.rep("x", 1000) end
+        \\end)
+        \\collectgarbage()
+        \\error("plain script error after an oom")
+    ));
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "plain script error after an oom") != null);
+}
+
+test "lua host hostile tostring key does not abort the process" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var r = try host.eval("local k = setmetatable({}, {__tostring=function() error(\"boom\") end}) return {[k]=1}");
+    defer r.deinit();
+    try std.testing.expect(std.mem.find(u8, r.value, "table:") != null);
+}
+
+test "lua host hostile tostring in print is a caught script error" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("print(setmetatable({}, {__tostring=function() error(\"boom\") end})) return 1"));
+}
+
+test "lua host rejects a precompiled binary chunk" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("\x1bLua\x54\x00not text"));
+    try std.testing.expectEqual(lua_host.ErrorStage.compile, host.lastErrorStage());
+}
+
+test "lua host cyclic table raises instead of truncating" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("local t = {} t.self = t return t"));
+}
