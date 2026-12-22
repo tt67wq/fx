@@ -69,3 +69,11 @@ fx-pi1 独立评审 pass sha=36c129ebe6（review commit 5099588bb6，147 行报�
 4. 图像/二进制 handle + plain 静默忽略（"plain 仅作用于文本"未写进属性描述）。
 5. plain range 无 end_byte/total_bytes 元信息（已在落地记录）。
 6. diff 8 文件 vs 任务书 6：多出为 issue 档案移动，文档非越界，备案。
+
+## 2026-12-22 findings 1/2 小修落地
+
+- finding 1（措辞对齐）：read_file plain 属性描述改为 "File text without line numbers or tags; lines are newline-terminated and long lines truncated."，顶层描述同步收敛为 "plain=true drops line numbers and tags."；行为不变（行管线规范化保留），metadata 测试钉死新措辞两关键短语。真字节路径不做，如需重开。
+- finding 2（query plain 口径统一）：result_store plain query 去掉 "N|" 行号前缀，返回存储行原样，与 command_replay plain query 对齐；包装格式（plain=false）逐字节不变，两处代码注释记录取舍。
+- TDD：双红先行（rtr 51/52、metadata 37/38 各只挂新断言）后绿；窄跑 rtr 52/52、metadata 38/38、result_store 45/45、command replay 49/49、codemode 267/267。
+- e2e：plain 用例追加第 5 步真机 plain query 断言（HAS_MID/NO_LOCATOR/NO_TAG 三判定，脚本内回判定避免 150KB 长行再外置），5/5 EXIT=0。
+- findings 3/4/5/6 维持备案未动。

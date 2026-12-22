@@ -1500,6 +1500,7 @@ fn searchAgentQuery(
         if (match_count >= 50 or matches.items.len >= max_response_bytes) break;
     }
     if (match_count == 0) try matches.appendSlice(alloc, "(no matches)\n");
+    // plain query returns stored text without locators, same as result_store.
     if (plain) return matches.toOwnedSlice(alloc);
     return alloc.print(
         "<command_output_query handle=\"{s}\">\nquery: {f}\n{s}</command_output_query>",

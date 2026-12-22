@@ -716,7 +716,9 @@ test "read_tool_result plain query returns matching lines without wrapper tags" 
 
     const result = try call(.{ .allocator = alloc, .tool_result_dir = dir }, input);
     defer result.deinit(alloc);
-    try std.testing.expectEqualStrings("2|NEEDLE-LINE here\n", result.success);
+    // Finding 2 (T-62b-review): plain query returns the matching line as
+    // stored, without the N| locator prefix the wrapped format carries.
+    try std.testing.expectEqualStrings("NEEDLE-LINE here\n", result.success);
 }
 
 test "read_tool_result rejects a non-boolean plain" {

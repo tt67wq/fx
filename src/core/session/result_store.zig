@@ -590,7 +590,13 @@ pub fn searchByQueryManagedOptions(
     var line_iter = std.mem.splitScalar(u8, text, '\n');
     while (line_iter.next()) |line| : (line_number += 1) {
         if (std.mem.find(u8, line, trimmed_query) == null) continue;
-        try out.writer.print("{d}|{s}\n", .{ line_number, line });
+        // plain returns the line as stored; the N| locator belongs to the
+        // wrapped format only (T-62b-review finding 2, matches command_replay).
+        if (plain) {
+            try out.writer.print("{s}\n", .{line});
+        } else {
+            try out.writer.print("{d}|{s}\n", .{ line_number, line });
+        }
         matches += 1;
         if (matches >= 50 or out.written().len >= read_max_bytes) break;
     }

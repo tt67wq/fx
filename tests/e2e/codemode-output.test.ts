@@ -370,6 +370,23 @@ test("plain output strips wrapper tags for read_file and read_tool_result", asyn
         // that broke 17 real scripts in the 2026-12-15..22 window.
         expect(output).not.toContain("<tool_result ");
         expect(output).not.toContain("</tool_result>");
+        // Emit only the verdict: the stored line itself is one 150KB run,
+        // so echoing it would re-externalize this result and hide the tags.
+        const nestedQuery =
+          "const hit = await tools.read_tool_result({ handle: " +
+          JSON.stringify(canonicalHandle.replace(/\.txt$/, "")) +
+          ", query: " + JSON.stringify(MID_SENTINEL) +
+          ", plain: true });\n" +
+          "text(\"HAS_MID=\" + hit.includes(" + JSON.stringify(MID_SENTINEL) + ") +\n" +
+          "  \" NO_LOCATOR=\" + !/\\d\\|/.test(hit) +\n" +
+          "  \" NO_TAG=\" + !hit.includes(\"<tool_result_query\"));\n1;";
+        return fakeGatewayToolCall("plain-query-1", "codemode", { script: nestedQuery });
+      }
+      case 4: {
+        const output = toolResultOutput(body, "plain-query-1");
+        // Finding 2: plain query returns the stored line without the N|
+        // locator prefix or wrapper tags the wrapped format carries.
+        expect(output).toContain("HAS_MID=true NO_LOCATOR=true NO_TAG=true");
         return fakeGatewayFinalText("PLAIN_E2E_DONE");
       }
       default:
