@@ -43,6 +43,8 @@ codemode 现用 quickjs-ng（C，vendor 70,624 行，二进制含 988 个 JS 符
 3. QuickJS 维护/安全事件（CVE、上游停滞）使替换收益上升
 4. 新证据推翻本轮结论（如真实 codemode 长会话中 Lua 出错率显著高于 JS）
 
+选型已定（见下），实施仍等用户明确开工指令。
+
 ## 未测边界（讨论轮需补）
 
 正则重度脚本、>100 行超长脚本、真实 codemode 会话回放（非合成任务）、LuaJIT vs PUC Lua 5.4 选型、沙箱逃逸面对比（QuickJS 无 OS 访问 vs Lua 需手动裁剪 io/os/debug 库）。
@@ -53,3 +55,10 @@ codemode 现用 quickjs-ng（C，vendor 70,624 行，二进制含 988 个 JS 符
 - 数据: /tmp/ab_lang/async_results_*.json（含全部脚本原文）+ tally.py 汇总
 - 报告页: ~/.answer-me-with-html/pages/ab-lua-vs-js.html、ab-async-chain.html、ab-cross-model.html
 - 注意: /tmp 资产易失，重开时若已清理需按报告页口径重建
+
+
+## 选型决定（2026-12-22 用户拍板）
+
+选 PUC Lua 5.4（官方参考实现）。理由：维护最稳、C 源码 ~30 个文件直接进 zig build（与 vendor/quickjs 同构）、语义干净（整数除法/utf8/<close>）。LuaJIT 留作解释速度不足时的备选。
+
+注意：三轮 A/B 数据（216 样本）在 LuaJIT 2.1（5.1 语义）上取得；换 5.4 需在讨论/实现轮补一轮小样本回归（差异主要在库不在核心，预期结论不变）。沙箱裁剪清单：io/os/debug/package 不注册，loadstring env 隔离，JSON 用手写 shim（实验 ~80 行版已验证）。
