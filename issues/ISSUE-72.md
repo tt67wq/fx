@@ -1,0 +1,55 @@
+# ISSUE-72: Lua 沙箱替代 QuickJS 的可行性立项（数据已验证，实施待拍板）
+
+状态: open（deferred——模型侧顾虑已排除，等体积压力或用户拍板再进讨论/实现轮）
+优先级: P3（瘦身候选，非缺陷；现状零风险零成本）
+来源: 2026-12-22 quickjs-oxide 阅读引出的沙箱选型讨论 + 三轮 A/B 实测（216 次 async 链试验）
+关联: ISSUE-65（codemode 嵌套失败护栏，桥面重写需保留）；vendor/quickjs（build.zig:471）
+
+## 动机
+
+codemode 现用 quickjs-ng（C，vendor 70,624 行，二进制含 988 个 JS 符号）。QuickJS 的语言面（ES2020+async）远超 codemode 实际需要；唯一不可削的是 async 工具链契约（host.zig:281 JS_EVAL_FLAG_ASYNC）。Lua 沙箱的卖点：工具调用同步化后，host.zig 的 promise drain/宽限（:34 drain_grace_ms、:296 起 drain 循环）可整体删除，宿主复杂度大降；LuaJIT/Lua 5.1 嵌入体积远小于 QuickJS。
+
+## A/B 实测证据（三轮，数据在 /tmp/ab_lang/，报告页见下）
+
+契约对等设计：Lua 版给同步 tools.call（阻塞返回表），JS 版给 await tools.call——这是「换 Lua」的真实形态，不是语法直译。
+
+1. 简单脚本轮（96 次，qwen4-max）：JS 48/48，Lua 47/48。唯一失败是键大小写语义错，非语言坑。
+2. async 链轮（48 次，8 个多步工具链任务）：JS 24/24，Lua 22/24。Lua 零语法错、零运行错、零 async 惯性错（正则扫全部脚本核实）。
+3. 交叉轮（a3 修题 + 长脚本 L1–L4 + 四模型，216 次总量）：Lua 105/108 = 97.2% 反超 JS 100/108 = 92.6%。
+
+| 模型 | JS | Lua |
+|------|-----|-----|
+| qwen4-max | 36/36 | 35/36 |
+| MiniMax-M4 | 23/24 | 24/24 |
+| deepseek-flash | 18/24 | 22/24 |
+| k3.2-flash | 23/24 | 24/24 |
+
+失败解剖：Lua 3 败全是 API 契约理解错（没取 .content / 幻觉全局函数），JS 同样犯（deepseek 6 个 JS 失败即此类）；JS 另有 const 重赋值、作用域错各 1。担心的 1-based、~=、冒号方法调用、async 惯性：216 样本零出现。长脚本子集 JS 33/36、Lua 34/36，长度未放大 Lua 劣势。
+
+假说（未证）：同步契约让模型只管语言一件事；JS 要同时管语言和 async，出错面更大。
+
+## 剩余成本（纯工程，非模型）
+
+- src/tools/codemode/ 全目录 8,329 行 Zig（host/bridge/bindings/sandbox/catalog/discovery/store/shell + 194 个内嵌测试）按 Lua C API 重写或适配
+- 提示词/工具文档从 JS 改 Lua（tools.zig codemode 描述、skill 文档）
+- JSON 编解码依赖：Lua 无内置 JSON，需 cjson 或手写 shim（实验用 ~80 行 shim 已验证可行）
+- ISSUE-65 失败护栏的桥面接线（recordNestedCall streak identity）需在新桥重落
+- tests/e2e codemode 相关 e2e + PGSO corpus 分类复核
+
+## 重开条件（满足其一进讨论轮）
+
+1. 二进制体积压力：binary-size 警告或 PGSO 上限逼近，且 QuickJS 是可识别大头
+2. 用户明确拍板投入瘦身
+3. QuickJS 维护/安全事件（CVE、上游停滞）使替换收益上升
+4. 新证据推翻本轮结论（如真实 codemode 长会话中 Lua 出错率显著高于 JS）
+
+## 未测边界（讨论轮需补）
+
+正则重度脚本、>100 行超长脚本、真实 codemode 会话回放（非合成任务）、LuaJIT vs PUC Lua 5.4 选型、沙箱逃逸面对比（QuickJS 无 OS 访问 vs Lua 需手动裁剪 io/os/debug 库）。
+
+## 实验资产
+
+- harness: /tmp/ab_lang/async_harness.py（断点续跑，python3 async_harness.py <trials> <model> <tag>）
+- 数据: /tmp/ab_lang/async_results_*.json（含全部脚本原文）+ tally.py 汇总
+- 报告页: ~/.answer-me-with-html/pages/ab-lua-vs-js.html、ab-async-chain.html、ab-cross-model.html
+- 注意: /tmp 资产易失，重开时若已清理需按报告页口径重建
