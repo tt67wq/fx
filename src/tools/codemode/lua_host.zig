@@ -66,10 +66,12 @@ pub const PartialOutput = struct {
     capture_limit_bytes: usize = 0,
 };
 
-/// Counting allocator handed to lua_newstate. Tracks live bytes against the
-/// configured limit. Also carries the host pointer so the instruction hook
-/// and the C closures can reach the host through lua_getallocf.
-const AllocCtx = struct {
+/// One shared byte budget for the Lua engine and the JSON conversion arena.
+/// lua_newstate's allocator and the conversion arena's backing allocator both
+/// count against it, so neither can escape memory_limit_bytes. It also carries
+/// the host pointer so the hook and the C closures reach the host through
+/// lua_getallocf.
+const MemBudget = struct {
     allocator: Allocator,
     limit: usize,
     used: usize = 0,
@@ -81,8 +83,13 @@ const AllocCtx = struct {
 /// silently truncating. Cycles are caught earlier by the ancestor set.
 const max_json_depth = 128;
 
+/// How many table entries / array items a conversion walks between deadline
+/// and cancel checks, so a long conversion stays interruptible.
+const conversion_check_interval = 64;
+
 /// A single-threaded Lua host. Do not move a host after its first eval: the
-/// counting allocator and the instruction hook keep a pointer to it.
+/// shared budget, the conversion arena, and the instruction hook keep pointers
+/// to it.
 pub const Host = struct {
     allocator: Allocator,
     options: Options,
@@ -111,13 +118,24 @@ pub const Host = struct {
     /// Latches true on the first eval so runtimeCreated mirrors host.zig's
     /// lazy engine initialization even though each eval closes its state.
     state_created: bool = false,
-    alloc_ctx: AllocCtx = undefined,
+    mem_budget: MemBudget = undefined,
+    /// The one reusable conversion arena. It is host-owned so a Lua error that
+    /// longjmps out of a conversion leaks nothing: the host frees the arena at
+    /// the next eval start and at deinit. Its backing allocator counts against
+    /// mem_budget, so the conversion is bounded by memory_limit_bytes.
+    conv_arena: std.heap.ArenaAllocator,
 
     pub fn init(allocator: Allocator, options: Options) Host {
-        return .{ .allocator = allocator, .options = options, .store = store_mod.Store.init(allocator) };
+        return .{
+            .allocator = allocator,
+            .options = options,
+            .store = store_mod.Store.init(allocator),
+            .conv_arena = std.heap.ArenaAllocator.init(allocator),
+        };
     }
 
     pub fn deinit(self: *Host) void {
+        self.conv_arena.deinit();
         self.store.deinit();
         self.text_buf.deinit(self.allocator);
         self.console_buf.deinit(self.allocator);
@@ -180,7 +198,32 @@ pub const Host = struct {
         return try allocator.dupe(u8, src);
     }
 
+    /// The conversion arena's backing allocator: counts every byte against the
+    /// shared budget so the JSON conversion cannot escape memory_limit_bytes.
+    fn convAllocator(self: *Host) Allocator {
+        return .{
+            .ptr = &self.mem_budget,
+            .vtable = &.{
+                .alloc = convAlloc,
+                .resize = std.mem.Allocator.noResize,
+                .remap = std.mem.Allocator.noRemap,
+                .free = convFree,
+            },
+        };
+    }
+
     pub fn eval(self: *Host, script: []const u8) (EvalError || Allocator.Error)!Result {
+        // Reset the host-owned conversion arena and the shared budget before
+        // anything fallible. Freeing the old arena first lets its backing
+        // allocator settle the previous eval's bytes against the old budget.
+        self.conv_arena.deinit();
+        self.mem_budget = .{
+            .allocator = self.allocator,
+            .limit = self.options.memory_limit_bytes,
+            .host = self,
+        };
+        self.conv_arena = std.heap.ArenaAllocator.init(self.convAllocator());
+
         try self.store.reset(self.store_initial);
         self.text_buf.clearRetainingCapacity();
         self.console_buf.clearRetainingCapacity();
@@ -196,19 +239,14 @@ pub const Host = struct {
         const timeout_ms: i64 = std.math.cast(i64, self.options.timeout_ms) orelse std.math.maxInt(i64);
         self.deadline_ms = io_mod.milliTimestamp() +| timeout_ms;
 
-        self.alloc_ctx = .{
-            .allocator = self.allocator,
-            .limit = self.options.memory_limit_bytes,
-            .host = self,
-        };
-        const state = c.lua_newstate(luaAlloc, &self.alloc_ctx) orelse return error.RuntimeInitFailed;
+        const state = c.lua_newstate(luaAlloc, &self.mem_budget) orelse return error.RuntimeInitFailed;
         defer c.lua_close(state);
         self.state_created = true;
 
-        // A panic backstop: re-raise so any protected frame still catches an
-        // error that would otherwise reach abort(). The installation and the
-        // rendering below run under protection so this is a last resort.
-        _ = c.lua_atpanic(state, panicHandler);
+        // No lua_atpanic handler is installed: every Lua call that can raise
+        // runs under a protected frame, so the default abort() is the correct
+        // unreachable backstop. A panic handler could only re-enter the same
+        // unprotected path and recurse.
 
         // Global installation can raise (a tight memory limit makes luaopen
         // fail); run it protected so the failure maps to an error, not abort.
@@ -262,6 +300,7 @@ pub const Host = struct {
         const text = try self.text_buf.toOwnedSlice(self.allocator);
         errdefer self.allocator.free(text);
         const console = try self.console_buf.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(console);
 
         // Commit this eval's store writes only now that it succeeded; a
         // later failed eval leaves these intact and never adds its own. An
@@ -324,12 +363,15 @@ pub const Host = struct {
     }
 };
 
-/// True when the error object on top of the stack carries the engine's
-/// out-of-memory message. Read per error, mirroring host.zig isOutOfMemory.
+/// True when the error object on top of the stack carries an out-of-memory
+/// message (the engine's native text or the host's conversion text). Read per
+/// error, mirroring host.zig isOutOfMemory.
 fn errorIsOutOfMemory(state: *c.lua_State) bool {
     var len: usize = 0;
     const ptr = c.lua_tolstring(state, -1, &len) orelse return false;
-    return std.mem.find(u8, ptr[0..len], "not enough memory") != null;
+    const msg = ptr[0..len];
+    return std.mem.find(u8, msg, "not enough memory") != null or
+        std.mem.find(u8, msg, "out of memory") != null;
 }
 
 /// Protected luaL_tolstring of argument 1, leaving the string as the result.
@@ -340,48 +382,57 @@ fn tostringCallback(state: ?*c.lua_State) callconv(.c) c_int {
     return 1;
 }
 
-/// Panic backstop: re-raise the pending error so a protected frame, if one
-/// exists, catches it instead of the default abort().
-fn panicHandler(state: ?*c.lua_State) callconv(.c) c_int {
-    const l = state orelse return 0;
-    _ = c.lua_error(l);
-    return 0;
-}
-
-/// The counting allocator. Honors the byte limit by refusing the allocation
-/// (Lua then raises a memory error). Lua casts every block to structs holding
-/// doubles and pointers, so the memory must carry LUAI_MAXALIGN alignment,
-/// not u8 alignment.
+/// The counting allocator for the Lua engine. Honors the shared byte limit by
+/// refusing the allocation (Lua then raises a memory error). Lua casts every
+/// block to structs holding doubles and pointers, so the memory must carry
+/// LUAI_MAXALIGN alignment, not u8 alignment.
 fn luaAlloc(ud: ?*anyopaque, ptr: ?*anyopaque, osize: usize, nsize: usize) callconv(.c) ?*anyopaque {
-    const ctx: *AllocCtx = @ptrCast(@alignCast(ud orelse return null));
+    const b: *MemBudget = @ptrCast(@alignCast(ud orelse return null));
     if (nsize == 0) {
         if (ptr) |p| {
             const mem: []align(16) u8 = @as([*]align(16) u8, @ptrCast(@alignCast(p)))[0..osize];
-            ctx.allocator.free(mem);
-            ctx.used -|= osize;
+            b.allocator.free(mem);
+            b.used -|= osize;
         }
         return null;
     }
     const old: usize = if (ptr != null) osize else 0;
-    const new_total = ctx.used - old + nsize;
-    if (new_total > ctx.limit) return null;
-    const new_mem = ctx.allocator.alignedAlloc(u8, .@"16", nsize) catch return null;
+    const new_total = b.used - old + nsize;
+    if (new_total > b.limit) return null;
+    const new_mem = b.allocator.alignedAlloc(u8, .@"16", nsize) catch return null;
     if (ptr) |p| {
         const old_mem: []align(16) u8 = @as([*]align(16) u8, @ptrCast(@alignCast(p)))[0..osize];
         const copy_len = @min(osize, nsize);
         @memcpy(new_mem[0..copy_len], old_mem[0..copy_len]);
-        ctx.allocator.free(old_mem);
+        b.allocator.free(old_mem);
     }
-    ctx.used = new_total;
+    b.used = new_total;
     return new_mem.ptr;
+}
+
+/// Backing allocator for the conversion arena. Counts against the same shared
+/// budget as the Lua engine so the JSON conversion is bounded by the memory
+/// limit. Refusing resize keeps the accounting to plain alloc/free pairs.
+fn convAlloc(ctx_ptr: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+    const b: *MemBudget = @ptrCast(@alignCast(ctx_ptr));
+    if (b.used + len > b.limit) return null;
+    const mem = b.allocator.rawAlloc(len, alignment, ret_addr) orelse return null;
+    b.used += len;
+    return mem;
+}
+
+fn convFree(ctx_ptr: *anyopaque, mem: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+    const b: *MemBudget = @ptrCast(@alignCast(ctx_ptr));
+    b.used -|= mem.len;
+    b.allocator.rawFree(mem, alignment, ret_addr);
 }
 
 fn hostFromState(state: ?*c.lua_State) ?*Host {
     const l = state orelse return null;
     var ud: ?*anyopaque = null;
     _ = c.lua_getallocf(l, &ud);
-    const ctx: *AllocCtx = @ptrCast(@alignCast(ud orelse return null));
-    return ctx.host;
+    const b: *MemBudget = @ptrCast(@alignCast(ud orelse return null));
+    return b.host;
 }
 
 /// Instruction hook: raises a Lua error when the cancel flag is set or the
@@ -400,6 +451,20 @@ fn instructionHook(state: ?*c.lua_State, _: [*c]c.lua_Debug) callconv(.c) void {
     if (host.timed_out or (host.deadline_ms != 0 and io_mod.milliTimestamp() >= host.deadline_ms)) {
         host.timed_out = true;
         c.lua_sethook(l, instructionHook, c.LUA_MASKCOUNT, 1);
+        raiseError(l, "codemode timed out");
+    }
+}
+
+/// The conversion runs in C where the instruction hook never fires, so it
+/// checks the deadline and the cancel flag itself and raises the same authoritative
+/// budget errors. The arena is host-owned, so raising here leaks nothing.
+fn checkConversionBudget(host: *Host, l: *c.lua_State) void {
+    if (host.cancelled_flag or host.cancelRequested()) {
+        host.cancelled_flag = true;
+        raiseError(l, "codemode cancelled");
+    }
+    if (host.timed_out or (host.deadline_ms != 0 and io_mod.milliTimestamp() >= host.deadline_ms)) {
+        host.timed_out = true;
         raiseError(l, "codemode timed out");
     }
 }
@@ -481,8 +546,8 @@ fn registerClosure(state: *c.lua_State, name: [*:0]const u8, func: c.lua_CFuncti
 }
 
 /// Renders the chunk's return value (argument 1) to a string result. Runs as
-/// a protected C closure. The arena used for table JSON is freed before any
-/// raise so an error never leaks it.
+/// a protected C closure. Every intermediate buffer lives in the host-owned
+/// conversion arena, so a Lua raise inside the rendering leaks nothing.
 fn renderResultCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const l = state orelse return 0;
     const host = hostFromState(l) orelse return 0;
@@ -499,30 +564,22 @@ fn renderResultCallback(state: ?*c.lua_State) callconv(.c) c_int {
             return 1;
         },
         c.LUA_TNUMBER => {
+            // Format into the host-owned arena so a raise from lua_pushlstring
+            // below cannot leak a separate host allocation.
+            const arena = host.conv_arena.allocator();
             const owned = if (c.lua_isinteger(l, idx) != 0)
-                host.allocator.print("{d}", .{c.lua_tointegerx(l, idx, null)})
+                arena.print("{d}", .{c.lua_tointegerx(l, idx, null)})
             else
-                host.allocator.print("{d}", .{c.lua_tonumberx(l, idx, null)});
-            const bytes = owned catch raiseError(l, "out of memory");
+                arena.print("{d}", .{c.lua_tonumberx(l, idx, null)});
+            const bytes = owned catch raiseError(l, "not enough memory");
             _ = c.lua_pushlstring(l, bytes.ptr, bytes.len);
-            host.allocator.free(bytes);
             return 1;
         },
         c.LUA_TTABLE => {
-            var arena_state = std.heap.ArenaAllocator.init(host.allocator);
-            const arena = arena_state.allocator();
-            const json = blk: {
-                const value = luaToJsonTop(arena, l, idx) catch |err| {
-                    arena_state.deinit();
-                    raiseConversionError(l, err);
-                };
-                break :blk jsonStringifyAlloc(arena, value) catch {
-                    arena_state.deinit();
-                    raiseError(l, "out of memory");
-                };
-            };
+            const arena = host.conv_arena.allocator();
+            const value = luaToJsonTop(host, l, idx) catch |err| raiseConversionError(l, err);
+            const json = jsonStringifyAlloc(arena, value) catch raiseConversionError(l, error.OutOfMemory);
             _ = c.lua_pushlstring(l, json.ptr, json.len);
-            arena_state.deinit();
             return 1;
         },
         else => {
@@ -573,8 +630,8 @@ fn appendArg(host: *Host, l: *c.lua_State, idx: c_int, out: *std.ArrayList(u8), 
 }
 
 /// store(key, value): buffers a write; nil deletes. Writes reach the session
-/// only after the eval succeeds (T-13). The arena is freed before any raise
-/// so a refused write leaks nothing.
+/// only after the eval succeeds (T-13). The conversion uses the host-owned
+/// arena, so a refused write or a Lua raise leaks nothing.
 fn storeCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const l = state orelse return 0;
     const host = hostFromState(l) orelse return 0;
@@ -585,21 +642,10 @@ fn storeCallback(state: ?*c.lua_State) callconv(.c) c_int {
         host.store.set(key, null) catch |err| raiseStoreError(l, err);
         return 0;
     }
-    var arena_state = std.heap.ArenaAllocator.init(host.allocator);
-    const arena = arena_state.allocator();
-    const value = luaToJsonTop(arena, l, 2) catch |err| {
-        arena_state.deinit();
-        raiseConversionError(l, err);
-    };
-    const json = jsonStringifyAlloc(arena, value) catch {
-        arena_state.deinit();
-        raiseError(l, "store() out of memory");
-    };
-    // store.set copies the value on success and stores nothing on refusal,
-    // so the arena can be freed before the error is raised.
-    const set_result = host.store.set(key, json);
-    arena_state.deinit();
-    set_result catch |err| raiseStoreError(l, err);
+    const arena = host.conv_arena.allocator();
+    const value = luaToJsonTop(host, l, 2) catch |err| raiseConversionError(l, err);
+    const json = jsonStringifyAlloc(arena, value) catch raiseConversionError(l, error.OutOfMemory);
+    host.store.set(key, json) catch |err| raiseStoreError(l, err);
     return 0;
 }
 
@@ -611,7 +657,8 @@ fn raiseStoreError(l: *c.lua_State, err: store_mod.Store.SetError) noreturn {
     }
 }
 
-/// load(key): the stored JSON parsed fresh into a Lua value, or nil.
+/// load(key): the stored JSON parsed fresh into a Lua value, or nil. The parse
+/// and the push use the host-owned arena, so a raise leaks nothing.
 fn loadCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const l = state orelse return 0;
     const host = hostFromState(l) orelse return 0;
@@ -621,26 +668,21 @@ fn loadCallback(state: ?*c.lua_State) callconv(.c) c_int {
         c.lua_pushnil(l);
         return 1;
     };
-    var arena_state = std.heap.ArenaAllocator.init(host.allocator);
-    const arena = arena_state.allocator();
-    const parsed = json_decode.parseFromSliceLeaky(std.json.Value, arena, json, .{}) catch {
-        arena_state.deinit();
+    const arena = host.conv_arena.allocator();
+    const parsed = json_decode.parseFromSliceLeaky(std.json.Value, arena, json, .{}) catch |err| {
+        if (err == error.OutOfMemory) raiseError(l, "not enough memory");
         c.lua_pushnil(l);
         return 1;
     };
-    jsonValueToLua(l, parsed, 0) catch |err| {
-        arena_state.deinit();
-        raiseConversionError(l, err);
-    };
-    arena_state.deinit();
+    jsonValueToLua(host, l, parsed, 0) catch |err| raiseConversionError(l, err);
     return 1;
 }
 
 /// tools.call(name, args): synchronous. Whitelist-checks the name against the
 /// injected face, serializes the args table to JSON, forwards to the backend,
 /// and parses the JSON response into a Lua table. An unknown name raises
-/// before the backend is ever called. The arena and the backend result are
-/// freed before any raise so an error leaks nothing.
+/// before the backend is ever called. The backend result is moved into the
+/// host-owned arena before any raising call, so an error leaks nothing.
 fn toolsCallCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const l = state orelse return 0;
     const host = hostFromState(l) orelse return 0;
@@ -666,18 +708,11 @@ fn toolsCallCallback(state: ?*c.lua_State) callconv(.c) c_int {
 
     const backend = host.tool_backend orelse raiseError(l, "codemode tool has no backend");
 
-    var arena_state = std.heap.ArenaAllocator.init(host.allocator);
-    const arena = arena_state.allocator();
+    const arena = host.conv_arena.allocator();
     const args_json: []const u8 = blk: {
         if (c.lua_gettop(l) >= 2 and c.lua_type(l, 2) == c.LUA_TTABLE) {
-            const value = luaToJsonTop(arena, l, 2) catch |err| {
-                arena_state.deinit();
-                raiseConversionError(l, err);
-            };
-            break :blk jsonStringifyAlloc(arena, value) catch {
-                arena_state.deinit();
-                raiseError(l, "tools.call args are not JSON-serializable");
-            };
+            const value = luaToJsonTop(host, l, 2) catch |err| raiseConversionError(l, err);
+            break :blk jsonStringifyAlloc(arena, value) catch raiseConversionError(l, error.OutOfMemory);
         }
         if (c.lua_gettop(l) >= 2 and c.lua_type(l, 2) == c.LUA_TSTRING) {
             var len: usize = 0;
@@ -688,38 +723,37 @@ fn toolsCallCallback(state: ?*c.lua_State) callconv(.c) c_int {
     };
 
     const result = backend.call(backend.ctx, host.allocator, tool, args_json) catch |err| {
-        arena_state.deinit();
         var buf: [512]u8 = undefined;
         const msg = std.mem.print(&buf, "codemode tool {s} failed: {s}", .{ tool.name, @errorName(err) }) catch "codemode tool call failed";
         raiseError(l, msg);
     };
-
-    const parsed = json_decode.parseFromSliceLeaky(std.json.Value, arena, result, .{}) catch {
-        // A non-JSON response still reaches the script as a raw string.
-        _ = c.lua_pushlstring(l, result.ptr, result.len);
+    // Move the result into the host-owned arena so a later Lua raise cannot
+    // leak this separate host allocation.
+    const owned = arena.dupe(u8, result) catch {
         host.allocator.free(result);
-        arena_state.deinit();
-        return 1;
-    };
-    jsonValueToLua(l, parsed, 0) catch |err| {
-        host.allocator.free(result);
-        arena_state.deinit();
-        raiseConversionError(l, err);
+        raiseError(l, "not enough memory");
     };
     host.allocator.free(result);
-    arena_state.deinit();
+
+    const parsed = json_decode.parseFromSliceLeaky(std.json.Value, arena, owned, .{}) catch {
+        // A non-JSON response still reaches the script as a raw string.
+        _ = c.lua_pushlstring(l, owned.ptr, owned.len);
+        return 1;
+    };
+    jsonValueToLua(host, l, parsed, 0) catch |err| raiseConversionError(l, err);
     return 1;
 }
 
-/// Maps a converter error to a Lua error. Called only after the caller has
-/// freed its arena and any backend result, so raising leaks nothing.
+/// Maps a converter error to a Lua error. The conversion arena is host-owned,
+/// so raising here leaks nothing. An out-of-memory message is classified as
+/// MemoryLimit by mapLuaError.
 fn raiseConversionError(l: *c.lua_State, err: anyerror) noreturn {
-    if (err == error.OutOfMemory) raiseError(l, "out of memory");
+    if (err == error.OutOfMemory) raiseError(l, "not enough memory");
     raiseError(l, "value is not JSON-serializable");
 }
 
 /// Serializes a JSON value with the shared allocating writer, mirroring
-/// store.zig. The caller owns the returned slice.
+/// store.zig. The returned slice lives in the passed (host-owned) arena.
 fn jsonStringifyAlloc(allocator: Allocator, value: std.json.Value) error{OutOfMemory}![]u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
@@ -728,12 +762,15 @@ fn jsonStringifyAlloc(allocator: Allocator, value: std.json.Value) error{OutOfMe
 }
 
 /// Top-level Lua -> JSON conversion. Holds an ancestor set on the Lua stack
-/// so a cyclic table raises instead of recursing forever.
-fn luaToJsonTop(arena: Allocator, l: *c.lua_State, idx: c_int) error{ OutOfMemory, NotSerializable }!std.json.Value {
+/// so a cyclic table raises instead of recursing forever. Uses the host-owned
+/// conversion arena and checks the budget before starting.
+fn luaToJsonTop(host: *Host, l: *c.lua_State, idx: c_int) error{ OutOfMemory, NotSerializable }!std.json.Value {
+    checkConversionBudget(host, l);
+    const arena = host.conv_arena.allocator();
     const abs = c.lua_absindex(l, idx);
     c.lua_newtable(l);
     const seen = c.lua_gettop(l);
-    const value = luaToJsonValue(arena, l, abs, 0, seen) catch |err| {
+    const value = luaToJsonValue(arena, host, l, abs, 0, seen) catch |err| {
         c.lua_settop(l, seen - 1);
         return err;
     };
@@ -745,7 +782,7 @@ fn luaToJsonTop(arena: Allocator, l: *c.lua_State, idx: c_int) error{ OutOfMemor
 /// become arrays when their keys are exactly 1..n, objects otherwise. Values
 /// JSON cannot carry (functions, threads, userdata), cycles, and nesting past
 /// the bound return NotSerializable so the caller raises.
-fn luaToJsonValue(arena: Allocator, l: *c.lua_State, idx: c_int, depth: usize, seen: c_int) error{ OutOfMemory, NotSerializable }!std.json.Value {
+fn luaToJsonValue(arena: Allocator, host: *Host, l: *c.lua_State, idx: c_int, depth: usize, seen: c_int) error{ OutOfMemory, NotSerializable }!std.json.Value {
     if (depth > max_json_depth) return error.NotSerializable;
     switch (c.lua_type(l, idx)) {
         c.LUA_TNIL => return .null,
@@ -759,12 +796,12 @@ fn luaToJsonValue(arena: Allocator, l: *c.lua_State, idx: c_int, depth: usize, s
             const ptr = c.lua_tolstring(l, idx, &len);
             return .{ .string = try arena.dupe(u8, ptr[0..len]) };
         },
-        c.LUA_TTABLE => return try tableToJson(arena, l, idx, depth, seen),
+        c.LUA_TTABLE => return try tableToJson(arena, host, l, idx, depth, seen),
         else => return error.NotSerializable,
     }
 }
 
-fn tableToJson(arena: Allocator, l: *c.lua_State, idx: c_int, depth: usize, seen: c_int) error{ OutOfMemory, NotSerializable }!std.json.Value {
+fn tableToJson(arena: Allocator, host: *Host, l: *c.lua_State, idx: c_int, depth: usize, seen: c_int) error{ OutOfMemory, NotSerializable }!std.json.Value {
     // Reserve Lua stack for this frame's pushes before recursing; the C
     // stack guarantee is only LUA_MINSTACK and overflow corrupts the heap.
     if (c.lua_checkstack(l, 8) == 0) return error.OutOfMemory;
@@ -783,9 +820,12 @@ fn tableToJson(arena: Allocator, l: *c.lua_State, idx: c_int, depth: usize, seen
     var entries: std.ArrayList(Entry) = .empty;
     var all_int = true;
     var maxn: i64 = 0;
+    var walked: usize = 0;
     c.lua_pushnil(l);
     while (c.lua_next(l, abs) != 0) {
-        const val = try luaToJsonValue(arena, l, -1, depth + 1, seen);
+        if (walked % conversion_check_interval == 0) checkConversionBudget(host, l);
+        walked += 1;
+        const val = try luaToJsonValue(arena, host, l, -1, depth + 1, seen);
         const kt = c.lua_type(l, -2);
         var int_key: ?i64 = null;
         var keyv: std.json.Value = undefined;
@@ -848,9 +888,10 @@ fn tableToJson(arena: Allocator, l: *c.lua_State, idx: c_int, depth: usize, seen
 }
 
 /// Pushes one Lua value representing the JSON value. Objects and arrays become
-/// tables. Reserves Lua stack before pushing and bounds nesting; an error is
-/// returned (not raised) so the caller can free its arena before raising.
-fn jsonValueToLua(l: *c.lua_State, value: std.json.Value, depth: usize) error{ OutOfMemory, NotSerializable }!void {
+/// tables. Reserves Lua stack before pushing, bounds nesting, and checks the
+/// budget periodically; an error is returned (not raised) so the caller can
+/// map it. The parsed value lives in the host-owned arena.
+fn jsonValueToLua(host: *Host, l: *c.lua_State, value: std.json.Value, depth: usize) error{ OutOfMemory, NotSerializable }!void {
     if (depth > max_json_depth) return error.NotSerializable;
     if (c.lua_checkstack(l, 8) == 0) return error.OutOfMemory;
     switch (value) {
@@ -863,15 +904,19 @@ fn jsonValueToLua(l: *c.lua_State, value: std.json.Value, depth: usize) error{ O
         .array => |arr| {
             c.lua_createtable(l, @intCast(arr.items.len), 0);
             for (arr.items, 1..) |item, i| {
-                try jsonValueToLua(l, item, depth + 1);
+                if (i % conversion_check_interval == 0) checkConversionBudget(host, l);
+                try jsonValueToLua(host, l, item, depth + 1);
                 c.lua_rawseti(l, -2, @intCast(i));
             }
         },
         .object => |obj| {
             c.lua_createtable(l, 0, @intCast(obj.count()));
+            var walked: usize = 0;
             for (obj.keys(), obj.values()) |key, val| {
+                if (walked % conversion_check_interval == 0) checkConversionBudget(host, l);
+                walked += 1;
                 _ = c.lua_pushlstring(l, key.ptr, key.len);
-                try jsonValueToLua(l, val, depth + 1);
+                try jsonValueToLua(host, l, val, depth + 1);
                 c.lua_settable(l, -3);
             }
         },

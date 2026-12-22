@@ -302,3 +302,65 @@ test "lua host cyclic table raises instead of truncating" {
     defer host.deinit();
     try std.testing.expectError(error.ScriptError, host.eval("local t = {} t.self = t return t"));
 }
+
+// Regression tests for the round-3 arbitration (T-72-lua-fix-a3): the
+// host-owned conversion arena, the shared memory/deadline budget over the
+// conversion, and the console errdefer.
+
+test "lua host load of a huge injected array hits the memory limit without leaking" {
+    var host = Host.init(std.testing.allocator, .{ .memory_limit_bytes = 1024 * 1024 });
+    defer host.deinit();
+    var json: std.ArrayList(u8) = .empty;
+    defer json.deinit(std.testing.allocator);
+    try json.appendSlice(std.testing.allocator, "{\"x\":[");
+    var i: usize = 0;
+    while (i < 20000) : (i += 1) {
+        if (i > 0) try json.append(std.testing.allocator, ',');
+        try json.append(std.testing.allocator, '1');
+    }
+    try json.appendSlice(std.testing.allocator, "]}");
+    host.store_initial = json.items;
+    // std.testing.allocator proves the host-owned arena is freed on deinit
+    // even though the conversion raised out of the load.
+    try std.testing.expectError(error.MemoryLimit, host.eval("return load('x')"));
+}
+
+test "lua host render of an exponential shared DAG hits the memory limit without leaking" {
+    var host = Host.init(std.testing.allocator, .{ .memory_limit_bytes = 1024 * 1024 });
+    defer host.deinit();
+    try std.testing.expectError(error.MemoryLimit, host.eval("local t = {v=1} for i=1,18 do t = {a=t, b=t} end return t"));
+}
+
+test "lua host conversion past the deadline returns Timeout deterministically" {
+    // timeout_ms = 0 makes the deadline already due when the conversion runs,
+    // so the conversion's own budget check raises Timeout without timing luck.
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 0 });
+    defer host.deinit();
+    try std.testing.expectError(error.Timeout, host.eval("return {a=1, b=2}"));
+    try std.testing.expect(host.timed_out);
+}
+
+test "lua host conversion with a set cancel flag returns Cancelled deterministically" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var flag = std.atomic.Value(bool).init(true);
+    host.cancel_flag = &flag;
+    try std.testing.expectError(error.Cancelled, host.eval("return {a=1, b=2}"));
+    try std.testing.expect(host.cancelled());
+}
+
+test "lua host console and store commit leak nothing at any allocation failure" {
+    const testing_allocator = @import("../../core/shared/testing_allocator.zig");
+    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, struct {
+        fn check(alloc: std.mem.Allocator) !void {
+            var host = Host.init(alloc, .{});
+            defer host.deinit();
+            var r = host.eval("store(\"k\", \"v\") console.log(string.rep(\"c\", 12345)) return 1") catch {
+                // Every failure here is the induced allocation failure; report
+                // it as OutOfMemory so the sweep can verify full cleanup.
+                return error.OutOfMemory;
+            };
+            r.deinit();
+        }
+    }.check, .{});
+}
