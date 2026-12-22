@@ -2,7 +2,7 @@
 
 fx is a terminal coding agent. It reads your workspace, plans, edits files, runs commands, and verifies its own work, with permission checks on every sensitive action.
 
-This is a fork of [vercel-labs/fx](https://github.com/vercel-labs/fx). It adds a JavaScript sandbox for multi-step tool work, an optional shell output-compression hook, opt-in ghost-text suggestions for your next prompt, and a few session controls (an absolute compaction cap, a model-side context status line, and a reply-language switch), and drops the embedding surfaces the upstream carries for external hosts. fx here runs as a terminal application only.
+This is a fork of [vercel-labs/fx](https://github.com/vercel-labs/fx). It adds a JavaScript sandbox for multi-step tool work, opt-in ghost-text suggestions for your next prompt, live thinking display, and a few session controls (an absolute compaction cap, a model-side context status line, and a reply-language switch), and drops the embedding surfaces the upstream carries for external hosts. fx here runs as a terminal application only.
 
 ## Codemode (experimental)
 
