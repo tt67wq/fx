@@ -268,15 +268,18 @@ fn storeLargeResultAtHandle(
 }
 
 pub fn storeToolImages(alloc: Allocator, capability: *session_child_store.SessionChildCapability, call_id: []const u8, tool_name: []const u8, images: []const types.ToolImage) ![]u8 {
-    var out: std.Io.Writer.Allocating = .init(alloc);
+    // Serialize on scratch so the JSON copy of every image stays off `alloc`,
+    // which is often a turn arena; only the small handle lands there.
+    const scratch = load_scratch_allocator;
+    var out: std.Io.Writer.Allocating = .init(scratch);
     defer out.deinit();
     try session_codec.writePersistedToolImages(&out.writer, images);
     if (out.written().len > image_data.max_result_frame_bytes) return error.ResultTooLarge;
-    const base = try handleFor(alloc, capability, call_id, tool_name, out.written());
-    defer alloc.free(base);
+    const base = try handleFor(scratch, capability, call_id, tool_name, out.written());
+    defer scratch.free(base);
     const handle = try alloc.print("image-{s}", .{base});
     errdefer alloc.free(handle);
-    try storeLargeResultAtHandleManaged(alloc, capability, handle, out.written());
+    try storeLargeResultAtHandleManaged(scratch, capability, handle, out.written());
     return handle;
 }
 
@@ -284,23 +287,31 @@ pub fn isImageHandle(handle: []const u8) bool {
     return std.mem.startsWith(u8, handle, "image-result-");
 }
 
+const load_scratch_allocator: Allocator = if (@import("builtin").is_test)
+    std.testing.allocator
+else
+    std.heap.c_allocator;
+
 pub fn loadToolImages(alloc: Allocator, capability: *session_child_store.SessionChildCapability, handle: []const u8) ![]types.ToolImage {
     if (!isImageHandle(handle)) return error.InvalidResultHandle;
-    var reader = try openReaderManaged(alloc, capability, handle);
+    // Keep artifact reads and JSON parsing off `alloc`, which is often a
+    // request or turn arena that cannot reclaim temporary buffers early.
+    const scratch = load_scratch_allocator;
+    var reader = try openReaderManaged(scratch, capability, handle);
     defer reader.deinit();
     if (reader.size > image_data.max_result_frame_bytes) return error.ResultTooLarge;
-    const bytes = try reader.readPage(alloc, 0, image_data.max_result_frame_bytes);
-    defer alloc.free(bytes);
+    const bytes = try reader.readPage(scratch, 0, image_data.max_result_frame_bytes);
+    defer scratch.free(bytes);
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
     if (!handleMatchesContentDigest(handle, digest)) return error.ImageArtifactChanged;
-    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
+    var parsed = try std.json.parseFromSlice(std.json.Value, scratch, bytes, .{});
     defer parsed.deinit();
     if (parsed.value != .array) return error.InvalidImageArtifact;
-    const images = try session_codec.parsePersistedToolImages(alloc, parsed.value.array.items);
-    errdefer types.freeToolImages(alloc, images);
-    if (images.len != parsed.value.array.items.len) return error.InvalidImageArtifact;
-    return images;
+    const parsed_images = try session_codec.parsePersistedToolImages(scratch, parsed.value.array.items);
+    defer types.freeToolImages(scratch, parsed_images);
+    if (parsed_images.len != parsed.value.array.items.len) return error.InvalidImageArtifact;
+    return try types.dupeToolImages(alloc, parsed_images);
 }
 
 pub fn storeLargeResultManaged(
@@ -1658,6 +1669,40 @@ test "stored tool image source refs round trip without reading the host source" 
         .data = @constCast(""),
         .mime_type = @constCast("image/png"),
     }}));
+}
+
+test "loadToolImages keeps read and parse scratch off the caller allocator" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io_mod.getIo(), "images");
+    const path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "images");
+    defer alloc.free(path);
+    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(alloc, path, .tool_results, .writable);
+    defer capability.deinit();
+    // A payload far larger than the returned image slice: base64 data plus
+    // JSON structure means read/parse scratch dwarfs the final copy.
+    const raw = try alloc.alloc(u8, 64 * 1024);
+    defer alloc.free(raw);
+    for (raw, 0..) |*byte, index| byte.* = @intCast(index % 251);
+    const header = image_data.testPngHeader(64, 64);
+    @memcpy(raw[0..header.len], &header);
+    const encoded_len = std.base64.standard.Encoder.calcSize(raw.len);
+    const encoded = try alloc.alloc(u8, encoded_len);
+    defer alloc.free(encoded);
+    _ = std.base64.standard.Encoder.encode(encoded, raw);
+    const handle = try storeToolImages(alloc, &capability, "scratch", "browser", &.{.{ .data = encoded, .mime_type = @constCast("image/png") }});
+    defer alloc.free(handle);
+
+    var caller_arena = std.heap.ArenaAllocator.init(alloc);
+    defer caller_arena.deinit();
+    const loaded = try loadToolImages(caller_arena.allocator(), &capability, handle);
+    defer types.freeToolImages(caller_arena.allocator(), loaded);
+    try std.testing.expectEqual(@as(usize, 1), loaded.len);
+    try std.testing.expectEqualStrings(encoded, loaded[0].data);
+    // Only the returned image copy may land on the caller arena; the artifact
+    // read buffer and JSON parse tree must use off-arena scratch.
+    try std.testing.expect(caller_arena.queryCapacity() < 2 * encoded.len);
 }
 
 test "stored tool images round trip and reject changed artifacts" {

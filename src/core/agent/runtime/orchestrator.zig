@@ -11049,6 +11049,7 @@ fn processQueuedPromptLoop(
                 }
 
                 var parallel_run: ?runtime_parallel_execution.ParallelRunResult = null;
+                var parallel_run_arena_state: ?std.heap.ArenaAllocator = null;
                 if (executable_calls.items.len > 0) {
                     if (config.cancel_flag.load(.seq_cst)) {
                         runtime_telemetry.traceCancelObserved(step_ctx, true);
@@ -11141,7 +11142,12 @@ fn processQueuedPromptLoop(
                         .{ .ctx = &completion_publisher, .notify = ParallelSubagentCompletionPublisher.notify }
                     else
                         null;
-                    parallel_run = try runtime_parallel_execution.runParallelCalls(arena, executable_calls.items, .{
+                    // Keep parallel attempt copies on a batch-scoped arena so
+                    // large results are released when the batch scope exits
+                    // instead of lingering on the turn arena. History keeps
+                    // its own copies (prepareParallelResult dupes memory).
+                    parallel_run_arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+                    parallel_run = try runtime_parallel_execution.runParallelCalls(parallel_run_arena_state.?.allocator(), executable_calls.items, .{
                         .exec_ctx = &parallel_exec_ctx,
                         .execute = runtime_parallel_execution.parallelHookExecute,
                         .format_ctx = &parallel_exec_ctx,
@@ -11150,7 +11156,12 @@ fn processQueuedPromptLoop(
                         .attempt_observer = attempt_observer,
                     });
                 }
-                defer if (parallel_run) |*run| run.deinit(arena);
+                defer {
+                    if (parallel_run) |*run| {
+                        run.deinit(if (parallel_run_arena_state) |*run_arena| run_arena.allocator() else arena);
+                    }
+                    if (parallel_run_arena_state) |run_arena| mem_utils.deinit_arena(run_arena);
+                }
 
                 const admitted_parallel_calls = parallel_calls;
                 const admitted_precomputed_results = precomputed_results;

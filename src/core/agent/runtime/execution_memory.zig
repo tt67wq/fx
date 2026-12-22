@@ -1152,6 +1152,44 @@ test "retaining tool results leaves original images in history" {
     try std.testing.expectEqualStrings("source <path>frame.png</path>", prepared.model_output);
 }
 
+test "retainToolImages keeps store scratch off the turn arena and leaves images inline" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io_mod.getIo(), "images");
+    const path = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "images");
+    defer alloc.free(path);
+    var capability = try session_child_store.SessionChildCapability.initLegacyRoute(alloc, path, .tool_results, .writable);
+    defer capability.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // A large image so serialization scratch is unmistakable on the arena.
+    // Build the fixture off the turn arena, as tool execution would hand in
+    // images it allocated elsewhere; only retainToolImages may add to it.
+    const raw = try alloc.alloc(u8, 96 * 1024);
+    defer alloc.free(raw);
+    const header = image_data.testPngHeader(96, 96);
+    @memcpy(raw[0..header.len], &header);
+    const encoded_len = std.base64.standard.Encoder.calcSize(raw.len);
+    const encoded_data = try alloc.alloc(u8, encoded_len);
+    defer alloc.free(encoded_data);
+    _ = std.base64.standard.Encoder.encode(encoded_data, raw);
+    const images = [_]types.ToolImage{.{ .data = encoded_data, .mime_type = @constCast("image/png") }};
+    var cancel = std.atomic.Value(bool).init(false);
+    var config = testImageConfig(&cancel);
+    config.session_child_capability = &capability;
+    var prepared = result_store.PreparedResult{ .model_output = try arena.dupe(u8, "source <path>frame.png</path>"), .memory = .{ .tool_images = &images } };
+    try retainToolImages(arena, config, toolCall("call_scratch", "read_file", "{}"), &prepared);
+    try std.testing.expect(prepared.memory.tool_image_handle != null);
+    // Inline images stay for the remaining steps of the current turn so
+    // materializeToolImages does not reload them from disk on every step.
+    try std.testing.expectEqual(@as(usize, 1), prepared.memory.tool_images.len);
+    // The JSON serialization of the image must not land on the turn arena:
+    // only the handle, notice, and bounded model output may be added there.
+    try std.testing.expect(arena_state.queryCapacity() < 32 * 1024);
+}
+
 test "request image notices remain bounded without mutating retained text" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
