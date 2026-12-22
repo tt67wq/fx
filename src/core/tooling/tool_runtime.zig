@@ -1337,6 +1337,12 @@ pub const max_nested_call_records: usize = 32;
 /// take a slot but the extraction skips them, matching direct-call rules.
 pub const max_nested_failure_records: usize = 8;
 
+/// Shared fallback identity when the owned-copy allocation fails. An
+/// empty identity silently blinds the failure streak; the sentinel keeps
+/// the failure countable and conservatively stops repeated OOM-path
+/// failures as one family. Static bytes: deinitRecords must not free it.
+pub const nested_identity_oom_sentinel = "{\"fx_nested_identity_oom\":true}";
+
 /// Fixed failure-body excerpt capacity for the most recent returned nested
 /// call's model-visible output. One slot, not per-record excerpts: the
 /// state is a per-call stack variable and the failure body shows one
@@ -1501,19 +1507,28 @@ pub const CodemodeHostState = struct {
     }
 
     /// N4: appends one non-ok exit to the failure ledger with owned
-    /// argument copies, independent of the mixed ledger's capacity. Past
-    /// its own capacity the oldest view is kept and later exits drop, the
-    /// same bounded-state rule as the mixed ledger.
+    /// argument copies, independent of the mixed ledger's capacity. At
+    /// capacity the oldest record is evicted (ring): identity-churn
+    /// failures must not lock later identical failures out of the streak
+    /// (C scenario). The evicted copies are freed here.
     fn recordNestedFailure(self: *CodemodeHostState, name: []const u8, outcome: NestedCallOutcome, duration_ms: u64, arguments_json: ?[]const u8, streak_arguments_json: ?[]const u8) void {
-        if (self.nested_failure_count >= max_nested_failure_records) return;
+        if (self.nested_failure_count >= max_nested_failure_records) {
+            if (self.record_allocator) |alloc| {
+                const oldest = self.nested_failures[0];
+                if (oldest.arguments_json.len > 0 and oldest.arguments_json.ptr != nested_identity_oom_sentinel.ptr) alloc.free(oldest.arguments_json);
+                if (oldest.streak_arguments_json.len > 0 and oldest.streak_arguments_json.ptr != nested_identity_oom_sentinel.ptr) alloc.free(oldest.streak_arguments_json);
+            }
+            @memmove(self.nested_failures[0 .. max_nested_failure_records - 1], self.nested_failures[1..max_nested_failure_records]);
+            self.nested_failure_count = max_nested_failure_records - 1;
+        }
         const raw_args = arguments_json orelse "";
         const owned_args = if (self.record_allocator) |alloc|
-            (alloc.dupe(u8, raw_args) catch "")
+            (alloc.dupe(u8, raw_args) catch nested_identity_oom_sentinel)
         else
             raw_args;
         const raw_streak = streak_arguments_json orelse "";
         const owned_streak = if (self.record_allocator) |alloc|
-            (if (raw_streak.len > 0) (alloc.dupe(u8, raw_streak) catch "") else "")
+            (if (raw_streak.len > 0) (alloc.dupe(u8, raw_streak) catch nested_identity_oom_sentinel) else "")
         else
             raw_streak;
         self.nested_failures[self.nested_failure_count] = .{ .name = name, .outcome = outcome, .duration_ms = duration_ms, .arguments_json = owned_args, .streak_arguments_json = owned_streak };
@@ -1530,8 +1545,8 @@ pub const CodemodeHostState = struct {
             if (record.streak_arguments_json.len > 0) alloc.free(record.streak_arguments_json);
         }
         for (self.nested_failures[0..self.nested_failure_count]) |record| {
-            if (record.arguments_json.len > 0) alloc.free(record.arguments_json);
-            if (record.streak_arguments_json.len > 0) alloc.free(record.streak_arguments_json);
+            if (record.arguments_json.len > 0 and record.arguments_json.ptr != nested_identity_oom_sentinel.ptr) alloc.free(record.arguments_json);
+            if (record.streak_arguments_json.len > 0 and record.streak_arguments_json.ptr != nested_identity_oom_sentinel.ptr) alloc.free(record.streak_arguments_json);
         }
         self.nested_call_count = 0;
         self.nested_failure_count = 0;
@@ -3282,6 +3297,68 @@ test "nested failure ledger keeps cancelled slots but extraction skips them" {
     const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
     try std.testing.expectEqual(@as(usize, 1), failures.len);
     try std.testing.expectEqualStrings(args, failures[0].arguments_json);
+}
+
+// C scenario (user ruling: ring, evict oldest): identity-churn failures
+// fill the 8 slots, then identical failures must still enter the ledger
+// by evicting the oldest, so the streak sees the repetition.
+test "nested failure ledger evicts the oldest slot when full" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = std.testing.allocator,
+    };
+    defer host.deinitRecords();
+    var buf: [96]u8 = undefined;
+    for (0..max_nested_failure_records) |i| {
+        const identity = try std.mem.print(&buf, "{{\"churn\":{d}}}", .{i});
+        host.recordNestedCall("run_script", .failure, 1, null, null, identity);
+    }
+    const same = "{\"language\":\"python\",\"code\":\"import sys; sys.exit(2)\"}";
+    for (0..3) |_| host.recordNestedCall("run_script", .failure, 1, null, null, same);
+    try std.testing.expectEqual(max_nested_failure_records, host.nested_failure_count);
+    // The three oldest churn identities were evicted; the newest churn
+    // and the three identical failures remain, in recording order.
+    try std.testing.expectEqualStrings("{\"churn\":3}", host.nested_failures[0].streak_arguments_json);
+    try std.testing.expectEqualStrings(same, host.nested_failures[5].streak_arguments_json);
+    try std.testing.expectEqualStrings(same, host.nested_failures[7].streak_arguments_json);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
+    var identical: usize = 0;
+    for (failures) |f| {
+        if (std.mem.eql(u8, f.arguments_json, same)) identical += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 3), identical);
+}
+
+// OOM must not silently empty the identity and blind the guard: a failed
+// copy falls back to a shared sentinel identity, so repeated failures
+// under memory pressure still trip the streak (conservative stop).
+test "nested failure identity survives an allocation failure" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+    var failing = std.testing.FailingAllocator.init(
+        testing_allocator.no_resize,
+        .{ .fail_index = 0 },
+    );
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = failing.allocator(),
+    };
+    defer host.deinitRecords();
+    const identity = "{\"language\":\"python\",\"code\":\"import sys; sys.exit(2)\"}";
+    host.recordNestedCall("run_script", .failure, 1, null, null, identity);
+    try std.testing.expectEqual(@as(usize, 1), host.nested_failure_count);
+    try std.testing.expect(host.nested_failures[0].streak_arguments_json.len > 0);
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const failures = try extractNestedShellFailures(arena_state.allocator(), &host);
+    try std.testing.expectEqual(@as(usize, 1), failures.len);
+    try std.testing.expect(failures[0].arguments_json.len > 0);
 }
 
 test "nested failure extraction runs for a failed codemode envelope too" {
