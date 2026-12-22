@@ -78,3 +78,11 @@ PUC Lua 5.4.8（GitHub lua/lua v5.4.8 源码本地编译，lua.org 下载被 405
 3 个失败全在 deepseek，且全是老毛病非 5.4 语义坑：1 次模型拒答输出散文（syntax）、1 次多返回 steps 字段（semantic）、1 次幻觉 tools.read_file（runtime，与 LuaJIT 轮同款）。5.4 特有语义（整数除法/utf8/<close>）零踩坑。结论：选型回归通过，LuaJIT→5.4 结论不变。
 
 实验资产：/tmp/lua54-src/lua54（二进制）、async_results_lua54*.json 四份。harness 已切 5.4 并支持 lua-only 模式（第 4 参）。
+
+## Phase A landing record (2026-12-22)
+
+- Merged to main: 1dce3543c3 (ff from red baseline 6b74ab2971). Chain: 944e8f90b1 impl -> 6789cfe697 fix round 1 (8 findings) -> 07626b531c fix a3 (host-owned conv arena + shared budget + console errdefer + atpanic removal) -> 1dce3543c3 a3b (stable FailingAllocator sweep).
+- Three signs: 29/29 tests green fresh-cache (12 contract byte-identical + 17 regression); conductor verified every round personally (anchors + fresh-cache runs + flake root cause luai_makeseed time/ASLR vs checkAllAllocationFailures); independent review pass sha=1dce3543c3 (review commit dc32a70c2d, probes: leak live=0 both directions, conversion MemoryLimit/Timeout/Cancelled bounded, 254-point sweep leaks=0).
+- Review loop: 3 rounds (cap 2 exceeded, conductor arbitration recorded in .agents/tasks/T-72-round/manifest.json).
+- Security posture: safe libs only, text-only chunks, instruction hook + sticky escalation defeats pcall/coroutine budget escape, conversion shares MemBudget and checks deadline/cancel every 64 nodes, no local arena across raising Lua calls.
+- Phase A scope: lua_host.zig standalone (not yet wired into codemode tool). Real-binary end-to-end gate belongs to Phase B (bridge/tool wiring + tools.list/searchTools/describeTool/text globals + e2e + corpus registration). Not claimed ready as a user feature yet.
