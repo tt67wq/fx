@@ -1,6 +1,6 @@
 # ISSUE-27 — 模型自主的上下文压缩：nudge 提示 + 模型可调用的 compress 工具（参考 billion-context 原理）
 
-- **状态**: open（P0/P1 已落地，P3 论证关单，P2 待决策）
+- **状态**: closed（2026-12-22 用户裁决归档：P0/P1 已落地，P3 论证关单，P2 不立项；见归档备注）
 - **发现时间**: 2026-11-18
 - **来源**: 调研 https://github.com/ranxianglei/billion-context 后评估移植可行性，与 fx 现有 compactor 逐点对照
 - **工作量**: P0 小 / P1 中 / P2 大 / P3 待论证（见分阶段计划）
@@ -145,3 +145,19 @@ conductor 派发正反两方独立论证（fx-pi1 正方 / fx-pi2 反方），�
 ## 2026-12-12 复查（session 回顾）
 
 7 天窗 80 次 compaction 全是长对话自然触发，无月级/跨周重付证据；P2 维持挂起。/compact 排队变体已另行归档（ISSUE-45）。若做，唯一最小形仍是无参数 compress()（见 P2 讨论共识）。
+
+## 归档备注（2026-12-22，用户裁决）
+
+P2 不立项，整单归档。依据（均为本 issue 内已核数据）：
+
+1. 143 session / 17 天：auto 命中 0、nudge 命中 1、overflow 0，4 次压缩全是用户手动 /compact；read_tool_result 使用率 4/4761、search 0 次。模型对现成检索都几乎不用，compress 工具无需求证据。
+2. 病根（阈值锚点）已由 ISSUE-37 治愈（auto_compact_tokens 绝对阈值，closed）。
+3. 2026-12-12 复查：7 天窗 80 次 compaction 全是长对话自然触发，无跨周重付证据。
+
+无伤害证据不做，与 66/45/57 同款纪律。
+
+**重开条件（任一成立即重开）**：
+- 出现真实伤害 session：长会话中模型明确想压而不能（等阈值浪费大量 token 或 overflow 恢复失败），有 session 证据
+- 或 usage 数据显示 auto/overflow 触发频率显著上升（用法转向超长会话）
+
+届时最小版设计共识现成（T-37a/b：无参数 compress()，权限不确认，复用 P0 武装周期），可直接开工。
