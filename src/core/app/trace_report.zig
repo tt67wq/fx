@@ -2,8 +2,8 @@
 //! `crash_panic.zig` writes two JSON lines, the `fx_trace` header and a
 //! `fatal_error` record, to `~/.fx/diagnostics/last-crash.jsonl` when fx
 //! panics or takes a segfault. This file reads that report back and writes
-//! the `Last Crash` section of the `/trace` report. It only reads: the save
-//! side belongs to `crash_panic.zig`, which runs where allocation and locks
+//! the `Last Crash` section of the `/trace` report, and saves the error-path
+//! crash record. The panic save side belongs to `crash_panic.zig`, which runs where allocation and locks
 //! are forbidden. This side runs in the normal `/trace` job and may allocate.
 
 const std = @import("std");
@@ -11,6 +11,50 @@ const io_mod = @import("../shared/io.zig");
 const local_time = @import("../shared/local_time.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const text_utils = @import("../shared/text_utils.zig");
+const crash_panic = @import("crash_panic.zig");
+const debug_trace = @import("../shared/debug_trace.zig");
+
+/// Saves the two-line crash record for an unexpected error to
+/// `~/.fx/diagnostics/last-crash.jsonl`, the file the panic handler also
+/// writes and `/trace` reads. Returns the path, which the caller owns and
+/// frees with `alloc`; null means the report was not saved. Runs in normal
+/// error cleanup, so it may allocate (upstream 7a270fb175, error leg only).
+pub fn writeCrashReport(alloc: std.mem.Allocator, err: anyerror) ?[]u8 {
+    return writeCrashReportInner(alloc, err) catch |write_err| {
+        debug_trace.logf("core", "crash report write failed err={s}", .{@errorName(write_err)});
+        return null;
+    };
+}
+
+fn writeCrashReportInner(alloc: std.mem.Allocator, err: anyerror) ![]u8 {
+    const home = io_mod.homeDir() orelse return error.NoHomeDir;
+    const path = try profile_paths.lastCrashReportPath(alloc, home);
+    errdefer alloc.free(path);
+
+    const build_options = @import("build_options");
+    var record_buf: [8192]u8 = undefined;
+    const record = crash_panic.formatRecord(
+        &record_buf,
+        build_options.app_version,
+        build_options.git_commit,
+        io_mod.milliTimestamp(),
+        @errorName(err),
+        @errorName(err),
+    );
+    if (record.len == 0) return error.RecordDidNotFormat;
+
+    var home_dir = io_mod.VerifiedDir{
+        .dir = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), profile_paths.rootParent(home), .{ .iterate = true }),
+    };
+    defer home_dir.close();
+    var fx_dir = try io_mod.openOrCreateVerifiedPrivateDir(&home_dir, profile_paths.rootName());
+    defer fx_dir.close();
+    var diagnostics_dir = try io_mod.openOrCreateVerifiedPrivateDir(&fx_dir, profile_paths.diagnostics_dir_name);
+    defer diagnostics_dir.close();
+    try io_mod.durableReplaceVerified(alloc, &diagnostics_dir, profile_paths.last_crash_report_file_name, record);
+    crash_panic.noteReportSaved();
+    return path;
+}
 
 /// The version of the trace format the header line carries. A reader that
 /// sees a different version treats the report as unreadable.
@@ -188,6 +232,33 @@ fn recordOfType(value: ?std.json.Value, name: []const u8) ?std.json.ObjectMap {
     const type_value = v.object.get("type") orelse return null;
     if (type_value != .string or !std.mem.eql(u8, type_value.string, name)) return null;
     return v.object;
+}
+
+test "writeCrashReport saves the error record the reader takes" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var map = std.process.Environ.Map.init(alloc);
+    defer map.deinit();
+    try map.put("HOME", home);
+    io_mod.setEnvironMap(&map);
+    defer io_mod.resetEnvironForTest();
+
+    const path = writeCrashReport(alloc, error.TestRunFailed) orelse return error.TestExpectedCrashReport;
+    defer alloc.free(path);
+    var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), path, .{});
+    defer file.close(io_mod.getIo());
+    const bytes = try io_mod.readFileToEnd(alloc, &file, 64 * 1024);
+    defer alloc.free(bytes);
+    try std.testing.expect(std.mem.find(u8, bytes, "TestRunFailed") != null);
+
+    // The saved record reads back through the same section /trace writes.
+    const section = try sectionFor(alloc, bytes, io_mod.milliTimestamp());
+    defer alloc.free(section);
+    try std.testing.expect(std.mem.find(u8, section, "status=recorded") != null);
+    try std.testing.expect(std.mem.find(u8, section, "error=TestRunFailed") != null);
 }
 
 test "checkCrashReport shows a current crash and names the rest" {

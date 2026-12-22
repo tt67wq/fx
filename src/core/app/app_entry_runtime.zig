@@ -348,6 +348,13 @@ fn runInteractiveWithDeps(comptime App: type, comptime cooperative: bool, app: *
     }
 
     app.run() catch |err| {
+        // Saved before the terminal is released, while the state the report
+        // reads is still the one that failed. A hang-up is not a crash.
+        const crash_report_path: ?[]u8 = if (comptime !cooperative and @hasDecl(App, "writeCrashReport"))
+            (if (err == error.TerminalInputClosed) null else app.writeCrashReport(err))
+        else
+            null;
+        defer if (crash_report_path) |path| app.alloc.free(path);
         app.releaseTerminal();
         if (err == error.TerminalInputClosed) {
             app_needs_deinit = false;
@@ -364,6 +371,7 @@ fn runInteractiveWithDeps(comptime App: type, comptime cooperative: bool, app: *
             return .returned;
         }
         reportUnexpectedInteractiveError(deps, err);
+        if (crash_report_path) |path| reportCrashReportPath(deps, path);
         return err;
     };
     const relaunch_request: ?auto_upgrade.RelaunchRequest = if (comptime cooperative)
@@ -563,6 +571,17 @@ fn reportUnexpectedInteractiveError(deps: RunDeps, err: anyerror) void {
     deps.write_stderr(deps.stderr_ctx, message) catch {};
 }
 
+/// Says where the crash report was saved. A path too long for the buffer is
+/// not shown; the trace log records its length instead.
+fn reportCrashReportPath(deps: RunDeps, path: []const u8) void {
+    var buffer: [1024]u8 = undefined;
+    const message = std.mem.print(&buffer, "fx: crash report saved to {s}\n", .{path}) catch {
+        debug_trace.logf("core", "crash report path not shown: {d} bytes do not fit the message buffer", .{path.len});
+        return;
+    };
+    deps.write_stderr(deps.stderr_ctx, message) catch {};
+}
+
 fn writeStderr(deps: RunDeps, text: []const u8) void {
     deps.write_stderr(deps.stderr_ctx, text) catch {};
 }
@@ -697,6 +716,7 @@ const TestCapture = struct {
     replace_arg_bufs: [5][128]u8 = undefined,
     replace_arg_lens: [5]usize = .{ 0, 0, 0, 0, 0 },
     fail_unexpected_format: bool = false,
+    crash_report_path: ?[]const u8 = null,
 
     fn init(run_result: cli_surface.RunResult) TestCapture {
         resetTestEvents();
@@ -799,6 +819,7 @@ fn startWorkerThreadForTest(ctx: ?*anyopaque, _: *anyopaque) !void {
 }
 
 const TestApp = struct {
+    alloc: Allocator = std.testing.allocator,
     main_agent: struct {} = .{},
     requested_resume: ?cli_surface.ResumeTarget = null,
     terminal_released: bool = false,
@@ -851,6 +872,13 @@ const TestApp = struct {
             request.previous_revision_len = @intCast(revision.len);
         }
         return request;
+    }
+
+    /// A copy of the capture's path, owned by the caller, when the test sets one.
+    pub fn writeCrashReport(_: *TestApp, _: anyerror) ?[]u8 {
+        const path = active_capture.?.crash_report_path orelse return null;
+        appendTestEvent("crash-report");
+        return std.testing.allocator.dupe(u8, path) catch null;
     }
 
     fn releaseTerminal(self: *TestApp) void {
@@ -1257,6 +1285,42 @@ test "app entry reports run errors before deinit and outer cleanup" {
     try std.testing.expectEqual(@as(usize, 1), capture.stderr_calls);
     try std.testing.expectEqual(@as(usize, 0), capture.stdout_calls);
     try expectEvents(&.{ "init:none", "rebind-after-init", "auto-upgrade", "file-index", "worker-thread", "model-cache", "run", "terminal-release", "stderr-attempt", "deinit", "outer-defer" });
+}
+
+test "app entry saves a crash report before it releases the terminal and says where it is" {
+    const alloc = std.testing.allocator;
+    var capture = TestCapture.init(.{ .interactive = .{} });
+    defer capture.deinit();
+    capture.run_error = error.TestRunFailed;
+    capture.record_stderr_event = true;
+    capture.crash_report_path = "/Users/example/.fx/diagnostics/last-crash.jsonl";
+
+    try std.testing.expectError(error.TestRunFailed, runWithOuterCleanup(TestApp, alloc, &.{}, testConfig(), capture.deps()));
+    try std.testing.expectEqualStrings(
+        "fx: TestRunFailed\nfx: crash report saved to /Users/example/.fx/diagnostics/last-crash.jsonl\n",
+        capture.stderr.written(),
+    );
+    try std.testing.expectEqual(@as(usize, 2), capture.stderr_calls);
+    try std.testing.expectEqual(@as(usize, 0), capture.stdout_calls);
+    try expectEvents(&.{ "init:none", "rebind-after-init", "auto-upgrade", "file-index", "worker-thread", "model-cache", "run", "crash-report", "terminal-release", "stderr-attempt", "stderr-attempt", "deinit", "outer-defer" });
+}
+
+test "app entry does not save a crash report for a hang-up" {
+    const alloc = std.testing.allocator;
+    var capture = TestCapture.init(.{ .interactive = .{} });
+    defer capture.deinit();
+    capture.run_error = error.TerminalInputClosed;
+    capture.record_stderr_event = true;
+    capture.crash_report_path = "/Users/example/.fx/diagnostics/last-crash.jsonl";
+
+    const outcome = try runWithDeps(TestApp, alloc, &.{}, testConfig(), capture.deps());
+
+    try std.testing.expectEqual(RunOutcome.returned, outcome);
+    try std.testing.expectEqualStrings("", capture.stderr.written());
+    try std.testing.expectEqual(@as(usize, 0), capture.stderr_calls);
+    for (test_events[0..test_event_count]) |event| {
+        try std.testing.expect(!std.mem.eql(u8, event, "crash-report"));
+    }
 }
 
 test "app entry treats terminal input closure as abnormal cleanup without stderr" {
