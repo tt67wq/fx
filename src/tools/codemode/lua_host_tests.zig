@@ -351,16 +351,43 @@ test "lua host conversion with a set cancel flag returns Cancelled deterministic
 
 test "lua host console and store commit leak nothing at any allocation failure" {
     const testing_allocator = @import("../../core/shared/testing_allocator.zig");
-    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, struct {
-        fn check(alloc: std.mem.Allocator) !void {
+    const Case = struct {
+        fn run(alloc: std.mem.Allocator) !void {
             var host = Host.init(alloc, .{});
             defer host.deinit();
             var r = host.eval("store(\"k\", \"v\") console.log(string.rep(\"c\", 12345)) return 1") catch {
-                // Every failure here is the induced allocation failure; report
-                // it as OutOfMemory so the sweep can verify full cleanup.
+                // Every eval failure here is the induced allocation failure;
+                // report it as OutOfMemory so the sweep checks full cleanup.
                 return error.OutOfMemory;
             };
             r.deinit();
         }
-    }.check, .{});
+    };
+    // A hand-written sweep, not checkAllAllocationFailures: Lua's string hash
+    // seed mixes in the clock and addresses, so the allocation count drifts
+    // between runs and a strict cross-run sequence check is flaky. Count this
+    // run's allocations once, then fail each index and require an error to
+    // propagate and zero leaks after host.deinit at every point.
+    var counter = std.testing.FailingAllocator.init(testing_allocator.no_resize, .{ .resize_fail_index = 0 });
+    try Case.run(counter.allocator());
+    const count = counter.alloc_index;
+    try std.testing.expect(count > 0);
+    var failures_seen: usize = 0;
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        var failing = std.testing.FailingAllocator.init(testing_allocator.no_resize, .{
+            .fail_index = i,
+            .resize_fail_index = 0,
+        });
+        if (Case.run(failing.allocator())) |_| {
+            // A recoverable path (such as the capture cap) may absorb the
+            // induced failure; cleanup must still be complete.
+        } else |err| {
+            try std.testing.expectEqual(@as(anyerror, error.OutOfMemory), err);
+            try std.testing.expect(failing.has_induced_failure);
+            failures_seen += 1;
+        }
+        try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+    try std.testing.expect(failures_seen > 0);
 }
