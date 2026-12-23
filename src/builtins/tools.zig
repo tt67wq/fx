@@ -777,6 +777,12 @@ test "codemode description states the nested command budget truthfully" {
     } else unreachable;
     try std.testing.expect(std.mem.find(u8, script_description, "tools.call(\"tool_name\", {args})") != null);
     try std.testing.expect(std.mem.find(u8, script_description, "still works") == null);
+    // ISSUE-73: `sync` is not a Lua global or keyword. Teaching `sync
+    // tools.call(...)` made the model write `local r = sync tools.call(...)`,
+    // which Lua parses as `local r = sync` (nil) plus a discarded call, so the
+    // script saw nil while the nested tool ran. The Lua face is bare tools.call.
+    try std.testing.expect(std.mem.find(u8, script_description, "sync tools.call") == null);
+    try std.testing.expect(std.mem.find(u8, script_description, "Lua: call fx tools with tools.call(name, {args})") != null);
     // ISSUE-36 F-1: the model-facing cap is 1024 bytes and overlong text
     // is cut at 1009, so the whole description must fit; the compressed
     // 1023-byte, 131-word wording also stays below 169 words (C4).
@@ -800,7 +806,7 @@ pub const codemode = ToolSpec{
         .description = codemode_description,
         .input_schema = .{
             .properties = &.{
-                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: call fx tools with sync tools.call(name, {args}) returning the parsed result table. tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
+                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: call fx tools with tools.call(name, {args}) returning the parsed result table. tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
             },
             .required = &.{"script"},
             .additional_properties = false,

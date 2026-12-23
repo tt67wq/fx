@@ -71,3 +71,18 @@ engine=lua 的真机会话，codemode 脚本：
 - main e0653a0866；profile codemode-only（~/.fx/agents/codemode-only/profile.json）。
 - 切 js 前的 settings 备份：/tmp/fx_settings_backup_js_switchback.json。
 - 教训：本 issue 的调查在真机上烧了约 200 次重复探针（conductor 循环缺陷）。修复 agent 请按 H1→H3 顺序定点核查，每步拿到新证据再走下一步，勿重复同参 grep。
+
+## 八、根因与修复（修复 agent 回填）
+
+**P1 + P2 是同一个根因，且不在 lua_host / bridge / backend，而在模型-facing 工具描述。**
+
+- `sync` 既不是 Lua 关键字也不是已注册全局（vendor/lua 是标准 PUC Lua 5.4，installGlobalsCallback 无 sync）。描述 `src/builtins/tools.zig:803` 却教模型写 `sync tools.call(name, {args})`。
+- 模型照抄成 `local r = sync tools.call(...)` 时，Lua 把它解析成两条语句：`local r = sync`（sync 是未定义全局 → r = nil）+ 紧跟的 `tools.call(...)`（真实执行、结果被丢弃）。这就是「宿主执行 ok、脚本拿到 nil」的全部真相。
+- 写成裸语句 `sync tools.call(...)` 则报 syntax error near 'tools'。issue 里「顶层能跑、函数体语法错」是把这两种形态记反了。
+- 实证（fake gateway + 真二进制，fx ask 路径即可复现，无需真机 TUI）：
+  - `local r = sync tools.call("read_file", ...)` → 嵌套 ok，`type(r)=nil`；先 `sync=42` 再写同句 → `r=42`，坐实解析拆分。
+  - 裸 `local r = tools.call("run_command", ...)` → `type(r)=table`、exit=0；read_file/grep_files 返回 string（非 JSON 文本走 raw string 分支），均非 nil。
+- 修复：描述去掉 `sync`，改为 `Lua: call fx tools with tools.call(name, {args})`。新增两条回归：描述不得再含 `sync tools.call`（tools.zig 描述测试）；lua_host_tests 钉住 sync 前缀绑定的是未定义全局而非调用结果。
+- 验收：zig build 通过；`zig build test -Dtest-filter=codemode` 绿；双引擎 e2e codemode-engine.test.ts 绿；zig fmt --check 与 check-public-surface.sh 通过；新二进制真机驱动多步脚本（run_command+read_file+tools.list）端到端通过。
+
+**P3（切 js 重启不生效）在干净 settings 下不可复现。** 新进程 + 全局 js settings 实测走 JS（`//` 注释被当 JS 接受）；engine gate 每进程从 merged settings 新读，session prefs 不存 engine，无 resume 钉住。怀疑仍是 magpie 启动时整文件重写 settings（有前科），或 conductor 在旧进程/旧缓存里验证。需在 conductor 活环境用 FX_TRACE 打印 merged settings 实际值定位，本次未改 engine gate 代码（无可复现证据，不臆造修复）。

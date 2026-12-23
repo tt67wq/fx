@@ -84,6 +84,25 @@ test "lua host tools.call forwards name and args JSON to the backend" {
     try std.testing.expect(std.mem.find(u8, backend.last_args.?, "\"/tmp/x\"") != null);
 }
 
+test "lua host sync prefix binds the undefined global, not the call result (ISSUE-73)" {
+    // `sync` is not a Lua global or keyword. `local r = sync tools.call(...)`
+    // parses as `local r = sync` (nil) followed by a discarded tools.call, so
+    // the script sees nil even though the nested tool ran. This pins the trap
+    // the model-facing description used to teach; the face is bare tools.call.
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var backend = EchoBackend{};
+    defer backend.deinit(std.testing.allocator);
+    withBackend(&host, &backend);
+    var result = try host.eval(
+        \\local r = sync tools.call("read_file", {path="/tmp/x"})
+        \\return type(r)
+    );
+    defer result.deinit();
+    try std.testing.expectEqualStrings("nil", result.value);
+    try std.testing.expectEqual(@as(usize, 1), backend.calls);
+}
+
 test "lua host refuses a tool outside the injected face" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();
