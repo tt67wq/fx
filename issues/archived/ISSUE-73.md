@@ -86,3 +86,11 @@ engine=lua 的真机会话，codemode 脚本：
 - 验收：zig build 通过；`zig build test -Dtest-filter=codemode` 绿；双引擎 e2e codemode-engine.test.ts 绿；zig fmt --check 与 check-public-surface.sh 通过；新二进制真机驱动多步脚本（run_command+read_file+tools.list）端到端通过。
 
 **P3（切 js 重启不生效）在干净 settings 下不可复现。** 新进程 + 全局 js settings 实测走 JS（`//` 注释被当 JS 接受）；engine gate 每进程从 merged settings 新读，session prefs 不存 engine，无 resume 钉住。怀疑仍是 magpie 启动时整文件重写 settings（有前科），或 conductor 在旧进程/旧缓存里验证。需在 conductor 活环境用 FX_TRACE 打印 merged settings 实际值定位，本次未改 engine gate 代码（无可复现证据，不臆造修复）。
+
+## 九、后续小修（2026-12-23 会话体检发现）
+
+12-23 全天 Lua 会话体检（排除 conductor 探针）：修复后干净会话 206 成功/22 失败，全新会话 48/50。其中 15 次失败源于第八节备案的 "returning the parsed result table" 措辞——run_command 返回 table 而 read_file/grep_files 返回 string，模型对 table 用 r:sub()、对 string 取 .output_delta、找不存在的 JSON 库。
+
+38a278b8bd 把该句改为按工具说明返回形态：JSON results become tables (run_command: .output/.exit_code), plain text stays a string (read_file, grep_files)。红测先行（3 条新断言：禁旧句 + 钉两个新短语），描述测试 33/33、lua host 57/57、双引擎 e2e 2/2，script 描述 440 字节 < 1024 帽。
+
+其余体检发现不修代码：旧会话历史污染（旧描述+SHOW 习惯照抄，compact 或自然消退）；跨引擎语法惯性每会话约 1 次且全部一步自愈。
