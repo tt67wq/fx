@@ -1,6 +1,6 @@
 # ISSUE-73: Lua codemode 嵌套 tools.call 返回 nil（真机会话路径）+ engine 切换重启不生效
 
-- 状态: open（交接文档，供修复 agent / worker 直接开工）
+- 状态: closed（d269ee00eb 修复，conductor 独立复核通过：26/26 lua host 测试、27/27 描述测试、双引擎 e2e 2/2、真机多步脚本 table/string/n=11 全对；P3 干净环境不可复现，现 settings=lua 与会话行为一致，无残留异常）
 - 优先级: P1（Lua 沙盒多步脚本在真机会话里基本不可用；route C 观察期被阻塞）
 - 关联: ISSUE-72（Lua 沙盒 Phase A/B 已合入 main e0653a0866，三签 + 双引擎 e2e 全绿）
 - 发现方式: conductor 真机会话实测（engine=lua），非测试环境
