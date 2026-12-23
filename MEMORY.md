@@ -53,3 +53,4 @@
 - 2026-12-21 ISSUE-65：codemode 成功信封会掩盖嵌套 shell 失败（streak 护栏看不见），已穿透修复（990f3456bf）；独立评审揪出借用切片 UAF（bridge per-call arena 先死），记录必须 dupe owning（00aa6be427）——「arena 活过脚本调用」的直觉错了，per-call arena 每次嵌套调用返回即释放。真机 fake-gateway 验证须按「请求带 tools」区分 agent 步与 cache-warmer 步，否则步数错位误判护栏未触发；参数漂移型循环（每次堆新 flag）精确 arguments 匹配不覆盖，留重开条件。
 - 2026-12-22 T-72: checkAllAllocationFailures 对 vendored C 引擎（Lua luai_makeseed 混 time+ASLR）必 flaky（NondeterministicMemoryUsage），用手写 FailingAllocator 同进程计数扫描替代；Lua C API longjmp 会跳过 Zig catch/defer，跨 raising 调用不许持局部 arena，Host 持可复用 conv_arena。
 - 2026-12-23 用户拍板：conductor worker 模型统一用 dewu/qwen4-max（不再随机池选）。注意隔离 agent-dir 的 models.json 清单里必须有该 ID；dewu/deepseek-v4.1-flash 不在清单导致 spawn 秒退的教训仍有效。
+- 2026-12-23 ISSUE-73 教训：Lua 嵌套 nil 回传的根因是工具描述教了非法语法 sync tools.call（Lua 解析成 local r = sync 即 nil + 丢弃结果的独立调用），引擎无罪。200 次同参探针不如一次对照实验（裸 tools.call vs sync 前缀）；查模型侧异常先核模型看到的描述文本。
