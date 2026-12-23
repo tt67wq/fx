@@ -1956,21 +1956,13 @@ const App = struct {
 
     /// The codemode script engine (default js), read from merged profile
     /// settings and cached like the codemode gate.
-    /// Merge note: switch to config_runtime.CodemodeEngine once T-72 unifies the enums.
     pub fn codemodeEngine(self: *const App) tool_runtime.CodemodeEngine {
         if (self.codemode_engine_gate) |engine| return engine;
         const root = if (self.workspace_root.len == 0) "." else self.workspace_root;
         const engine: tool_runtime.CodemodeEngine = blk: {
             var settings = config_runtime.loadMergedSettings(self.alloc, root) catch break :blk .js;
             defer settings.deinit(self.alloc);
-            // Typed accessor lands with impl-b; profile-only parsing lives there.
-            if (comptime @hasDecl(config_runtime, "codemodeEngine")) {
-                break :blk switch (config_runtime.codemodeEngine(&settings)) {
-                    .lua => .lua,
-                    .js => .js,
-                };
-            }
-            break :blk .js;
+            break :blk config_runtime.codemodeEngine(&settings);
         };
         @constCast(self).codemode_engine_gate = engine;
         return engine;
@@ -1987,6 +1979,7 @@ const App = struct {
         self.codemode_derived_surface_gate = null;
         self.codemode_python_gate = null;
         self.codemode_python_resolved = false;
+        self.codemode_engine_gate = null;
         self.codemode_gate_from_cwd = false;
         _ = self.codemodeGate();
         // A launch profile narrowed against the pre-bootstrap base already

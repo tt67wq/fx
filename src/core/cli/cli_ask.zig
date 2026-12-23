@@ -1193,20 +1193,12 @@ const AskContext = struct {
 
     /// The codemode script engine (default js), read from merged profile
     /// settings and cached for the run like codemodePython.
-    /// Merge note: switch to config_runtime.CodemodeEngine once T-72 unifies the enums.
     fn codemodeEngine(self: *AskContext) tool_runtime.CodemodeEngine {
         if (self.codemode_engine_gate) |engine| return engine;
         const engine: tool_runtime.CodemodeEngine = blk: {
             var settings = config_runtime.loadMergedSettings(self.alloc, self.workspace_root) catch break :blk .js;
             defer settings.deinit(self.alloc);
-            // Typed accessor lands with impl-b; profile-only parsing lives there.
-            if (comptime @hasDecl(config_runtime, "codemodeEngine")) {
-                break :blk switch (config_runtime.codemodeEngine(&settings)) {
-                    .lua => .lua,
-                    .js => .js,
-                };
-            }
-            break :blk .js;
+            break :blk config_runtime.codemodeEngine(&settings);
         };
         self.codemode_engine_gate = engine;
         return engine;

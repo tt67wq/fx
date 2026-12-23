@@ -1441,8 +1441,8 @@ fn extractNestedShellFailures(arena: Allocator, host: *const CodemodeHostState) 
     return nested_failures.items;
 }
 
-// Merge point: T-72 unifies this with config_runtime.CodemodeEngine once impl-b lands.
-pub const CodemodeEngine = enum { js, lua };
+// One engine enum: config owns the setting, tooling aliases it.
+pub const CodemodeEngine = @import("../config/config_runtime.zig").CodemodeEngine;
 
 pub const CodemodeHostState = struct {
     /// Whether this call's sandbox forwards the registry-derived face
