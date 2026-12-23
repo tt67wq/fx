@@ -5437,6 +5437,7 @@ test {
     _ = @import("tools/codemode/fuzz.zig");
     _ = @import("tools/codemode/host.zig");
     _ = @import("tools/codemode/lua_host_tests.zig");
+    _ = @import("tools/codemode/lua_discovery_tests.zig");
     _ = @import("tools/session/read_tool_result.zig");
     _ = @import("tools/skills/install_skill.zig");
     _ = @import("tools/skills/skill.zig");

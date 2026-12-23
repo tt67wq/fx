@@ -5244,3 +5244,30 @@ test "prompt_suggestions.model parses in the profile and stays out of project de
         parseSettingsJson(std.testing.allocator, "{\"prompt_suggestions\":{\"model\":7}}"),
     );
 }
+
+test "codemode_engine parses lua and js in the profile experimental block only" {
+    var lua_settings = try parseSettingsJson(std.testing.allocator, "{\"experimental\":{\"codemode_engine\":\"lua\"}}");
+    defer lua_settings.deinit(std.testing.allocator);
+    try std.testing.expectEqual(CodemodeEngine.lua, codemodeEngine(&lua_settings));
+
+    var js_settings = try parseSettingsJson(std.testing.allocator, "{\"experimental\":{\"codemode_engine\":\"js\"}}");
+    defer js_settings.deinit(std.testing.allocator);
+    try std.testing.expectEqual(CodemodeEngine.js, codemodeEngine(&js_settings));
+
+    var unset = try parseSettingsJson(std.testing.allocator, "{}");
+    defer unset.deinit(std.testing.allocator);
+    try std.testing.expectEqual(CodemodeEngine.js, codemodeEngine(&unset));
+
+    var project = try parseSettingsJsonForLayer(std.testing.allocator, "{\"experimental\":{\"codemode_engine\":\"lua\"}}", .project);
+    defer project.deinit(std.testing.allocator);
+    try std.testing.expectEqual(CodemodeEngine.js, codemodeEngine(&project));
+
+    try std.testing.expectError(
+        error.InvalidExperimentalCodemodeEngineType,
+        parseSettingsJson(std.testing.allocator, "{\"experimental\":{\"codemode_engine\":\"python\"}}"),
+    );
+    try std.testing.expectError(
+        error.InvalidExperimentalCodemodeEngineType,
+        parseSettingsJson(std.testing.allocator, "{\"experimental\":{\"codemode_engine\":7}}"),
+    );
+}
