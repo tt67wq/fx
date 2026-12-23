@@ -800,7 +800,7 @@ pub const codemode = ToolSpec{
         .description = codemode_description,
         .input_schema = .{
             .properties = &.{
-                .{ .name = "script", .json_type = .string, .description = "JavaScript source. Call fx tools with the named form await tools.read_file({...}) or tools.call(\"tool_name\", {args}); tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
+                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: call fx tools with sync tools.call(name, {args}) returning the parsed result table. tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
             },
             .required = &.{"script"},
             .additional_properties = false,

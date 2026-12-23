@@ -2,6 +2,7 @@ const std = @import("std");
 const sandbox_mod = @import("sandbox.zig");
 const bridge = @import("bridge.zig");
 const host_mod = @import("host.zig");
+const lua_host = @import("lua_host.zig");
 const sort_utils = @import("../../core/shared/sort_utils.zig");
 const io_mod = @import("../../core/shared/io.zig");
 const builtin_tools = @import("../../builtins/tools.zig");
@@ -303,7 +304,18 @@ pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput)
         .failure = try ctx.allocator.dupe(u8, unavailable_message),
     };
     const input = erased.as(Input);
+    return switch (state.engine) {
+        .js => runOnEngine(host_mod.Host, ctx, state, input),
+        .lua => runOnEngine(lua_host.Host, ctx, state, input),
+    };
+}
 
+fn runOnEngine(
+    comptime HostType: type,
+    ctx: tool_dispatch.DispatchContext,
+    state: *tool_runtime.CodemodeHostState,
+    input: *const Input,
+) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
     // Record the script budget once per call so every nested shell run can be
     // capped at the remaining script wall clock instead of running unbounded.
     state.ambient_budget_ms = input.effective_timeout_ms;
@@ -322,7 +334,8 @@ pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput)
         return .{ .failure = try ctx.allocator.print("codemode schema injection failed: {s}", .{@errorName(err)}) };
     };
 
-    var sandbox = sandbox_mod.Sandbox.init(ctx.allocator, .{
+    const SandboxType = sandbox_mod.SandboxFor(HostType);
+    var sandbox = SandboxType.init(ctx.allocator, .{
         .timeout_ms = @intCast(input.effective_timeout_ms),
         .output_buffer_bytes = input.effective_output_buffer_bytes,
     });
@@ -367,10 +380,12 @@ pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput)
             const partial = sandbox.host.takePartialOutput();
             defer ctx.allocator.free(partial.text);
             defer ctx.allocator.free(partial.console);
+            const engine_stage = sandbox.host.lastExceptionStage();
+            const stage: host_mod.ErrorStage = if (engine_stage == .compile) .compile else .runtime;
             const headline = try scriptErrorHeadline(
                 ctx.allocator,
                 sandbox.host.lastExceptionMessage(),
-                sandbox.host.lastExceptionStage(),
+                stage,
             );
             return .{ .failure = failureBody(ctx.allocator, headline, partial, state.nested_calls[0..state.nested_call_count], state.nested_call_overflow, state.nested_output_excerpt) };
         },
@@ -891,6 +906,7 @@ test "externalized success result keeps the head summary visible" {
 // non-empty line comment; parsing and clamping are pure so the bounds are
 // unit-tested. The bound constants live in host.zig.
 const options_header_prefix = "// @options:";
+const lua_options_header_prefix = "-- @options:";
 
 const ScriptOptions = struct {
     timeout_ms: ?u64 = null,
@@ -931,8 +947,13 @@ fn parseScriptOptions(
         const line_end = std.mem.findScalar(u8, rest, '\n') orelse rest.len;
         const line = std.mem.trimStart(u8, rest[0..line_end], " \t\r");
         if (line.len > 0) {
-            if (!std.mem.startsWith(u8, line, options_header_prefix)) return .{};
-            return parseOptionsHeader(line[options_header_prefix.len..], violation);
+            const prefix: []const u8 = if (std.mem.startsWith(u8, line, options_header_prefix))
+                options_header_prefix
+            else if (std.mem.startsWith(u8, line, lua_options_header_prefix))
+                lua_options_header_prefix
+            else
+                return .{};
+            return parseOptionsHeader(line[prefix.len..], violation);
         }
         rest = rest[if (line_end < rest.len) line_end + 1 else rest.len..];
     }
@@ -1332,8 +1353,19 @@ fn runStoreCall(
     capability: ?*session_child_store.SessionChildCapability,
     script: []const u8,
 ) !tool_dispatch.ToolResult {
+    return runStoreCallOnEngine(allocator, rt, capability, .js, script);
+}
+
+fn runStoreCallOnEngine(
+    allocator: Allocator,
+    rt: *StoreTestRuntime,
+    capability: ?*session_child_store.SessionChildCapability,
+    engine: tool_runtime.CodemodeEngine,
+    script: []const u8,
+) !tool_dispatch.ToolResult {
     var state = tool_runtime.CodemodeHostState{
         .runtime = rt.context(),
+        .engine = engine,
         .script_call = .{ .id = "codemode-store-call", .name = "codemode", .arguments_json = "{}" },
     };
     const ctx: tool_dispatch.DispatchContext = .{
@@ -1526,4 +1558,34 @@ test "a store append failure surfaces as a tool failure" {
     try std.testing.expect(result == .failure);
     try std.testing.expect(std.mem.find(u8, result.failure, "store") != null);
     try std.testing.expectEqual(@as(usize, 0), probe.appended.items.len);
+}
+
+test "lua engine returns 40 + 2 as 42 through call" {
+    const allocator = std.testing.allocator;
+    var rt = StoreTestRuntime{};
+    defer rt.deinit(allocator);
+
+    const result = try runStoreCallOnEngine(allocator, &rt, null, .lua, "return 40 + 2");
+    defer result.deinit(allocator);
+    try std.testing.expect(result == .success);
+    try std.testing.expectEqualStrings("42\n", result.success);
+}
+
+test "lua -- @options header sets the timeout budget" {
+    const allocator = std.testing.allocator;
+    const parsed = try parseScriptOptions("-- @options: {\"timeout_ms\": 2000}\nreturn 40 + 2", null);
+    try std.testing.expectEqual(@as(?u64, 2000), parsed.timeout_ms);
+
+    var rt = StoreTestRuntime{};
+    defer rt.deinit(allocator);
+    const result = try runStoreCallOnEngine(
+        allocator,
+        &rt,
+        null,
+        .lua,
+        "-- @options: {\"timeout_ms\": 2000}\nreturn 40 + 2",
+    );
+    defer result.deinit(allocator);
+    try std.testing.expect(result == .success);
+    try std.testing.expectEqualStrings("42\n", result.success);
 }

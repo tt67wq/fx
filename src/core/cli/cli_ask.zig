@@ -625,6 +625,7 @@ const AskContext = struct {
     /// Resolved experimental.codemode_python interpreter, cached for the run.
     codemode_python_gate: ?[]const u8 = null,
     codemode_python_resolved: bool = false,
+    codemode_engine_gate: ?tool_runtime.CodemodeEngine = null,
     /// Profile preference used only when creating a new durable session.
     /// Process and CLI overrides remain per-run and never rewrite this value.
     persisted_ultrafast_mode: bool = false,
@@ -1100,6 +1101,7 @@ const AskContext = struct {
             .tool_registry = self.toolRegistry(),
             .codemode_derived_surface = self.codemodeDerivedSurface(),
             .codemode_python = self.codemodePython(),
+            .codemode_engine = self.codemodeEngine(),
             .subagent_host = self.subagent_host,
             .subagent_caller_id = self.activeSessionId(),
             .auto_classifier = self.admissionAutoClassifier(),
@@ -1187,6 +1189,27 @@ const AskContext = struct {
         self.codemode_python_gate = duped;
         self.codemode_python_resolved = true;
         return duped;
+    }
+
+    /// The codemode script engine (default js), read from merged profile
+    /// settings and cached for the run like codemodePython.
+    /// Merge note: switch to config_runtime.CodemodeEngine once T-72 unifies the enums.
+    fn codemodeEngine(self: *AskContext) tool_runtime.CodemodeEngine {
+        if (self.codemode_engine_gate) |engine| return engine;
+        const engine: tool_runtime.CodemodeEngine = blk: {
+            var settings = config_runtime.loadMergedSettings(self.alloc, self.workspace_root) catch break :blk .js;
+            defer settings.deinit(self.alloc);
+            // Typed accessor lands with impl-b; profile-only parsing lives there.
+            if (comptime @hasDecl(config_runtime, "codemodeEngine")) {
+                break :blk switch (config_runtime.codemodeEngine(&settings)) {
+                    .lua => .lua,
+                    .js => .js,
+                };
+            }
+            break :blk .js;
+        };
+        self.codemode_engine_gate = engine;
+        return engine;
     }
 
     fn toolRegistry(self: *const AskContext) tool_dispatch.Registry {

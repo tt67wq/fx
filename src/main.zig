@@ -539,6 +539,7 @@ const App = struct {
     /// default from a gate that has not been read yet.
     codemode_python_gate: ?[]const u8 = null,
     codemode_python_resolved: bool = false,
+    codemode_engine_gate: ?tool_runtime.CodemodeEngine = null,
     codemode_gate_from_cwd: bool = false,
     workspace_identity: statusline_identity.Runtime = .{},
     workspace: app_workspace_runtime.State = .{},
@@ -1951,6 +1952,28 @@ const App = struct {
         @constCast(self).codemode_python_gate = duped;
         @constCast(self).codemode_python_resolved = true;
         return duped;
+    }
+
+    /// The codemode script engine (default js), read from merged profile
+    /// settings and cached like the codemode gate.
+    /// Merge note: switch to config_runtime.CodemodeEngine once T-72 unifies the enums.
+    pub fn codemodeEngine(self: *const App) tool_runtime.CodemodeEngine {
+        if (self.codemode_engine_gate) |engine| return engine;
+        const root = if (self.workspace_root.len == 0) "." else self.workspace_root;
+        const engine: tool_runtime.CodemodeEngine = blk: {
+            var settings = config_runtime.loadMergedSettings(self.alloc, root) catch break :blk .js;
+            defer settings.deinit(self.alloc);
+            // Typed accessor lands with impl-b; profile-only parsing lives there.
+            if (comptime @hasDecl(config_runtime, "codemodeEngine")) {
+                break :blk switch (config_runtime.codemodeEngine(&settings)) {
+                    .lua => .lua,
+                    .js => .js,
+                };
+            }
+            break :blk .js;
+        };
+        @constCast(self).codemode_engine_gate = engine;
+        return engine;
     }
 
     /// Re-resolves the gate once when it was cached before bootstrap named

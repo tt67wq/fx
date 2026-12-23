@@ -399,6 +399,13 @@ pub fn Runtime(comptime App: type) type {
                     app.codemodePython()
                 else
                     null,
+                .codemode_engine = if (comptime @hasDecl(App, "codemodeEngine"))
+                    switch (app.codemodeEngine()) {
+                        .js => .js,
+                        .lua => .lua,
+                    }
+                else
+                    .js,
                 .tool_registry = if (comptime @hasDecl(App, "toolRegistry")) app.toolRegistry(agent) else .{},
                 .subagent_host = if (comptime agents.hasAgentField(App, "session_persistence"))
                     app_session_runtime.Runtime(App).ownSubagentHost(agent)

@@ -178,6 +178,8 @@ pub const Context = struct {
     /// Interpreter for codemode run_script python, from the profile setting
     /// experimental.codemode_python. Null keeps the bridge default python3.
     codemode_python: ?[]const u8 = null,
+    /// Interpreter codemode runs scripts on, from experimental.codemode_engine.
+    codemode_engine: CodemodeEngine = .js,
     subagent_host: ?*subagent_tool_host.Runtime = null,
     subagent_caller_id: ?[]const u8 = null,
     permission_mode: PermissionMode,
@@ -743,6 +745,7 @@ fn executeWorkspaceToolCallInner(
     var codemode_host = CodemodeHostState{
         .runtime = ctx,
         .derived_surface = ctx.codemode_derived_surface,
+        .engine = ctx.codemode_engine,
         .script_call = call,
         .record_allocator = arena,
     };
@@ -858,6 +861,7 @@ fn executeRegisteredTool(
     var codemode_host = CodemodeHostState{
         .runtime = ctx,
         .derived_surface = ctx.codemode_derived_surface,
+        .engine = ctx.codemode_engine,
         .script_call = call,
         .record_allocator = arena,
     };
@@ -1437,10 +1441,14 @@ fn extractNestedShellFailures(arena: Allocator, host: *const CodemodeHostState) 
     return nested_failures.items;
 }
 
+// Merge point: T-72 unifies this with config_runtime.CodemodeEngine once impl-b lands.
+pub const CodemodeEngine = enum { js, lua };
+
 pub const CodemodeHostState = struct {
     /// Whether this call's sandbox forwards the registry-derived face
     /// rather than the shipped four names.
     derived_surface: bool = false,
+    engine: CodemodeEngine = .js,
     runtime: Context,
     script_call: ToolCall,
     /// Counts nested tool calls a codemode script made through the bridge;
@@ -8971,4 +8979,26 @@ test "vision cancellation stops later batches and does not surface the outage ti
         ),
     );
     try std.testing.expectEqual(@as(usize, 1), fixture.call_count);
+}
+
+test "codemode host state carries the engine from Context" {
+    var rt = TestRuntime{};
+    defer rt.deinit(std.testing.allocator);
+
+    var ctx = rt.context();
+    try std.testing.expectEqual(CodemodeEngine.js, ctx.codemode_engine);
+    const js_host = CodemodeHostState{
+        .runtime = ctx,
+        .script_call = .{ .id = "c-js", .name = "codemode", .arguments_json = "{}" },
+        .engine = ctx.codemode_engine,
+    };
+    try std.testing.expectEqual(CodemodeEngine.js, js_host.engine);
+
+    ctx.codemode_engine = .lua;
+    const lua_engine_host = CodemodeHostState{
+        .runtime = ctx,
+        .script_call = .{ .id = "c-lua", .name = "codemode", .arguments_json = "{}" },
+        .engine = ctx.codemode_engine,
+    };
+    try std.testing.expectEqual(CodemodeEngine.lua, lua_engine_host.engine);
 }
