@@ -777,6 +777,7 @@ fn toolsCallCallback(state: ?*c.lua_State) callconv(.c) c_int {
 fn textCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const l = state orelse return 0;
     const host = hostFromState(l) orelse return 0;
+    checkConversionBudget(host, l);
     if (c.lua_gettop(l) > 0) {
         c.lua_pushvalue(l, 1);
         var len: usize = 0;
@@ -836,8 +837,11 @@ fn pushSchemaEntry(host: *Host, l: *c.lua_State, tool_schema: bindings.ToolSchem
     checkConversionBudget(host, l);
     if (c.lua_checkstack(l, 8) == 0) raiseError(l, "not enough memory");
     const arena = host.conv_arena.allocator();
-    const parsed = json_decode.parseFromSliceLeaky(std.json.Value, arena, tool_schema.schema_json, .{}) catch
+    const parsed = json_decode.parseFromSliceLeaky(std.json.Value, arena, tool_schema.schema_json, .{}) catch |err| {
+        // A refused arena allocation is a memory death, not a bad schema.
+        if (err == error.OutOfMemory) raiseError(l, "not enough memory");
         raiseError(l, "codemode tool schema is not valid JSON");
+    };
     const obj: ?std.json.ObjectMap = if (parsed == .object) parsed.object else null;
 
     c.lua_newtable(l);
@@ -891,6 +895,7 @@ fn appendCatalogNotice(host: *Host, l: *c.lua_State, arena: Allocator, selection
 fn searchToolsCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const l = state orelse return 0;
     const host = hostFromState(l) orelse return 0;
+    checkConversionBudget(host, l);
     if (c.lua_gettop(l) < 1 or c.lua_type(l, 1) != c.LUA_TSTRING)
         raiseError(l, "searchTools requires a query string");
 
@@ -931,6 +936,7 @@ fn searchToolsCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const hits = index.search(arena, query_ptr[0..query_len], limit) catch raiseError(l, "not enough memory");
     c.lua_createtable(l, @intCast(hits.len), 0);
     for (hits, 1..) |hit, position| {
+        if (position % conversion_check_interval == 0) checkConversionBudget(host, l);
         c.lua_newtable(l);
         _ = c.lua_pushlstring(l, hit.name.ptr, hit.name.len);
         c.lua_setfield(l, -2, "name");
@@ -946,6 +952,7 @@ fn searchToolsCallback(state: ?*c.lua_State) callconv(.c) c_int {
 fn describeToolCallback(state: ?*c.lua_State) callconv(.c) c_int {
     const l = state orelse return 0;
     const host = hostFromState(l) orelse return 0;
+    checkConversionBudget(host, l);
     if (c.lua_gettop(l) < 1 or c.lua_type(l, 1) != c.LUA_TSTRING)
         raiseError(l, "describeTool requires a tool name string");
     var name_len: usize = 0;

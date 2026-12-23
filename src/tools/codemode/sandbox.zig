@@ -126,7 +126,7 @@ pub fn SandboxFor(comptime HostType: type) type {
             if (flag) |target| target.store(true, .seq_cst);
         }
 
-        pub fn cancelRequested(self: *const Sandbox) bool {
+        pub fn cancelRequested(self: *const Self) bool {
             const flag = self.cancel_flag orelse return false;
             return flag.load(.seq_cst);
         }

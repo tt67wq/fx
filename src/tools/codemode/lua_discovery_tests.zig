@@ -170,3 +170,88 @@ test "lua sandbox cancel interrupts a busy loop and returns Cancelled" {
 test {
     _ = @import("lua_host_tests.zig");
 }
+
+// T-72-lua-fix-b1 regressions. B1: the discovery globals must honor the
+// deadline and the cancel flag like every other conversion path. B2: a
+// schema parse that runs out of conversion arena is a memory death, not a
+// malformed schema. B3: the generic sandbox's own methods must type-check
+// on the Lua instantiation.
+
+test "lua discovery searchTools past the deadline returns Timeout deterministically" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 0 });
+    defer host.deinit();
+    withSchemas(&host);
+    try std.testing.expectError(error.Timeout, host.eval("searchTools(\"file\")"));
+    try std.testing.expect(host.timed_out);
+}
+
+test "lua discovery text past the deadline returns Timeout deterministically" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 0 });
+    defer host.deinit();
+    withSchemas(&host);
+    try std.testing.expectError(error.Timeout, host.eval("text(\"hi\")"));
+    try std.testing.expect(host.timed_out);
+}
+
+test "lua discovery describeTool unknown name past the deadline returns Timeout" {
+    var host = Host.init(std.testing.allocator, .{ .timeout_ms = 0 });
+    defer host.deinit();
+    withSchemas(&host);
+    try std.testing.expectError(error.Timeout, host.eval("return describeTool(\"nope\")"));
+    try std.testing.expect(host.timed_out);
+}
+
+test "lua discovery searchTools with a set cancel flag returns Cancelled deterministically" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    withSchemas(&host);
+    var flag = std.atomic.Value(bool).init(true);
+    host.cancel_flag = &flag;
+    try std.testing.expectError(error.Cancelled, host.eval("searchTools(\"file\")"));
+    try std.testing.expect(host.cancelled());
+}
+
+/// One valid schema whose description fills it to about 4000 bytes, so the
+/// conversion arena cannot hold its parse at a tight memory limit.
+fn bigValidSchema(buf: *[4200:0]u8) [:0]const u8 {
+    const prefix = "{\"description\":\"";
+    const suffix = "\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}";
+    const fill_len = 4000 - prefix.len - suffix.len;
+    @memcpy(buf[0..prefix.len], prefix);
+    @memset(buf[prefix.len..][0..fill_len], 'a');
+    @memcpy(buf[prefix.len + fill_len ..][0..suffix.len], suffix);
+    const total = prefix.len + fill_len + suffix.len;
+    buf[total] = 0;
+    return buf[0..total :0];
+}
+
+test "lua discovery tools.list schema parse out of memory reports MemoryLimit" {
+    var buf: [4200:0]u8 = undefined;
+    const schema_json = bigValidSchema(&buf);
+    const schemas = [_]bindings.ToolSchema{.{ .name = "read_file", .schema_json = schema_json }};
+    const face = [_]bindings.Tool{.{ .name = "read_file" }};
+    for ([_]usize{ 16384, 24576 }) |limit| {
+        var host = Host.init(std.testing.allocator, .{ .memory_limit_bytes = limit });
+        defer host.deinit();
+        host.setToolFace(&face);
+        host.setToolSchemas(&schemas);
+        try std.testing.expectError(error.MemoryLimit, host.eval("return #tools.list()"));
+    }
+    var ok = Host.init(std.testing.allocator, .{ .memory_limit_bytes = 49152 });
+    defer ok.deinit();
+    ok.setToolFace(&face);
+    ok.setToolSchemas(&schemas);
+    var r = try ok.eval("return #tools.list()");
+    defer r.deinit();
+    try std.testing.expectEqualStrings("1", r.value);
+}
+
+test "lua sandbox cancelRequested reads the flag on the generic Lua instantiation" {
+    const LuaSandbox = sandbox_mod.SandboxFor(lua_host.Host);
+    var sb = LuaSandbox.init(std.testing.allocator, .{});
+    defer sb.deinit();
+    try std.testing.expect(!sb.cancelRequested());
+    var flag = std.atomic.Value(bool).init(true);
+    sb.cancel_flag = &flag;
+    try std.testing.expect(sb.cancelRequested());
+}
