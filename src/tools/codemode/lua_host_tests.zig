@@ -100,14 +100,14 @@ test "lua host syntax error is ScriptError at compile stage" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();
     try std.testing.expectError(error.ScriptError, host.eval("this is not lua !!!"));
-    try std.testing.expectEqual(lua_host.ErrorStage.compile, host.lastErrorStage());
+    try std.testing.expectEqual(lua_host.ErrorStage.compile, host.lastExceptionStage());
 }
 
 test "lua host runtime error is ScriptError at runtime stage with message" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();
     try std.testing.expectError(error.ScriptError, host.eval("error(\"boom\")"));
-    try std.testing.expectEqual(lua_host.ErrorStage.runtime, host.lastErrorStage());
+    try std.testing.expectEqual(lua_host.ErrorStage.runtime, host.lastExceptionStage());
     const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
     try std.testing.expect(std.mem.find(u8, msg, "boom") != null);
 }
@@ -294,7 +294,7 @@ test "lua host rejects a precompiled binary chunk" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();
     try std.testing.expectError(error.ScriptError, host.eval("\x1bLua\x54\x00not text"));
-    try std.testing.expectEqual(lua_host.ErrorStage.compile, host.lastErrorStage());
+    try std.testing.expectEqual(lua_host.ErrorStage.compile, host.lastExceptionStage());
 }
 
 test "lua host cyclic table raises instead of truncating" {

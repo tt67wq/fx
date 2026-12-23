@@ -7,6 +7,9 @@ const std = @import("std");
 const io_mod = @import("../../core/shared/io.zig");
 const bindings = @import("bindings.zig");
 const store_mod = @import("store.zig");
+const discovery = @import("discovery.zig");
+const catalog = @import("catalog.zig");
+const context_limits = @import("../../core/config/context_limits.zig");
 const json_decode = @import("../../core/shared/json_decode.zig");
 
 // Zig 0.17 removed @cImport; build.zig translates the vendored umbrella
@@ -109,6 +112,14 @@ pub const Host = struct {
     tool_backend: ?bindings.Backend = null,
     tool_schemas: ?[]const bindings.ToolSchema = null,
     tool_face: []const bindings.Tool = &bindings.tools,
+    /// Byte budget for the tools.list() catalog. Null lists the whole face.
+    catalog_budget: ?usize = null,
+    /// Where the budget came from, named in the catalog notice. The owner
+    /// sets it together with catalog_budget.
+    catalog_source: context_limits.Source = .compiled_default,
+    /// Search index over the injected schemas, built by setToolSchemas and
+    /// owned by the host. Null when no schemas were injected.
+    discovery_index: ?*discovery.Index = null,
     /// The session's folded codemode store as raw JSON, injected before eval;
     /// borrowed for the call's lifetime. Null starts the store empty.
     store_initial: ?[]const u8 = null,
@@ -135,6 +146,7 @@ pub const Host = struct {
     }
 
     pub fn deinit(self: *Host) void {
+        self.clearDiscoveryIndex();
         self.conv_arena.deinit();
         self.store.deinit();
         self.text_buf.deinit(self.allocator);
@@ -161,7 +173,7 @@ pub const Host = struct {
         return self.last_script_error;
     }
 
-    pub fn lastErrorStage(self: *const Host) ErrorStage {
+    pub fn lastExceptionStage(self: *const Host) ErrorStage {
         return self.last_error_stage;
     }
 
@@ -179,6 +191,16 @@ pub const Host = struct {
 
     pub fn setToolSchemas(self: *Host, schemas: []const bindings.ToolSchema) void {
         self.tool_schemas = schemas;
+        self.clearDiscoveryIndex();
+        if (schemas.len == 0) return;
+        self.discovery_index = discovery.build(self.allocator, schemas) catch null;
+    }
+
+    fn clearDiscoveryIndex(self: *Host) void {
+        if (self.discovery_index) |index| {
+            index.deinit(self.allocator);
+            self.discovery_index = null;
+        }
     }
 
     pub fn setToolFace(self: *Host, face: []const bindings.Tool) void {
@@ -525,8 +547,11 @@ fn installGlobalsCallback(state: ?*c.lua_State) callconv(.c) c_int {
     }
 
     registerClosure(l, "print", printCallback);
+    registerClosure(l, "text", textCallback);
     registerClosure(l, "store", storeCallback);
     registerClosure(l, "load", loadCallback);
+    registerClosure(l, "searchTools", searchToolsCallback);
+    registerClosure(l, "describeTool", describeToolCallback);
 
     c.lua_newtable(l);
     c.lua_pushcclosure(l, consoleLogCallback, 0);
@@ -536,6 +561,8 @@ fn installGlobalsCallback(state: ?*c.lua_State) callconv(.c) c_int {
     c.lua_newtable(l);
     c.lua_pushcclosure(l, toolsCallCallback, 0);
     c.lua_setfield(l, -2, "call");
+    c.lua_pushcclosure(l, toolsListCallback, 0);
+    c.lua_setfield(l, -2, "list");
     c.lua_setglobal(l, "tools");
     return 0;
 }
@@ -742,6 +769,226 @@ fn toolsCallCallback(state: ?*c.lua_State) callconv(.c) c_int {
     };
     jsonValueToLua(host, l, parsed, 0) catch |err| raiseConversionError(l, err);
     return 1;
+}
+
+/// text(s): renders one argument like the print path into the text buffer
+/// under the capture cap. Returns false when bytes were dropped, mirroring
+/// host.zig, so a script can notice truncation without the eval failing.
+fn textCallback(state: ?*c.lua_State) callconv(.c) c_int {
+    const l = state orelse return 0;
+    const host = hostFromState(l) orelse return 0;
+    if (c.lua_gettop(l) > 0) {
+        c.lua_pushvalue(l, 1);
+        var len: usize = 0;
+        const ptr = c.luaL_tolstring(l, -1, &len);
+        const outcome = appendCapped(host, &host.text_buf, &host.text_dropped_bytes, ptr[0..len]);
+        // luaL_tolstring pushes its result, so both it and the copy go.
+        c.lua_settop(l, -3);
+        switch (outcome) {
+            .complete => {},
+            .truncated => {
+                c.lua_pushboolean(l, 0);
+                return 1;
+            },
+            .out_of_memory => raiseError(l, "not enough memory"),
+        }
+    }
+    return 0;
+}
+
+/// tools.list(): the {name, description, parameters} entry per injected
+/// schema. A catalog budget is a pure listing filter: a dropped tool stays
+/// callable and searchable, and the array names what it dropped.
+fn toolsListCallback(state: ?*c.lua_State) callconv(.c) c_int {
+    const l = state orelse return 0;
+    const host = hostFromState(l) orelse return 0;
+    checkConversionBudget(host, l);
+    if (c.lua_checkstack(l, 8) == 0) raiseError(l, "not enough memory");
+    const schemas = host.tool_schemas orelse &.{};
+    // The selection lives in the host-owned conversion arena: a Lua raise
+    // below longjmps past any defer, so no local arena may own it.
+    const arena = host.conv_arena.allocator();
+    var selection: ?catalog.Selection = null;
+    if (host.catalog_budget) |budget| {
+        selection = catalog.select(arena, schemas, budget) catch raiseError(l, "not enough memory");
+    }
+
+    const count = if (selection) |sel| sel.indexes.len else schemas.len;
+    c.lua_createtable(l, @intCast(count), 0);
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        const tool_schema = if (selection) |sel| schemas[sel.indexes[i]] else schemas[i];
+        pushSchemaEntry(host, l, tool_schema);
+        c.lua_rawseti(l, -2, @intCast(i + 1));
+    }
+    if (selection) |sel| {
+        if (sel.triggered) {
+            if (host.catalog_budget) |budget| appendCatalogNotice(host, l, arena, sel, budget);
+        }
+    }
+    return 1;
+}
+
+/// Pushes one {name, description, parameters} entry. description and
+/// parameters come from the schema's description and inputSchema; a schema
+/// that omits either leaves the field nil, as host.zig leaves it undefined.
+fn pushSchemaEntry(host: *Host, l: *c.lua_State, tool_schema: bindings.ToolSchema) void {
+    checkConversionBudget(host, l);
+    if (c.lua_checkstack(l, 8) == 0) raiseError(l, "not enough memory");
+    const arena = host.conv_arena.allocator();
+    const parsed = json_decode.parseFromSliceLeaky(std.json.Value, arena, tool_schema.schema_json, .{}) catch
+        raiseError(l, "codemode tool schema is not valid JSON");
+    const obj: ?std.json.ObjectMap = if (parsed == .object) parsed.object else null;
+
+    c.lua_newtable(l);
+    _ = c.lua_pushlstring(l, tool_schema.name.ptr, tool_schema.name.len);
+    c.lua_setfield(l, -2, "name");
+    setSchemaField(host, l, obj, "description", "description");
+    setSchemaField(host, l, obj, "inputSchema", "parameters");
+}
+
+/// Moves one schema property onto the entry table under its script-facing
+/// name. The conversion checks the budget and uses the host-owned arena.
+fn setSchemaField(host: *Host, l: *c.lua_State, obj: ?std.json.ObjectMap, key: []const u8, field: [*:0]const u8) void {
+    const value = if (obj) |o| o.get(key) else null;
+    if (value) |v| {
+        jsonValueToLua(host, l, v, 0) catch |err| raiseConversionError(l, err);
+    } else {
+        c.lua_pushnil(l);
+    }
+    c.lua_setfield(l, -2, field);
+}
+
+/// Attaches omitted and hint to a triggered catalog table, mirroring
+/// host.zig appendCatalogNotice. Every buffer lives in the conversion arena.
+fn appendCatalogNotice(host: *Host, l: *c.lua_State, arena: Allocator, selection: catalog.Selection, budget: usize) void {
+    c.lua_createtable(l, @intCast(selection.omitted.len), 0);
+    for (selection.omitted, 1..) |omitted_entry, index| {
+        c.lua_newtable(l);
+        _ = c.lua_pushlstring(l, omitted_entry.name.ptr, omitted_entry.name.len);
+        c.lua_setfield(l, -2, "name");
+        c.lua_pushinteger(l, @intCast(omitted_entry.bytes));
+        c.lua_setfield(l, -2, "bytes");
+        c.lua_pushboolean(l, if (omitted_entry.oversized) 1 else 0);
+        c.lua_setfield(l, -2, "oversized");
+        c.lua_rawseti(l, -2, @intCast(index));
+    }
+    c.lua_setfield(l, -2, "omitted");
+
+    const clause = arena.print(discovery.catalog_budget_clause, .{
+        selection.observed_bytes,
+        budget,
+        host.catalog_source.label(),
+    }) catch raiseError(l, "not enough memory");
+    const hint = arena.print("{s}{s}", .{ discovery.catalog_hint, clause }) catch raiseError(l, "not enough memory");
+    _ = c.lua_pushlstring(l, hint.ptr, hint.len);
+    c.lua_setfield(l, -2, "hint");
+}
+
+/// searchTools(query, {limit=N}): searches the whole injected face, never
+/// the budgeted listing. Shape is validated before the cap so an infinite
+/// or fractional limit reports the shape message, as host.zig does.
+fn searchToolsCallback(state: ?*c.lua_State) callconv(.c) c_int {
+    const l = state orelse return 0;
+    const host = hostFromState(l) orelse return 0;
+    if (c.lua_gettop(l) < 1 or c.lua_type(l, 1) != c.LUA_TSTRING)
+        raiseError(l, "searchTools requires a query string");
+
+    var limit: usize = discovery.default_search_limit;
+    if (c.lua_gettop(l) >= 2 and c.lua_type(l, 2) == c.LUA_TTABLE) {
+        _ = c.lua_getfield(l, 2, "limit");
+        if (c.lua_type(l, -1) != c.LUA_TNIL) {
+            if (c.lua_type(l, -1) != c.LUA_TNUMBER) {
+                c.lua_settop(l, -2);
+                raiseError(l, "searchTools limit must be a positive integer");
+            }
+            const as_float = c.lua_tonumberx(l, -1, null);
+            if (!std.math.isFinite(as_float) or as_float != @trunc(as_float) or as_float < 1.0) {
+                c.lua_settop(l, -2);
+                raiseError(l, "searchTools limit must be a positive integer");
+            }
+            if (as_float > @as(f64, @floatFromInt(discovery.max_search_limit))) {
+                c.lua_settop(l, -2);
+                var buf: [128]u8 = undefined;
+                const msg = std.mem.print(&buf, "searchTools limit must not exceed {d}", .{discovery.max_search_limit}) catch
+                    "searchTools limit must not exceed the maximum";
+                raiseError(l, msg);
+            }
+            limit = @intFromFloat(as_float);
+        }
+        c.lua_settop(l, -2);
+    }
+
+    var query_len: usize = 0;
+    const query_ptr = c.lua_tolstring(l, 1, &query_len);
+    const index = host.discovery_index orelse {
+        // No schemas injected: nothing can match. The empty result keeps the
+        // global callable instead of raising on an empty surface.
+        c.lua_newtable(l);
+        return 1;
+    };
+    const arena = host.conv_arena.allocator();
+    const hits = index.search(arena, query_ptr[0..query_len], limit) catch raiseError(l, "not enough memory");
+    c.lua_createtable(l, @intCast(hits.len), 0);
+    for (hits, 1..) |hit, position| {
+        c.lua_newtable(l);
+        _ = c.lua_pushlstring(l, hit.name.ptr, hit.name.len);
+        c.lua_setfield(l, -2, "name");
+        _ = c.lua_pushlstring(l, hit.description.ptr, hit.description.len);
+        c.lua_setfield(l, -2, "description");
+        c.lua_rawseti(l, -2, @intCast(position));
+    }
+    return 1;
+}
+
+/// describeTool(name): the full entry from the whole injected face, so a
+/// tool the catalog budget dropped still describes fully.
+fn describeToolCallback(state: ?*c.lua_State) callconv(.c) c_int {
+    const l = state orelse return 0;
+    const host = hostFromState(l) orelse return 0;
+    if (c.lua_gettop(l) < 1 or c.lua_type(l, 1) != c.LUA_TSTRING)
+        raiseError(l, "describeTool requires a tool name string");
+    var name_len: usize = 0;
+    const name_ptr = c.lua_tolstring(l, 1, &name_len);
+    const name = name_ptr[0..name_len];
+
+    const schemas = host.tool_schemas orelse &.{};
+    for (schemas) |tool_schema| {
+        if (std.mem.eql(u8, tool_schema.name, name)) {
+            pushSchemaEntry(host, l, tool_schema);
+            return 1;
+        }
+    }
+    raiseUnknownTool(host, l, name);
+}
+
+/// Raises the unknown-name error with up to max_describe_candidates
+/// did-you-mean names and a searchTools pointer, mirroring host.zig
+/// throwUnknownTool. Degrades to the plain message when nothing allocates.
+fn raiseUnknownTool(host: *Host, l: *c.lua_State, name: []const u8) noreturn {
+    const arena = host.conv_arena.allocator();
+    var message: std.ArrayList(u8) = .empty;
+    message.appendSlice(arena, "unknown codemode tool: ") catch {};
+    message.appendSlice(arena, name) catch {};
+    var candidates: []const []const u8 = &.{};
+    if (host.discovery_index) |index| {
+        candidates = index.suggest(arena, name, discovery.max_describe_candidates) catch &.{};
+    }
+    var listed_any = false;
+    for (candidates) |candidate| {
+        if (!listed_any) {
+            message.appendSlice(arena, ". did you mean: ") catch break;
+            listed_any = true;
+        } else {
+            message.appendSlice(arena, ", ") catch break;
+        }
+        message.appendSlice(arena, candidate) catch break;
+    }
+    if (listed_any) message.appendSlice(arena, "?") catch {};
+    message.appendSlice(arena, ". use searchTools(\"") catch {};
+    message.appendSlice(arena, name) catch {};
+    message.appendSlice(arena, "\") to discover tools") catch {};
+    raiseError(l, message.items);
 }
 
 /// Maps a converter error to a Lua error. The conversion arena is host-owned,

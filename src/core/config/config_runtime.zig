@@ -84,6 +84,7 @@ pub const Settings = struct {
     /// Interpreter for codemode run_script python: an absolute path or a PATH
     /// command name. Owned by this Settings; freed in deinit. Null keeps python3.
     codemode_python: ?[]const u8 = null,
+    codemode_engine: ?CodemodeEngine = null,
     effort: ?types.ReasoningEffort = null,
     /// Optional review-model override for automatic permission review. Owned by
     /// this Settings; freed in deinit. Null keeps the provider's default.
@@ -235,6 +236,15 @@ pub fn codemodeDerivedSurfaceEnabled(settings: *const Settings) bool {
 /// default python3; only the profile may name it, never a project file.
 pub fn codemodePython(settings: *const Settings) ?[]const u8 {
     return settings.codemode_python;
+}
+
+/// Which engine the codemode sandbox runs scripts on.
+pub const CodemodeEngine = enum { js, lua };
+
+/// The codemode script engine. Defaults to js; only the profile may select
+/// it, never a project file.
+pub fn codemodeEngine(settings: *const Settings) CodemodeEngine {
+    return settings.codemode_engine orelse .js;
 }
 
 pub const PermissionSourceViews = struct {
@@ -1946,6 +1956,11 @@ fn parseProfileOnlyFields(
                 return error.InvalidExperimentalCodemodePythonValue;
             settings.codemode_python = try alloc.dupe(u8, trimmed);
         }
+        if (experimental_value.object.get("codemode_engine")) |engine| {
+            if (engine != .string) return error.InvalidExperimentalCodemodeEngineType;
+            settings.codemode_engine = std.meta.stringToEnum(CodemodeEngine, engine.string) orelse
+                return error.InvalidExperimentalCodemodeEngineType;
+        }
     }
 
     if (root.object.get("effort")) |effort_value| {
@@ -2168,6 +2183,7 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
         target.codemode_python = value;
         incoming.codemode_python = null;
     }
+    if (incoming.codemode_engine) |value| target.codemode_engine = value;
     if (incoming.effort) |value| target.effort = value;
     if (incoming.review_model) |value| {
         if (target.review_model) |old| alloc.free(old);

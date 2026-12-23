@@ -123,7 +123,7 @@ pub const keys = [_]Key{
     .{ .name = "effort", .where = .profile, .kind = .string_or_null, .description = "Reasoning effort: auto or a name the model supports; null means auto" },
     .{ .name = "enableAllProjectMcpServers", .where = .profile, .kind = .boolean, .workspace_only = true, .description = "Approve every server in this workspace's .mcp.json; manage it with fx mcp approve and reject" },
     .{ .name = "enabledMcpjsonServers", .where = .profile, .kind = .strings, .workspace_only = true, .description = "Project MCP servers approved in this workspace; manage them with fx mcp approve and reject" },
-    .{ .name = "experimental", .where = .profile, .kind = .switches, .children = &.{ "codemode", "codemode_derived_surface", "codemode_python" }, .child_descriptions = &.{ "Run JavaScript through the codemode tool bridge", "Let codemode scripts name the registry-derived tool surface instead of the shipped four", "Python interpreter for codemode run_script: an absolute path or a PATH command name; defaults to python3" }, .child_kinds = &.{ .boolean, .boolean, .string }, .description = "Experimental features" },
+    .{ .name = "experimental", .where = .profile, .kind = .switches, .children = &.{ "codemode", "codemode_derived_surface", "codemode_python", "codemode_engine" }, .child_descriptions = &.{ "Run JavaScript through the codemode tool bridge", "Let codemode scripts name the registry-derived tool surface instead of the shipped four", "Python interpreter for codemode run_script: an absolute path or a PATH command name; defaults to python3", "Script engine for the codemode sandbox: lua or js; defaults to js" }, .child_kinds = &.{ .boolean, .boolean, .string, .string }, .description = "Experimental features" },
     .{ .name = "fast_mode", .where = .profile, .kind = .boolean, .description = "Use faster inference when the model supports it" },
     .{ .name = "fast_mode_model_bound", .where = .profile, .kind = .boolean, .description = "Managed by fx alongside fast_mode" },
     .{ .name = "first_call_tool_choice", .where = .profile, .kind = .string, .values = &.{ "auto", "none" }, .description = "Tool choice for the first request of a turn" },
@@ -542,7 +542,7 @@ test "experimental carries a string child kind for codemode_python" {
     try std.testing.expectEqual(experimental.children.len, experimental.child_kinds.len);
     var found_string = false;
     for (experimental.children, experimental.child_kinds) |child, kind| {
-        if (std.mem.eql(u8, child, "codemode_python")) {
+        if (std.mem.eql(u8, child, "codemode_python") or std.mem.eql(u8, child, "codemode_engine")) {
             try std.testing.expectEqual(Kind.string, kind);
             found_string = true;
         } else {
