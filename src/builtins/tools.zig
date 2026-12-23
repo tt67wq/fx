@@ -783,6 +783,12 @@ test "codemode description states the nested command budget truthfully" {
     // script saw nil while the nested tool ran. The Lua face is bare tools.call.
     try std.testing.expect(std.mem.find(u8, script_description, "sync tools.call") == null);
     try std.testing.expect(std.mem.find(u8, script_description, "Lua: call fx tools with tools.call(name, {args})") != null);
+    // ISSUE-73 follow-up: the blanket "parsed result table" wording misled
+    // models into r:sub() on tables and .output_delta on strings (15 live
+    // failures on 12-23). Pin the per-tool return shapes instead.
+    try std.testing.expect(std.mem.find(u8, script_description, "returning the parsed result table") == null);
+    try std.testing.expect(std.mem.find(u8, script_description, "JSON results become tables") != null);
+    try std.testing.expect(std.mem.find(u8, script_description, "plain text stays a string") != null);
     // ISSUE-36 F-1: the model-facing cap is 1024 bytes and overlong text
     // is cut at 1009, so the whole description must fit; the compressed
     // 1023-byte, 131-word wording also stays below 169 words (C4).
@@ -806,7 +812,7 @@ pub const codemode = ToolSpec{
         .description = codemode_description,
         .input_schema = .{
             .properties = &.{
-                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: call fx tools with tools.call(name, {args}) returning the parsed result table. tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
+                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: call fx tools with tools.call(name, {args}); JSON results become tables (run_command: .output/.exit_code), plain text stays a string (read_file, grep_files). tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
             },
             .required = &.{"script"},
             .additional_properties = false,
