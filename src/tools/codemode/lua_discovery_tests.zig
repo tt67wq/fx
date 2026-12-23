@@ -15,6 +15,8 @@ const Allocator = std.mem.Allocator;
 const schema_read_file: [:0]const u8 = "{\"description\":\"Read a file from the workspace\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"The file path\"}}}}";
 const schema_grep: [:0]const u8 = "{\"description\":\"Search file contents with a pattern\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\"}}}}";
 
+const schema_write: [:0]const u8 = "{\"description\":\"Write content to a file\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}}}}";
+
 const two_schemas = [_]bindings.ToolSchema{
     .{ .name = "read_file", .schema_json = schema_read_file },
     .{ .name = "grep_files", .schema_json = schema_grep },
@@ -112,24 +114,29 @@ test "lua discovery text() writes the text buffer under the capture cap" {
     try std.testing.expect(r.text_dropped_bytes > 0);
 }
 
-test "lua discovery tools.list catalog budget drops schemas and names them in omitted" {
+test "lua discovery tools.list catalog budget drops non-exempt schemas and names them in omitted" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();
-    withSchemas(&host);
-    host.catalog_budget = schema_read_file.len + 8;
+    host.setToolFace(&.{ .{ .name = "read_file" }, .{ .name = "write_file" } });
+    host.setToolSchemas(&.{
+        .{ .name = "read_file", .schema_json = schema_read_file },
+        .{ .name = "write_file", .schema_json = schema_write },
+    });
+    // Tier zero (read_file) is always listed and never consumes the entries
+    // budget; budget below the notice floor leaves zero room for write_file.
+    host.catalog_budget = 200;
     var r = try host.eval(
         \\local list = tools.list()
         \\if #list ~= 1 then error("listed " .. #list) end
         \\if list[1].name ~= "read_file" then error(list[1].name) end
         \\if not list.omitted then error("no omitted") end
-        \\if list.omitted[1].name ~= "grep_files" then error("omitted name") end
+        \\if list.omitted[1].name ~= "write_file" then error("omitted name") end
         \\if not list.hint then error("no hint") end
         \\return "ok"
     );
     defer r.deinit();
     try std.testing.expectEqualStrings("ok", r.value);
 }
-
 test "lua sandbox runs evals on the dedicated thread through the generic sandbox" {
     const LuaSandbox = sandbox_mod.SandboxFor(lua_host.Host);
     var sandbox = LuaSandbox.init(std.testing.allocator, .{ .timeout_ms = 5_000 });
