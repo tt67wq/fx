@@ -1,6 +1,6 @@
 # ISSUE-72: Lua 沙箱替代 QuickJS 的可行性立项（数据已验证，实施待拍板）
 
-状态: open（deferred——模型侧顾虑已排除；分叉无体积压力，实际触发只剩用户拍板或 QuickJS 安全/维护事件）
+状态: open（路线 C 施工中——Phase A/B 已落地，Lua 可选引擎真机可用；默认切换待观察期数据）
 优先级: P3（瘦身候选，非缺陷；现状零风险零成本）
 来源: 2026-12-22 quickjs-oxide 阅读引出的沙箱选型讨论 + 三轮 A/B 实测（216 次 async 链试验）
 关联: ISSUE-65（codemode 嵌套失败护栏，桥面重写需保留）；vendor/quickjs（build.zig:471）
@@ -86,3 +86,16 @@ PUC Lua 5.4.8（GitHub lua/lua v5.4.8 源码本地编译，lua.org 下载被 405
 - Review loop: 3 rounds (cap 2 exceeded, conductor arbitration recorded in .agents/tasks/T-72-round/manifest.json).
 - Security posture: safe libs only, text-only chunks, instruction hook + sticky escalation defeats pcall/coroutine budget escape, conversion shares MemBudget and checks deadline/cancel every 64 nodes, no local arena across raising Lua calls.
 - Phase A scope: lua_host.zig standalone (not yet wired into codemode tool). Real-binary end-to-end gate belongs to Phase B (bridge/tool wiring + tools.list/searchTools/describeTool/text globals + e2e + corpus registration). Not claimed ready as a user feature yet.
+
+## Phase B landing record (2026-12-23)
+
+路线 C（用户拍板）：Lua 默认引擎、QuickJS 降可选、观察后才删。Phase B 把 Phase A 的独立 lua_host 接进 codemode 工具面。
+
+- 实现: impl-b 0b02a1701c（discovery 面 tools.list/searchTools/describeTool/text + SandboxFor 泛型 + experimental.codemode_engine 配置键，profile-only）+ impl-c 895d0a3682（runOnEngine 单执行路径、App/Ask 引擎访问器、双引擎工具描述）。
+- 评审: review-d 第 1 轮 changes-requested（B1 discovery 回调漏 deadline/cancel 检查、B2 schema 解析 OOM 误报 invalid-JSON、B3 SandboxFor.cancelRequested 写死 JS 别名致 Lua 实例化编译不过）；fix 04997f44d5 红先行修复 + 6 条 append-only 回归测试；第 2 轮 pass（三探针复跑 + 泛型全方法 Lua 实例化编译探针 + 回归测试真红能力审计）。
+- conductor 合并波: 27f5225c59 合入 main；9dd21671cb 统一双 CodemodeEngine 枚举（tooling 别名 config）+ 清死代码 fallback + engine gate 随 bootstrap 重置；7aba64b00c 新增 tests/e2e/codemode-engine.test.ts（verify-codemode-engine，corpus + shard weight 注册，ci-shards 11/11）。
+- 验收: fresh-cache codemode 584/589（5 skip）+ lua 86/86 + sandbox 41/41，四边界脚本 + fmt 全 0；真机双引擎驱动（隔离 HOME + fake gateway + 主 checkout 二进制）：lua 同步 tools.call 读文件 EXIT=0、js await 路径 EXIT=0，stderr 仅 Running script 提示行。
+- 配置口径: experimental.codemode_engine 为 files-only 键（与 experimental 全家一致，fx config set 拒绝并提示编辑 settings.json）；默认 js，行为零变化。
+- 已知非阻塞: cancel-flag 回归测试断言可观测契约但不钉新入口检查（eval 尾检查兜底）；QuickJS 安全面另见 quickjs-security 报告（vendor 0.18.0 含上游未修缺陷，加速路线 C 的论据）。
+
+下一步（路线 C 剩余）: 用户真实使用观察期 → JS async 并发使用频率统计 → 默认切 lua + QuickJS 降 opt-in → 观察后才删。
