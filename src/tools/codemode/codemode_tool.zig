@@ -310,6 +310,16 @@ pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput)
     };
 }
 
+fn hostPartialOutput(p: anytype) host_mod.PartialOutput {
+    return .{
+        .text = p.text,
+        .console = p.console,
+        .text_dropped_bytes = p.text_dropped_bytes,
+        .console_dropped_bytes = p.console_dropped_bytes,
+        .capture_limit_bytes = p.capture_limit_bytes,
+    };
+}
+
 fn runOnEngine(
     comptime HostType: type,
     ctx: tool_dispatch.DispatchContext,
@@ -377,7 +387,7 @@ fn runOnEngine(
         error.ScriptError => {
             // The engine keeps the script-visible exception text so the model
             // can correct the script instead of retrying blind.
-            const partial = sandbox.host.takePartialOutput();
+            const partial = hostPartialOutput(sandbox.host.takePartialOutput());
             defer ctx.allocator.free(partial.text);
             defer ctx.allocator.free(partial.console);
             const engine_stage = sandbox.host.lastExceptionStage();
@@ -393,7 +403,7 @@ fn runOnEngine(
             // ISSUE-23a: name the elapsed wall, the effective budget, its
             // source, and the @options fix. Non-Timeout errors keep the
             // plain error-name headline below.
-            const partial = sandbox.host.takePartialOutput();
+            const partial = hostPartialOutput(sandbox.host.takePartialOutput());
             defer ctx.allocator.free(partial.text);
             defer ctx.allocator.free(partial.console);
             const now_ms = io_mod.milliTimestamp();
@@ -402,7 +412,7 @@ fn runOnEngine(
             return .{ .failure = failureBody(ctx.allocator, headline, partial, state.nested_calls[0..state.nested_call_count], state.nested_call_overflow, state.nested_output_excerpt) };
         },
         else => {
-            const partial = sandbox.host.takePartialOutput();
+            const partial = hostPartialOutput(sandbox.host.takePartialOutput());
             defer ctx.allocator.free(partial.text);
             defer ctx.allocator.free(partial.console);
             const headline = try ctx.allocator.print("codemode script failed: {s}", .{@errorName(err)});
