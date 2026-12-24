@@ -364,10 +364,23 @@ pub const Host = struct {
     /// directly; any other error object is rendered through a protected
     /// luaL_tolstring so error({code=1}) still yields a message and a hostile
     /// __tostring cannot abort.
+    /// ISSUE-74: a compile error that mentions long-string brackets almost
+    /// always means embedded Python/shell payload closed the [[ early. Append
+    /// the [==[ upgrade hint so the model fixes it in one step.
+    fn dupeWithBracketHint(self: *Host, message: []const u8) ?[]u8 {
+        const is_bracket_syntax = self.last_error_stage == .compile and
+            (std.mem.find(u8, message, "near '[") != null or
+                std.mem.find(u8, message, "near ']") != null or
+                std.mem.find(u8, message, "unfinished long string") != null or
+                std.mem.find(u8, message, "nesting of [[") != null);
+        if (!is_bracket_syntax) return self.allocator.dupe(u8, message) catch null;
+        return self.allocator.print("{s} (hint: [[...]] ends at the first ]], so embedded code containing [[ or ]] breaks it; use a leveled long string [==[...]==] instead)", .{message}) catch null;
+    }
+
     fn captureErrorMessage(self: *Host, state: *c.lua_State) void {
         var len: usize = 0;
         if (c.lua_tolstring(state, -1, &len)) |ptr| {
-            self.last_script_error = self.allocator.dupe(u8, ptr[0..len]) catch null;
+            self.last_script_error = self.dupeWithBracketHint(ptr[0..len]);
             return;
         }
         c.lua_pushcclosure(state, tostringCallback, 0);

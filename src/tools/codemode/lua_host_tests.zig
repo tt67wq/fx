@@ -122,6 +122,25 @@ test "lua host syntax error is ScriptError at compile stage" {
     try std.testing.expectEqual(lua_host.ErrorStage.compile, host.lastExceptionStage());
 }
 
+// ISSUE-74: embedding Python/shell in [[...]] breaks when the payload itself
+// contains [[ (list[list[int]]) or ]] (numpy indexing). The compile error must
+// teach the [==[ upgrade instead of leaving the model to guess.
+test "lua host bracket syntax error hints at leveled long strings" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("local s = [[x = a[[0]] ]]"));
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "[==[") != null);
+}
+
+test "lua host plain syntax error carries no bracket hint" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    try std.testing.expectError(error.ScriptError, host.eval("this is not lua !!!"));
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "[==[") == null);
+}
+
 test "lua host runtime error is ScriptError at runtime stage with message" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();
