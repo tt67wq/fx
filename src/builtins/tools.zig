@@ -781,8 +781,15 @@ test "codemode description states the nested command budget truthfully" {
     // tools.call(...)` made the model write `local r = sync tools.call(...)`,
     // which Lua parses as `local r = sync` (nil) plus a discarded call, so the
     // script saw nil while the nested tool ran. The Lua face is bare tools.call.
-    try std.testing.expect(std.mem.find(u8, script_description, "sync tools.call") == null);
-    try std.testing.expect(std.mem.find(u8, script_description, "Lua: call fx tools with tools.call(name, {args})") != null);
+    try std.testing.expect(std.mem.find(u8, script_description, "with sync tools.call") == null);
+    try std.testing.expect(std.mem.find(u8, script_description, "Lua: Write: local r = tools.call(name, {args})") != null);
+    // Blood-skill borrow (12-25): models copy inertia shapes from prose
+    // (sync prefix ISSUE-73, bare [[ truncation ISSUE-74). A Write/Not
+    // contrast pairs each trap with its fix in one glance.
+    try std.testing.expect(std.mem.find(u8, script_description, "Write: local r = tools.call") != null);
+    try std.testing.expect(std.mem.find(u8, script_description, "Not: sync tools.call") != null);
+    try std.testing.expect(std.mem.find(u8, script_description, "Write: [==[...") != null);
+    try std.testing.expect(std.mem.find(u8, script_description, "Not: bare [[") != null);
     // ISSUE-73 follow-up: the blanket "parsed result table" wording misled
     // models into r:sub() on tables and .output_delta on strings (15 live
     // failures on 12-23). Pin the per-tool return shapes instead.
@@ -812,7 +819,7 @@ pub const codemode = ToolSpec{
         .description = codemode_description,
         .input_schema = .{
             .properties = &.{
-                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: call fx tools with tools.call(name, {args}); JSON results become tables (run_command: .output/.exit_code), plain text stays a string (read_file, grep_files). tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
+                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: Write: local r = tools.call(name, {args}); Not: sync tools.call (r binds nil). Write: [==[...]==] for embedded code; Not: bare [[...]] (first ]] closes it). JSON results become tables (run_command: .output/.exit_code), plain text stays a string (read_file, grep_files). tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
             },
             .required = &.{"script"},
             .additional_properties = false,
