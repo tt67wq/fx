@@ -1,6 +1,6 @@
 # ISSUE-76: 本机全量测试挂点——gateway/client 本地地址监视测试
 
-状态：open（根因待查）
+状态：open（单独冷跑不挂已证；挂起需前序状态，根因待查）
 优先级：P1（阻塞本机全量验收，CI Linux 不受影响待证）
 来源：T-75 讨论轮 pi1 定位 + conductor 亲跑复现（2026-12-25）
 
@@ -30,3 +30,19 @@ ISSUE-75.md:11 与 MEMORY 旧记录说「command_runner 段环境性挂起」—
 2. 若单独不挂：二分前序测试找污染者（gateway.client 段内）。
 3. 查 local_address.test_missing 在 macOS 的监视循环退出条件。
 4. CI Linux 全量是否也挂：查最近 CI 记录该测试耗时。
+
+## 单独冷跑结论（2026-12-25，用户拍板的第一步）
+
+**单独跑不挂。** 全新 cache-dir 冷编译 + 单测 filter：
+
+```
+zig build test --cache-dir /tmp/fx76cold.xnjA -Dtest-filter='local address leaves the machine' --summary all
+Build Summary: 23/23 steps succeeded; 26/26 tests passed
++- run test 26 pass (26 total) 4s MaxRSS:4M
+```
+
+（/tmp/t76_cold4.log；主 test 二进制 26 个匹配测试 4s 全过，含目标测试。）
+
+**推论**：挂起不是该测试单独必挂，而是全量顺序跑到 4839/10225 时的状态依赖——前序测试污染（local_address.test_missing 全局、socket/fd 泄漏、或监视线程残留）或并发交互。下一步按 issue 原计划第 2 条：二分 gateway.client 段前序测试找污染者。
+
+注意：filter 子串 'local address leaves the machine' 实际匹配 26 个测试（不止目标 1 个），二分时要按完整测试名精确过滤。
