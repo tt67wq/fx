@@ -4280,6 +4280,19 @@ const TestPermissionPrompt = struct {
     }
 };
 
+/// Default approval prompt for unit tests: always unavailable, so no test
+/// can reach the real stdin reader when the suite runs on a TTY.
+fn testNoPermissionPrompt(
+    _: ?*anyopaque,
+    _: ?*anyopaque,
+    _: WriteFn,
+    _: []const u8,
+    _: ?*anyopaque,
+    _: NotifyAttentionFn,
+) anyerror!PermissionApprovalPromptResult {
+    return .unavailable;
+}
+
 const TestTty = struct {
     fn yes(_: ?*anyopaque) bool {
         return true;
@@ -4906,6 +4919,12 @@ fn testPromptRunDeps(stdout_capture: *TestCapture, stderr_capture: *TestCapture,
         .context_registry = test_no_context_registry,
         .tool_set = builtin_tools.advertisement_set,
         .process_queued_prompt = testProcessQueuedPrompt,
+        // Unit tests must never touch the real terminal: when the suite runs
+        // on a TTY, the real approval prompt blocks reading stdin forever.
+        .permission_approval_prompt = testNoPermissionPrompt,
+        .stdin_is_tty = TestTty.no,
+        .stdout_is_tty = TestTty.no,
+        .stderr_is_tty = TestTty.no,
     };
 }
 
