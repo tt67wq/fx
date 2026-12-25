@@ -4,7 +4,7 @@
 -- 注意：-no-agent 必须加（AI_AGENT 环境变量会触发 v2.0.1 的 agent 输出模式）
 -- 引擎分类是脚本形态启发式，非配置真值；修复前旧会话会拉低 lua 成功率
 WITH ev AS (
-  SELECT * FROM read_json_auto('/Users/admin/.fx/sessions/v2/*/log.jsonl',
+  SELECT * FROM read_json_auto(getenv('HOME') || '/.fx/sessions/v2/*/log.jsonl',
     format='newline_delimited', ignore_errors=true, maximum_object_size=104857600)
 ),
 runs AS (

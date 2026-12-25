@@ -2,7 +2,7 @@
 
 状态：closed（降级选择器已落地 98cdaea219）
 优先级：P2
-来源：Blood skill 阅读（2026-12-25，/Users/admin/noxus/skills/blood）；用户拍板「第 1 名进 conductor 讨论」
+来源：Blood skill 阅读（2026-12-25，Blood skill（本机安装））；用户拍板「第 1 名进 conductor 讨论」
 
 ## 问题
 
