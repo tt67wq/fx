@@ -54,3 +54,4 @@
 - 2026-12-22 T-72: checkAllAllocationFailures 对 vendored C 引擎（Lua luai_makeseed 混 time+ASLR）必 flaky（NondeterministicMemoryUsage），用手写 FailingAllocator 同进程计数扫描替代；Lua C API longjmp 会跳过 Zig catch/defer，跨 raising 调用不许持局部 arena，Host 持可复用 conv_arena。
 - 2026-12-23 用户拍板：conductor worker 模型统一用 dewu/qwen4-max（不再随机池选）。注意隔离 agent-dir 的 models.json 清单里必须有该 ID；dewu/deepseek-v4.1-flash 不在清单导致 spawn 秒退的教训仍有效。
 - 2026-12-23 ISSUE-73 教训：Lua 嵌套 nil 回传的根因是工具描述教了非法语法 sync tools.call（Lua 解析成 local r = sync 即 nil + 丢弃结果的独立调用），引擎无罪。200 次同参探针不如一次对照实验（裸 tools.call vs sync 前缀）；查模型侧异常先核模型看到的描述文本。
+- 2026-12-25 duckdb 会话审计片段入库：scripts/snippets/duckdb-session-audit.sql，`duckdb -no-agent < 该文件` 直接复用（7 天 codemode 成败按引擎聚合，0.19s/25 万行）。坑：AI_AGENT 环境变量触发 v2.0.1 agent 输出模式须 -no-agent；引擎分类是脚本形态启发式，修复前旧会话拉低 lua 口径。以后会话审计优先 SQL 不写 python。
