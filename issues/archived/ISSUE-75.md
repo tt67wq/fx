@@ -1,6 +1,6 @@
 # ISSUE-75: reach-based 测试选择（Blood 借鉴第 1 名）
 
-状态：open（讨论轮完毕，裁决：降级做 ~90-120 行选择器，待用户拍板实现）
+状态：closed（降级选择器已落地 98cdaea219）
 优先级：P2
 来源：Blood skill 阅读（2026-12-25，/Users/admin/noxus/skills/blood）；用户拍板「第 1 名进 conductor 讨论」
 
@@ -38,3 +38,10 @@ blood test 的内环哲学：只跑选中测试及其可达面（reach-based sel
 - 降级做：scripts/select_tests.py ~90-120 行（pi2 形态 + pi1 三层兜底）：文件名 stem filter、强制全量清单（shared/、build.zig、main.zig、app/、>3 文件、删除/重命名、非字面量 import）、零命中 exit 2、执行包装 summary 计数校验、冷缓存默认。src/ 零改动。
 - 附带产出：本机全量挂点定位到 gateway/client.zig:2591（conductor 亲跑复现 4839/10225 卡死），另立 ISSUE-76；「command_runner 段挂起」旧表述证伪。
 - 双方 proposal 与裁决书存 .agents/tasks/T-75-discuss-a|b/ 与 T-75-ruling.md。
+
+## 落地记录（2026-12-25，用户拍板后实现）
+
+- scripts/select_tests.py（~130 行）+ scripts/tests/test_select_tests.py（18 测试）：文件名 stem filter、强制全量清单（shared/、app/、session_manager/、build.zig、main.zig、>3 文件、跨顶级模块、缺失/删除 fail-closed）、零命中 exit 2、--run 执行包装 summary 守门（旁路 25 测试地板 + skipped 口径 + 全缓存 fail-closed）、冷缓存默认 / --warm 标注非权威。
+- TDD 红先行（模块不存在 errors=1）→ 18/18 绿；真机验证：冷跑 wildmatch exit 0（295/300, 5 skipped）、假绿日志被守门拒绝、缺失文件 exit 3、shared exit 3。
+- src/ 零改动，indexer 不动，build.zig 不动。
+- 本机全量挂点另立 ISSUE-76（单独冷跑不挂已证，需前序状态）。
