@@ -1,6 +1,6 @@
 # ISSUE-76: 本机全量测试挂点——gateway/client 本地地址监视测试
 
-状态：open（单独冷跑不挂已证；挂起需前序状态，根因待查）
+状态：closed（根因已钉：TTY stdin 真审批 prompt；修复 a67d69cdcd）
 优先级：P1（阻塞本机全量验收，CI Linux 不受影响待证）
 来源：T-75 讨论轮 pi1 定位 + conductor 亲跑复现（2026-12-25）
 
@@ -46,3 +46,23 @@ Build Summary: 23/23 steps succeeded; 26/26 tests passed
 **推论**：挂起不是该测试单独必挂，而是全量顺序跑到 4839/10225 时的状态依赖——前序测试污染（local_address.test_missing 全局、socket/fd 泄漏、或监视线程残留）或并发交互。下一步按 issue 原计划第 2 条：二分 gateway.client 段前序测试找污染者。
 
 注意：filter 子串 'local address leaves the machine' 实际匹配 26 个测试（不止目标 1 个），二分时要按完整测试名精确过滤。
+
+
+## 根因与修复（2026-12-25，二分收口）
+
+**根因不是测试污染，是套件的 stdin 是不是 TTY。** 挂点随运行漂移（gateway.client → command_runner → cli_ask），因为多个模块的单测都会走到真实审批 prompt：
+
+- `testPromptRunDeps`（cli_ask.zig）留用了真实默认 `permission_approval_prompt = promptRealPermissionApproval`；该函数查真实 `std.Io.File.stdin().isTty`，为真就 `takeDelimiter` 永久读 stdin（readv 挂起签名）。
+- `output_mode` 默认 `.raw`，`cliPermissionPromptAllowed` 对 raw/terminal 恒 true，deps 的 TTY 探针被绕过。
+- `zig build test` 用 `--listen` 管道 stdin → 恒过；直跑二进制且在 tmux（TTY stdin）→ 必挂。二分中窄过滤二进制管道下 0.01s 过、tmux 下同一二进制挂在 9/29，钉死 TTY 依赖。
+- 仅补 `TestTty.no` 不够（raw 模式绕过），必须覆盖审批 prompt 本身。
+
+**修复（a67d69cdcd）**：`testPromptRunDeps` 安装恒 `.unavailable` 的 `testNoPermissionPrompt` + `TestTty.no` 三探针；同一 commit 重钉 macOS byte-exact 契约哈希（旧 pin 停在 d269ee00eb 改 codemode 描述之前，Linux pin 未动，CI 权威）。
+
+**验证**：
+- 修复前 tmux 窄二进制挂 9/29（readv，fd0=/dev/ttys031）；修复后同环境 `All 29 tests passed. EXIT=0`。
+- 修复后全量二进制 tmux TTY 直跑：10321 个测试跑完不挂（约 5 分钟，EXIT=1 仅 3 个失败）。
+- 3 个失败逐一处置：byte-exact 哈希 pin 已修（窄跑 EXIT=0）；`runtime cancellation observed at the timeout deadline stays graceful`（expected Cancelled found TimeoutExpired）与 `history snapshot verify, cursor, and watermark authority`（InvalidCache）窄跑均 EXIT=0，且 zig build test 管道路径也偶发 failed without output——负载时序 flake，与本次改动无关，观察项。
+- 正式 `zig build test`（管道路径）：10317 pass, 2 skip, 2 fail（即上述两个 flake）。
+
+**遗留观察项（不阻塞关闭）**：command_runner 取消/超时临界测试与 history_snapshot InvalidCache 在负载下偶发；CI Linux 是权威门。早期 wait4 签名挂起同为 TTY 依赖路径下的子进程等待，修复后全量 TTY 直跑不再复现。
