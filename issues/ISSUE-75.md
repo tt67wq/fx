@@ -1,6 +1,6 @@
 # ISSUE-75: reach-based 测试选择（Blood 借鉴第 1 名）
 
-状态：open（讨论轮）
+状态：open（讨论轮完毕，裁决：降级做 ~90-120 行选择器，待用户拍板实现）
 优先级：P2
 来源：Blood skill 阅读（2026-12-25，/Users/admin/noxus/skills/blood）；用户拍板「第 1 名进 conductor 讨论」
 
@@ -31,3 +31,10 @@ blood test 的内环哲学：只跑选中测试及其可达面（reach-based sel
 - 改动 1 个 src 文件，工具输出的测试集覆盖所有直接+1-hop 受影响测试（人工抽查 3 例）。
 - 空集报错退出非 0。
 - 不改 indexer 边界（no-process 纪律）；若需 import 解析放 scripts/ 或新模块。
+
+## 裁决节（2026-12-25，T-75-ruling.md）
+
+- 完整 reach（import 图+传递闭包+fx 内建）：won't-fix。92% 文件全闭包 ≥50% 总测试（双方独立实测互证）；filter 不省编译（22-25s compile exe 主导）；信任错位风险（T-51 假绿变体）。
+- 降级做：scripts/select_tests.py ~90-120 行（pi2 形态 + pi1 三层兜底）：文件名 stem filter、强制全量清单（shared/、build.zig、main.zig、app/、>3 文件、删除/重命名、非字面量 import）、零命中 exit 2、执行包装 summary 计数校验、冷缓存默认。src/ 零改动。
+- 附带产出：本机全量挂点定位到 gateway/client.zig:2591（conductor 亲跑复现 4839/10225 卡死），另立 ISSUE-76；「command_runner 段挂起」旧表述证伪。
+- 双方 proposal 与裁决书存 .agents/tasks/T-75-discuss-a|b/ 与 T-75-ruling.md。
