@@ -1819,6 +1819,25 @@ fn runNonInteractiveWithDeps(
                 defer recovery.deinit(alloc);
                 return runSessionRecovery(alloc, deps, recovery);
             }
+            if (rest.len > 0 and std.mem.eql(u8, rest[0], "slim")) {
+                var slim_opts = parseSessionSlimArgs(
+                    alloc,
+                    rest[1..],
+                ) catch |err| {
+                    try writeUsageOrJsonError(
+                        alloc,
+                        cfg.command_catalog,
+                        deps,
+                        .session,
+                        "session",
+                        err,
+                        rest[1..],
+                    );
+                    return usage_failure;
+                };
+                defer slim_opts.deinit(alloc);
+                return runSessionSlim(alloc, deps, slim_opts);
+            }
 
             var opts = parseSessionDetailArgs(alloc, rest) catch |err| {
                 try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .session, "session", err, rest);
@@ -3271,6 +3290,44 @@ fn runSessionRecovery(alloc: Allocator, deps: RunDeps, recovery: SessionRecovery
     return writeSessionRecovery(alloc, deps, result, recovery.format);
 }
 
+/// `fx session slim` (ISSUE-77 plan A): a smaller copy of the newest
+/// compaction cycle. The source is never changed.
+fn runSessionSlim(alloc: Allocator, deps: RunDeps, opts: SessionSlimOptions) !RunResult {
+    var store = session_adapter.Store.openFromEnv(alloc) catch |err| {
+        try writeLookupFailure(alloc, deps, "session", session_adapter.commandError(err), opts.format);
+        return .handled_failure;
+    };
+    defer store.deinit(alloc);
+    var slimmed = session_adapter.slim(&store, alloc, opts.session_id) catch |err| {
+        if (err == error.NoCompaction) {
+            const message = try alloc.print("session {s} has no compaction yet; run /compact first", .{opts.session_id});
+            defer alloc.free(message);
+            if (opts.format == .json) {
+                try writeJsonCommandFailureCode(alloc, deps, "session", "NoCompaction", message);
+            } else {
+                try writeStderr(deps, "fx session: ");
+                try writeStderr(deps, message);
+                try writeStderr(deps, "\n");
+            }
+            return .handled_failure;
+        }
+        try writeLookupFailure(alloc, deps, "session", session_adapter.commandError(err), opts.format);
+        return .handled_failure;
+    };
+    defer slimmed.deinit(alloc);
+    const text = try (output_contracts.SessionSlimSnapshot{
+        .source_session_id = opts.session_id,
+        .slim_session_id = slimmed.id,
+        .history_len = slimmed.history_len,
+        .source_bytes = slimmed.source_bytes,
+        .slim_bytes = slimmed.slim_bytes,
+        .files_complete = slimmed.files_complete,
+    }).render(alloc, opts.format);
+    defer alloc.free(text);
+    try writeFormattedOutput(deps, text, opts.format);
+    return .handled_success;
+}
+
 fn writeLookupFailure(
     alloc: Allocator,
     deps: RunDeps,
@@ -3396,6 +3453,7 @@ fn commandFailureMessage(err: anyerror) ?[]const u8 {
         error.InvalidSessionDetailArgs,
         error.InvalidSessionMigrationArgs,
         error.InvalidSessionRecoveryArgs,
+        error.InvalidSessionSlimArgs,
         error.InvalidResumeArgs,
         error.InvalidUpgradeArgs,
         error.InvalidConfigArgs,
@@ -4065,9 +4123,12 @@ fn parseSessionSlimArgs(
     alloc: Allocator,
     args: []const [:0]const u8,
 ) !SessionSlimOptions {
-    _ = alloc;
-    _ = args;
-    return error.InvalidSessionSlimArgs;
+    const parsed = parseSessionTargetArgs(args) catch return error.InvalidSessionSlimArgs;
+    const target = parsed.target orelse return error.InvalidSessionSlimArgs;
+    return .{
+        .format = parsed.format,
+        .session_id = try alloc.dupe(u8, target),
+    };
 }
 
 fn parseResumeArgs(

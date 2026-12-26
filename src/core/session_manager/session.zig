@@ -383,8 +383,12 @@ pub const Session = struct {
         const ts = session.timestamp();
         switch (session.phase) {
             .held => if (session.import) try session.holdImport(bodies, ts) else {
-                // Nothing exists on disk yet, so no blob can be referenced.
-                if (hasBlobRefs(bodies)) return error.InvalidTransition;
+                // A blob may be referenced only when it was staged before
+                // this first turn (`putBlobStaged`); the publish carries it.
+                if (hasBlobRefs(bodies)) {
+                    const staged = session.staged orelse return error.InvalidTransition;
+                    try session.checkBlobRefsIn(staged, bodies);
+                }
                 if (!hasTurnStart(bodies)) {
                     try session.hold(bodies, ts);
                 } else {
@@ -635,7 +639,15 @@ pub const Session = struct {
     /// again costs one stat.
     pub fn putBlob(session: *Session, bytes: []const u8) AppendError![schema.blob_hash_len]u8 {
         if (bytes.len > max_blob_bytes) return error.TooLarge;
-        return session.storeBlob(.{ .bytes = bytes });
+        return session.storeBlob(.{ .bytes = bytes }, false);
+    }
+
+    /// A blob stored before the first turn of a host session: staged in
+    /// `.tmp/{id}` without publishing, as an import stages its own (D59).
+    /// The first turn's publish carries it; no turn number is spent.
+    pub fn putBlobStaged(session: *Session, bytes: []const u8) AppendError![schema.blob_hash_len]u8 {
+        if (bytes.len > max_blob_bytes) return error.TooLarge;
+        return session.storeBlob(.{ .bytes = bytes }, true);
     }
 
     /// As `putBlob`, for the first `len` bytes of `file`, an open file
@@ -643,7 +655,7 @@ pub const Session = struct {
     /// copied in chunks, so the body is never whole in memory (D44).
     pub fn putBlobFile(session: *Session, file: std.Io.File, len: u64) AppendError![schema.blob_hash_len]u8 {
         if (len > max_blob_bytes) return error.TooLarge;
-        return session.storeBlob(.{ .file = .{ .file = file, .len = len } });
+        return session.storeBlob(.{ .file = .{ .file = file, .len = len } }, false);
     }
 
     const BlobSource = union(enum) {
@@ -653,7 +665,7 @@ pub const Session = struct {
 
     const blob_copy_chunk_bytes = 256 * 1024;
 
-    fn storeBlob(session: *Session, source: BlobSource) AppendError![schema.blob_hash_len]u8 {
+    fn storeBlob(session: *Session, source: BlobSource, allow_staged: bool) AppendError![schema.blob_hash_len]u8 {
         const env = session.env;
         const s = env.s;
         const io = s.io;
@@ -663,8 +675,10 @@ pub const Session = struct {
             defer session.mutex.unlock(io);
             switch (session.phase) {
                 .live => |live| break :blk s.openDir(live.dir, "blobs") catch |io_err| return storage.ioFault(io_err),
-                // An import stages its blobs before its one publish (D59).
-                .held => if (session.import) break :blk try session.stagedBlobs() else return error.InvalidTransition,
+                // An import stages its blobs before its one publish
+                // (D59); a host's first-turn blob stages the same way
+                // through `putBlobStaged`, without spending a turn.
+                .held => if (session.import or allow_staged) break :blk try session.stagedBlobs() else return error.InvalidTransition,
                 .failed => return session.fault orelse error.Io,
                 .closed => return error.SessionClosed,
             }
@@ -1865,6 +1879,247 @@ fn copyFolded(session: *Session, copied: []const u8, fork_seq: u64) AppendError!
     }
     // The fork owns no children spawned before its fork point.
     std.debug.assert(session.state.children.items.len == 0);
+}
+
+pub const SlimOptions = struct {
+    source: []const u8,
+    workspace: ?[]const u8 = null,
+    host: schema.Host = .ask,
+};
+
+pub const SlimError = OpenError || error{NoCompaction};
+
+/// Where a slim copy begins (ISSUE-77 plan A): the newest `compacted`
+/// line, the first turn it kept, and the blobs the newest `set` of each
+/// key refers to, whose values ride in the copy's snapshot.
+const SlimPoint = struct {
+    compacted_offset: u64,
+    compacted_seq: u64,
+    keep_from_turn: ?u64,
+    workspace: []const u8,
+    created_ms: u64,
+    updated_ms: u64,
+    setting_blobs: std.ArrayList([]const u8) = .empty,
+};
+
+/// A new root session that keeps only the source's newest compaction
+/// cycle (ISSUE-77 plan A): line 1, one snapshot of the source's folded
+/// state, then the retained lines from the newest `compacted` line's
+/// first kept turn, with only the blobs those lines and the folded
+/// settings reference. The source is read without its lock and never
+/// changed. A source with no `compacted` line is `error.NoCompaction`,
+/// leaving nothing behind.
+pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
+    const s = env.s;
+    const gpa = env.gpa;
+    if (!schema.validId(options.source)) return error.NotFound;
+    const src_dir = s.openDir(env.root, options.source) catch |err| return notFoundOr(err);
+    defer s.closeDir(src_dir);
+    const src = s.openFile(src_dir, "log.jsonl", .read_only) catch |err| return switch (err) {
+        error.NotFound => error.Corrupt,
+        else => |io_err| storage.ioFault(io_err),
+    };
+    defer s.closeFile(src);
+    const len = s.length(src) catch |io_err| return storage.ioFault(io_err);
+    const end = log_mod.lastLineEnd(s, src, len) catch return error.Corrupt;
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const point = try findSlimPoint(env, src, end, arena);
+    const start_off = if (point.keep_from_turn) |turn|
+        try findSlimTurnStart(env, src, point.compacted_offset, turn)
+    else
+        point.compacted_offset;
+
+    var damaged_at: u64 = 0;
+    var loaded = try loadFolded(env, &arena_state, src, end, &damaged_at);
+    defer loaded.deinit(gpa);
+    if (loaded.identity.role != .root) return error.ChildSession;
+    loaded.state.compaction_offset = null;
+    loaded.state.last_compaction_seq = null;
+    loaded.state.open_turn = null;
+    loaded.state.clearChildren(gpa);
+    loaded.state.last_seq = 2;
+    loaded.state.clean_exit = false;
+
+    // A slim copy is an independent root: no fork origin, so no copied
+    // line is ever skipped by the fork_seq rule.
+    const session = try openNew(env, .{
+        .workspace = options.workspace orelse point.workspace,
+        .host = options.host,
+        .forked_from = null,
+    });
+    errdefer session.abandon();
+    // A failure before the publish leaves no `.tmp/{id}` behind.
+    var published = false;
+    errdefer if (!published) discardStaging(env, session.identity.id) catch {};
+    session.state.deinit(gpa);
+    session.state = loaded.state;
+    loaded.identity.deinit(gpa);
+    loaded.state = .{};
+    loaded.identity = .{ .id = &.{}, .workspace = &.{}, .role = .root, .host = options.host };
+
+    session.batch.clearRetainingCapacity();
+    session.bounds.clearRetainingCapacity();
+    session.created_ms = point.created_ms;
+    session.frameMarked(1, point.created_ms, .{ .session_created = session.identity.created() }) catch |err| return slimError(err);
+    {
+        var encoded: std.ArrayList(u8) = .empty;
+        defer encoded.deinit(gpa);
+        try fold.encodeState(gpa, &encoded, &session.state);
+        session.frameMarked(2, point.created_ms, .{ .snapshot = .{
+            .covers_seq = 2,
+            .state = encoded.items,
+            .compaction_offset = null,
+        } }) catch |err| return slimError(err);
+    }
+
+    // Every blob the copy will reference: the retained lines' own, plus
+    // the newest setting lines' (their values ride in the snapshot).
+    var refs: std.array_hash_map.String(void) = .empty;
+    defer refs.deinit(gpa);
+    for (point.setting_blobs.items) |hash| try refs.put(gpa, hash, {});
+    var reader = log_mod.ForwardReader.init(gpa, s, src, start_off, end, null);
+    defer reader.deinit();
+    var line_arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer line_arena_state.deinit();
+    var updated_ms = point.updated_ms;
+    while (reader.next() catch |err| return mapRead(err)) |line| {
+        // Each body is parsed in its own reset arena: the reader reuses
+        // its buffer, so nothing parsed may point into an earlier line.
+        _ = line_arena_state.reset(.retain_capacity);
+        const line_arena = line_arena_state.allocator();
+        const kind = line.header.kind orelse continue;
+        switch (kind) {
+            // Settings and the store ride in the snapshot; children and
+            // earlier compactions are not inherited; a snapshot caches
+            // offsets that no longer name anything here.
+            .snapshot, .closed, .set, .codemode_store, .child_spawned, .child_finished, .session_created => continue,
+            .compacted => if (line.offset != point.compacted_offset) continue,
+            else => {},
+        }
+        const body = schema.parseBody(line_arena, kind, line.body()) catch return error.Corrupt;
+        const seq = session.state.last_seq + 1;
+        const offset = session.batch.items.len;
+        // frameMarked encodes the body into the batch at once, so the
+        // reader may reuse its buffer for the next line.
+        session.frameMarked(seq, line.header.ts_ms, body) catch |err| return slimError(err);
+        try fold.apply(gpa, &session.state, 0, .{ .seq = seq, .offset = offset, .body = body });
+        for (body.blobRefs()) |hash| {
+            const owned = try arena.dupe(u8, hash);
+            try refs.put(gpa, owned, {});
+        }
+        updated_ms = line.header.ts_ms;
+    }
+    // The newest compacted line was copied, so the fold named it here.
+    std.debug.assert(session.state.compaction_offset != null and session.state.last_compaction_seq != null);
+    session.updated_ms = @max(updated_ms, point.created_ms);
+
+    // Link only the referenced blobs before the publish; a missing one
+    // damages the source, and no copy that names it may become visible.
+    const src_blobs = s.openDir(src_dir, "blobs") catch |err| switch (err) {
+        error.NotFound => null,
+        else => |io_err| return storage.ioFault(io_err),
+    };
+    defer if (src_blobs) |b| s.closeDir(b);
+    const staged = session.stagedBlobs() catch |err| return slimError(err);
+    defer s.closeDir(staged);
+    for (refs.keys()) |hash| {
+        if (!schema.validBlobHash(hash)) return error.Corrupt;
+        const source = src_blobs orelse return error.Corrupt;
+        _ = s.stat(source, hash) catch return error.Corrupt;
+        s.link(source, hash, staged, hash) catch |err| switch (err) {
+            error.AlreadyExists => {},
+            error.NoSpace => return error.NoSpaceLeft,
+            else => copyBlob(env, source, staged, hash) catch |copy_err| return slimError(copy_err),
+        };
+    }
+    s.syncDir(staged) catch |io_err| return storage.ioFault(io_err);
+
+    const live = session.stage(null) catch |err| return slimError(err);
+    published = true;
+    session.phase = .{ .live = live };
+    session.wrote(session.updated_ms);
+    session.written_seq.store(s.io, session.state.last_seq);
+    session.setSyncFile(live.log.file, session.state.last_seq);
+    session.batch.clearRetainingCapacity();
+    session.bounds.clearRetainingCapacity();
+    return session;
+}
+
+fn slimError(err: AppendError) SlimError {
+    return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        // Copied lines were checked on read; anything else is an I/O failure.
+        error.InvalidTransition, error.SessionClosed, error.TooLarge => error.Io,
+        else => |io_err| storage.ioFault(io_err),
+    };
+}
+
+/// Pass 1 of a slim: the newest `compacted` line, its `keep_from_turn`,
+/// and the blobs of the newest `set` line of each key (D47, D50).
+fn findSlimPoint(env: *const Env, src: storage.File, end: u64, arena: std.mem.Allocator) SlimError!SlimPoint {
+    const gpa = env.gpa;
+    var reader = log_mod.ForwardReader.init(gpa, env.s, src, 0, end, 1);
+    defer reader.deinit();
+    const line1 = (reader.next() catch |err| return mapRead(err)) orelse return error.Corrupt;
+    if (line1.header.kind != .session_created) return error.Corrupt;
+    const created = schema.parseBody(arena, .session_created, line1.body()) catch return error.Corrupt;
+    if (created.session_created.role != .root) return error.ChildSession;
+    var point: SlimPoint = .{
+        .compacted_offset = 0,
+        .compacted_seq = 0,
+        .keep_from_turn = null,
+        .workspace = created.session_created.workspace,
+        .created_ms = line1.header.ts_ms,
+        .updated_ms = line1.header.ts_ms,
+    };
+    const key_count = @typeInfo(schema.SetKey).@"enum".field_names.len;
+    var setting_blobs: [key_count][]const []const u8 = @splat(&.{});
+    var found = false;
+    while (reader.next() catch |err| return mapRead(err)) |line| {
+        point.updated_ms = line.header.ts_ms;
+        const kind = line.header.kind orelse continue;
+        switch (kind) {
+            .compacted => {
+                const body = schema.parseBody(arena, .compacted, line.body()) catch return error.Corrupt;
+                const Keep = struct { keep_from_turn: ?u64 = null };
+                const data = std.json.parseFromSliceLeaky(Keep, arena, body.compacted.data, .{ .ignore_unknown_fields = true }) catch return error.Corrupt;
+                point.compacted_offset = line.offset;
+                point.compacted_seq = line.header.seq;
+                point.keep_from_turn = data.keep_from_turn;
+                found = true;
+            },
+            .set => {
+                const body = schema.parseBody(arena, .set, line.body()) catch return error.Corrupt;
+                setting_blobs[@backingInt(body.set.key)] = body.set.blobs;
+            },
+            else => {},
+        }
+    }
+    if (!found) return error.NoCompaction;
+    for (setting_blobs) |blobs| {
+        for (blobs) |hash| try point.setting_blobs.append(arena, hash);
+    }
+    return point;
+}
+
+/// The `turn_started` of `turn` at or before the newest `compacted` line,
+/// read backward like the adapter's `findTurnStart` (D87): a turn the
+/// compaction splits shows whole in the copy.
+fn findSlimTurnStart(env: *const Env, src: storage.File, compacted_offset: u64, turn: u64) SlimError!u64 {
+    var arena_state = std.heap.ArenaAllocator.init(env.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var reader = log_mod.BackwardReader.init(env.gpa, env.s, src, compacted_offset);
+    defer reader.deinit();
+    while (reader.next() catch |err| return mapRead(err)) |line| {
+        if (line.header.kind != .turn_started) continue;
+        const body = schema.parseBody(arena, .turn_started, line.body()) catch return error.Corrupt;
+        if (body.turn_started.turn == turn) return line.offset;
+    }
+    return error.Corrupt;
 }
 
 pub const DeleteError = error{ NotFound, Busy, OutOfMemory } || storage.IoFault;

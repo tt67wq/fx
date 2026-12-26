@@ -353,19 +353,28 @@ pub const Manager = struct {
         return session;
     }
 
-    /// The v1 conversion only (D8): a new session under an existing id,
-    /// whose batches keep their original times (`Session.appendAt`). Exists
-    /// if the id is taken now or was ever deleted.
     /// ISSUE-77 plan A: copy `source` into a smaller new root session that
     /// keeps the newest compaction summary, the retained turns, the folded
     /// settings and only the blobs those lines reference. The source is
-    /// never modified. Stub for TDD red; implemented in session.zig.
+    /// read without its lock and never changed; a source with no
+    /// compaction yet is `error.NoCompaction`.
     pub fn openSlim(m: *Manager, options: SlimOptions) OpenError!Session {
-        _ = m;
-        _ = options;
-        return error.NoCompaction;
+        try checkId(options.source);
+        if (options.workspace) |workspace| try checkText(workspace);
+        try ready(m);
+        const inner = try session_mod.openSlim(&m.env, .{
+            .source = options.source,
+            .workspace = options.workspace,
+            .host = options.host,
+        });
+        const session: Session = .{ .manager = m, .inner = inner };
+        session.updateIndexAs(.published);
+        return session;
     }
 
+    /// The v1 conversion only (D8): a new session under an existing id,
+    /// whose batches keep their original times (`Session.appendAt`). Exists
+    /// if the id is taken now or was ever deleted.
     pub fn openImport(m: *Manager, options: ImportOptions) OpenError!Session {
         try checkId(options.id);
         try checkText(options.workspace);
@@ -571,7 +580,14 @@ pub const Session = struct {
     }
 
     /// Stores a large body and returns its hash, once it is durable (D6).
+    /// A host session still held before its first turn stages the blob in
+    /// `.tmp/{id}` without publishing; its first turn carries it, so no
+    /// turn number is spent on a blob.
     pub fn putBlob(s: Session, bytes: []const u8) AppendError!BlobHash {
+        if (!s.import and s.inner.staysHeld(&.{})) {
+            try s.manager.ready();
+            return s.inner.putBlobStaged(bytes);
+        }
         return s.inner.putBlob(bytes);
     }
 
@@ -976,7 +992,7 @@ const api_tests = struct {
     }
 
     fn blobExists(f: *Fixture, id: []const u8, hash: *const BlobHash) !bool {
-        const p = try f.manager.blobPath(gpa, id, hash);
+        const p = try std.Io.Dir.path.join(gpa, &.{ f.root, id, "blobs", hash });
         defer gpa.free(p);
         _ = std.Io.Dir.cwd().statFile(io, p, .{}) catch |err| switch (err) {
             error.FileNotFound => return false,
@@ -1006,8 +1022,8 @@ const api_tests = struct {
         _ = try s.append(&.{ .turn_committed, .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"four\"}" } }, .turn_committed });
         _ = try s.append(&.{
             .{ .set = .{ .key = .title, .value = "\"Slim title\"" } },
-            .{ .codemode_store = "{\"set\":{\"k1\":\"v1\"}}" },
-            .{ .compacted = "{\"summary\":\"SUMMARY-TWO\",\"removed_turn_count\":3,\"compaction_count\":2,\"keep_from_turn\":null,\"keep_tool_steps\":0,\"keep_steering\":0}" },
+            .{ .codemode_store = "{\"set\":{\"k1\":\"v1\"},\"delete\":[]}" },
+            .{ .compacted = "{\"summary\":\"SUMMARY-TWO\",\"removed_turn_count\":3,\"compaction_count\":2,\"keep_from_turn\":3,\"keep_tool_steps\":0,\"keep_steering\":0}" },
         });
 
         const src_id = try gpa.dupe(u8, s.id());
@@ -1053,7 +1069,8 @@ const api_tests = struct {
         const slim = try f.manager.openSlim(.{ .source = sc.id() });
         slim.release();
         try sc.close();
-        sc.release();
+        // `defer sc.release()` still runs; the handle stays valid after a
+        // close, and release only frees it.
 
         // An uncompacted session returns NoCompaction and adds no session.
         const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });

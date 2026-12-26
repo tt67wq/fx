@@ -85,6 +85,7 @@ const session_subcommands = [_]command_specs.SubcommandDoc{
     .{ .usage = "last", .description = "Inspect the current workspace session" },
     .{ .usage = "resume [last|<id>]", .description = "Resume the latest workspace session or a session by id" },
     .{ .usage = "recover <id>", .description = "Copy a recoverable corrupt session into a new session" },
+    .{ .usage = "slim <id>", .description = "Copy the latest compaction of a session into a smaller new session" },
 };
 
 pub const session_options = [_]command_specs.OptionDoc{
@@ -330,7 +331,7 @@ pub const top_level_specs = [_]TopLevelSpec{
     .{
         .kind = .session,
         .token = "session",
-        .usage = "session <last|id>|--id <id> [--json] | session resume [last|<id>] | session recover <id>|--id <id> [--json]",
+        .usage = "session <last|id>|--id <id> [--json] | session resume [last|<id>] | session recover <id>|--id <id> [--json] | session slim <id> [--json]",
         .summary = "Inspect, resume, or recover saved sessions",
         .subcommands = &session_subcommands,
         .options = &session_options,
@@ -454,6 +455,7 @@ pub const top_level_help_groups = [_]TopLevelHelpGroup{
         .{ .kind = .session, .usage = "session <last|id>" },
         .{ .usage = "session resume [last|id]", .summary = "Resume the latest workspace session or a session by id" },
         .{ .usage = "session recover <id>", .summary = "Copy a recoverable corrupt session" },
+        .{ .usage = "session slim <id>", .summary = "Copy the latest compaction of a session into a smaller new session" },
     } },
     .{ .entries = &.{
         .{ .kind = .login, .usage = "login [vercel] [--api-key]", .summary = "Sign in to a model provider" },

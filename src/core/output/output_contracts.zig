@@ -1552,6 +1552,63 @@ pub const SessionRecoverySnapshot = struct {
     }
 };
 
+/// What `fx session slim` did (ISSUE-77 plan A): the smaller copy of a
+/// session's newest compaction cycle, with the bytes before and after.
+pub const SessionSlimSnapshot = struct {
+    source_session_id: []const u8,
+    slim_session_id: []const u8,
+    history_len: usize,
+    source_bytes: u64,
+    slim_bytes: u64,
+    files_complete: bool = true,
+
+    pub fn render(
+        self: SessionSlimSnapshot,
+        alloc: Allocator,
+        format: OutputFormat,
+    ) ![]u8 {
+        return switch (format) {
+            .text => self.renderText(alloc),
+            .json => self.renderJson(alloc),
+        };
+    }
+
+    pub fn renderText(
+        self: SessionSlimSnapshot,
+        alloc: Allocator,
+    ) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        try out.writer.print(
+            "[session slim] copied {s} to {s}\nhistory_turns: {d}\nsize_bytes: {d} -> {d}\n",
+            .{ self.source_session_id, self.slim_session_id, self.history_len, self.source_bytes, self.slim_bytes },
+        );
+        if (!self.files_complete) {
+            try out.writer.writeAll("warning: some side files could not be copied\n");
+        }
+        try out.writer.print("resume: fx --resume {s}\n", .{self.slim_session_id});
+        return try out.toOwnedSlice();
+    }
+
+    pub fn renderJson(
+        self: SessionSlimSnapshot,
+        alloc: Allocator,
+    ) ![]u8 {
+        var out: std.Io.Writer.Allocating = .init(alloc);
+        defer out.deinit();
+        try out.writer.writeAll("{\"kind\":\"session_slim\",\"source_session_id\":");
+        try std.json.Stringify.value(self.source_session_id, .{}, &out.writer);
+        try out.writer.writeAll(",\"slim_session_id\":");
+        try std.json.Stringify.value(self.slim_session_id, .{}, &out.writer);
+        try out.writer.print(
+            ",\"history_len\":{d},\"source_bytes\":{d},\"slim_bytes\":{d},\"files_complete\":{}",
+            .{ self.history_len, self.source_bytes, self.slim_bytes, self.files_complete },
+        );
+        try out.writer.writeByte('}');
+        return try out.toOwnedSlice();
+    }
+};
+
 /// What `fx sessions convert` did (D61): counts, then one line per session
 /// it skipped.
 pub const SessionConvertSnapshot = struct {
