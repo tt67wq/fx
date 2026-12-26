@@ -1876,9 +1876,8 @@ pub const SlimOptions = struct {
 pub const SlimError = OpenError || error{NoCompaction};
 
 /// Where a slim copy begins (ISSUE-77 plan A): the newest `compacted`
-/// line, the first turn it kept, and the setting blobs to carry: each
-/// plain key's newest line's, and every line's of the two map keys,
-/// whose references accumulate across generations and chunks (D47, D50).
+/// line, the first turn it kept, and each plain key's newest `set` line
+/// blobs. The two map keys carry only their final map's own closure.
 const SlimPoint = struct {
     compacted_offset: u64,
     compacted_seq: u64,
@@ -1888,8 +1887,6 @@ const SlimPoint = struct {
     updated_ms: u64,
     /// Newest `set` line's blobs per key, for the plain keys.
     setting_blobs: [@typeInfo(schema.SetKey).@"enum".field_names.len][]const []const u8 = @splat(&.{}),
-    /// Every `compaction_records` and `moved_files` line's blobs, united.
-    map_blobs: std.ArrayList([]const u8) = .empty,
 };
 
 /// A new root session that keeps only the source's newest compaction
@@ -1970,9 +1967,11 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
             var blobs: std.ArrayList([]const u8) = .empty;
             defer blobs.deinit(gpa);
             if (key == .compaction_records or key == .moved_files) {
-                // The value names a map blob whose entries name every record
-                // or moved body ever kept, across generations and chunks
-                // (D47, D50). Link the whole closure, not one set line's list.
+                // The value names a map blob whose entries name every
+                // record or moved body the final map keeps (D47, D50).
+                // Link exactly that closure: earlier generations' maps and
+                // records the final map dropped are dead weight, and the
+                // other map key's bodies are not this key's to carry.
                 const MapValue = struct { map: []const u8 };
                 const parsed = std.json.parseFromSliceLeaky(MapValue, arena, value, .{ .ignore_unknown_fields = true }) catch return error.Corrupt;
                 const map_hash = parsed.map;
@@ -1987,9 +1986,6 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
                 for (entries.map.values()) |hash| {
                     if (schema.validBlobHash(hash)) try blobs.append(gpa, hash);
                 }
-                // Earlier generations' maps and chunks' bodies live only
-                // in their own set lines; carry those references too.
-                try blobs.appendSlice(gpa, point.map_blobs.items);
             } else {
                 try blobs.appendSlice(gpa, point.setting_blobs[i]);
             }
@@ -2133,9 +2129,6 @@ fn findSlimPoint(env: *const Env, src: storage.File, end: u64, arena: std.mem.Al
             .set => {
                 const body = schema.parseBody(arena, .set, line.body()) catch return error.Corrupt;
                 point.setting_blobs[@backingInt(body.set.key)] = body.set.blobs;
-                if (body.set.key == .compaction_records or body.set.key == .moved_files) {
-                    try point.map_blobs.appendSlice(arena, body.set.blobs);
-                }
             },
             else => {},
         }

@@ -1110,7 +1110,7 @@ const api_tests = struct {
         src_resumed.release();
     }
 
-    test "session slim: settings map blobs across generations and chunks stay readable" {
+    test "session slim: settings map blobs keep exactly the final map closure" {
         var f: Fixture = undefined;
         try f.init();
         defer f.deinit();
@@ -1163,11 +1163,14 @@ const api_tests = struct {
         defer gpa.free(slim_id);
         slim.release();
 
-        // Every record and map the newest settings maps name stays readable.
-        for ([_]*const BlobHash{ &rec1, &rec2, &map1, &map2, &body1, &mv_map }) |hash| {
+        // Exactly the final maps' closures stay readable: both records the
+        // newest compaction map names, that map, and the moved closure.
+        for ([_]*const BlobHash{ &rec1, &rec2, &map2, &body1, &mv_map }) |hash| {
             const bytes = try f.manager.getBlob(gpa, slim_id, hash);
             gpa.free(bytes);
         }
+        // The superseded first-generation map is dead weight, not carried.
+        try testing.expectError(error.NotFound, f.manager.blobPath(gpa, slim_id, &map1));
         var st = try f.manager.peek(gpa, slim_id);
         defer st.deinit(gpa);
         try testing.expect(st.state.compaction_records != null);
