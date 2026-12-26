@@ -353,19 +353,28 @@ pub const Manager = struct {
         return session;
     }
 
-    /// The v1 conversion only (D8): a new session under an existing id,
-    /// whose batches keep their original times (`Session.appendAt`). Exists
-    /// if the id is taken now or was ever deleted.
     /// ISSUE-77 plan A: copy `source` into a smaller new root session that
     /// keeps the newest compaction summary, the retained turns, the folded
     /// settings and only the blobs those lines reference. The source is
-    /// never modified. Stub for TDD red; implemented in session.zig.
+    /// read without its lock and never changed; a source with no
+    /// compaction yet is `error.NoCompaction`.
     pub fn openSlim(m: *Manager, options: SlimOptions) OpenError!Session {
-        _ = m;
-        _ = options;
-        return error.NoCompaction;
+        try checkId(options.source);
+        if (options.workspace) |workspace| try checkText(workspace);
+        try ready(m);
+        const inner = try session_mod.openSlim(&m.env, .{
+            .source = options.source,
+            .workspace = options.workspace,
+            .host = options.host,
+        });
+        const session: Session = .{ .manager = m, .inner = inner };
+        session.updateIndexAs(.published);
+        return session;
     }
 
+    /// The v1 conversion only (D8): a new session under an existing id,
+    /// whose batches keep their original times (`Session.appendAt`). Exists
+    /// if the id is taken now or was ever deleted.
     pub fn openImport(m: *Manager, options: ImportOptions) OpenError!Session {
         try checkId(options.id);
         try checkText(options.workspace);
@@ -976,7 +985,7 @@ const api_tests = struct {
     }
 
     fn blobExists(f: *Fixture, id: []const u8, hash: *const BlobHash) !bool {
-        const p = try f.manager.blobPath(gpa, id, hash);
+        const p = try std.Io.Dir.path.join(gpa, &.{ f.root, id, "blobs", hash });
         defer gpa.free(p);
         _ = std.Io.Dir.cwd().statFile(io, p, .{}) catch |err| switch (err) {
             error.FileNotFound => return false,
@@ -992,10 +1001,12 @@ const api_tests = struct {
         const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
         defer s.release();
 
-        // Turn 1 carries a big blob that compaction drops.
+        // Turn 1 carries a big blob that compaction drops. The turn opens
+        // first so the session is published and its folder holds the blob.
+        _ = try s.append(&.{.turn_started});
         const dropped = try s.putBlob("OLD-BLOB-PAYLOAD-XXXX");
         var refs_d = [_][]const u8{&dropped};
-        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "tool_result", .data = "{\"tool\":\"old1\"}", .blobs = &refs_d } }, .turn_committed });
+        _ = try s.append(&.{ .{ .item = .{ .type = "tool_result", .data = "{\"tool\":\"old1\"}", .blobs = &refs_d } }, .turn_committed });
         _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"old2\"}" } }, .turn_committed });
 
         // Turn 3 stays open across the compaction; its turn_started precedes the compacted line.
@@ -1006,8 +1017,8 @@ const api_tests = struct {
         _ = try s.append(&.{ .turn_committed, .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"four\"}" } }, .turn_committed });
         _ = try s.append(&.{
             .{ .set = .{ .key = .title, .value = "\"Slim title\"" } },
-            .{ .codemode_store = "{\"set\":{\"k1\":\"v1\"}}" },
-            .{ .compacted = "{\"summary\":\"SUMMARY-TWO\",\"removed_turn_count\":3,\"compaction_count\":2,\"keep_from_turn\":null,\"keep_tool_steps\":0,\"keep_steering\":0}" },
+            .{ .codemode_store = "{\"set\":{\"k1\":\"v1\"},\"delete\":[]}" },
+            .{ .compacted = "{\"summary\":\"SUMMARY-TWO\",\"removed_turn_count\":3,\"compaction_count\":2,\"keep_from_turn\":3,\"keep_tool_steps\":0,\"keep_steering\":0}" },
         });
 
         const src_id = try gpa.dupe(u8, s.id());
@@ -1053,7 +1064,8 @@ const api_tests = struct {
         const slim = try f.manager.openSlim(.{ .source = sc.id() });
         slim.release();
         try sc.close();
-        sc.release();
+        // `defer sc.release()` still runs; the handle stays valid after a
+        // close, and release only frees it.
 
         // An uncompacted session returns NoCompaction and adds no session.
         const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
@@ -1096,6 +1108,117 @@ const api_tests = struct {
         try s.close();
         const src_resumed = try f.manager.openResume(.{ .target = .{ .id = src_id }, .workspace = "/w", .host = .app });
         src_resumed.release();
+    }
+
+    test "session slim: settings map blobs keep exactly the final map closure" {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer s.release();
+        _ = try s.append(&.{.turn_started});
+
+        // Two generations of compaction_records: each set line lists only
+        // its own new record plus the new map (D50), while the newest map
+        // names every record ever kept.
+        const rec1 = try s.putBlob("RECORD-GEN-ONE");
+        var map1_buf: [128]u8 = undefined;
+        const map1_json = try std.mem.print(&map1_buf, "{{\"tool-results/a\":\"{s}\"}}", .{rec1});
+        const map1 = try s.putBlob(map1_json);
+        var value1_buf: [96]u8 = undefined;
+        const value1 = try std.mem.print(&value1_buf, "{{\"map\":\"{s}\"}}", .{map1});
+        var refs1 = [_][]const u8{ &rec1, &map1 };
+        _ = try s.append(&.{.{ .set = .{ .key = .compaction_records, .value = value1, .blobs = &refs1 } }});
+
+        const rec2 = try s.putBlob("RECORD-GEN-TWO");
+        var map2_buf: [220]u8 = undefined;
+        const map2_json = try std.mem.print(&map2_buf, "{{\"tool-results/a\":\"{s}\",\"tool-results/b\":\"{s}\"}}", .{ rec1, rec2 });
+        const map2 = try s.putBlob(map2_json);
+        var value2_buf: [96]u8 = undefined;
+        const value2 = try std.mem.print(&value2_buf, "{{\"map\":\"{s}\"}}", .{map2});
+        // The second generation lists only its own addition and the map.
+        var refs2 = [_][]const u8{ &rec2, &map2 };
+        _ = try s.append(&.{.{ .set = .{ .key = .compaction_records, .value = value2, .blobs = &refs2 } }});
+
+        // moved_files split over two set lines with the same value: the
+        // first chunk holds a body blob the last chunk never names (D47).
+        const body1 = try s.putBlob("MOVED-BODY-CHUNK-ONE");
+        var mv_map_buf: [128]u8 = undefined;
+        const mv_map_json = try std.mem.print(&mv_map_buf, "{{\"tool-results/x\":\"{s}\"}}", .{body1});
+        const mv_map = try s.putBlob(mv_map_json);
+        var mv_value_buf: [96]u8 = undefined;
+        const mv_value = try std.mem.print(&mv_value_buf, "{{\"map\":\"{s}\"}}", .{mv_map});
+        var chunk1 = [_][]const u8{&body1};
+        _ = try s.append(&.{.{ .set = .{ .key = .moved_files, .value = mv_value, .blobs = &chunk1 } }});
+        var chunk2 = [_][]const u8{&mv_map};
+        _ = try s.append(&.{.{ .set = .{ .key = .moved_files, .value = mv_value, .blobs = &chunk2 } }});
+
+        _ = try s.append(&.{ .turn_committed, .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"kept\"}" } }, .turn_committed });
+        _ = try s.append(&.{.{ .compacted = "{\"summary\":\"S\",\"removed_turn_count\":1,\"compaction_count\":1,\"keep_from_turn\":2,\"keep_tool_steps\":0,\"keep_steering\":0}" }});
+        const src_id = try gpa.dupe(u8, s.id());
+        defer gpa.free(src_id);
+
+        const slim = try f.manager.openSlim(.{ .source = src_id });
+        const slim_id = try gpa.dupe(u8, slim.id());
+        defer gpa.free(slim_id);
+        slim.release();
+
+        // Exactly the final maps' closures stay readable: both records the
+        // newest compaction map names, that map, and the moved closure.
+        for ([_]*const BlobHash{ &rec1, &rec2, &map2, &body1, &mv_map }) |hash| {
+            const bytes = try f.manager.getBlob(gpa, slim_id, hash);
+            gpa.free(bytes);
+        }
+        // The superseded first-generation map is dead weight, not carried.
+        try testing.expectError(error.NotFound, f.manager.blobPath(gpa, slim_id, &map1));
+        var st = try f.manager.peek(gpa, slim_id);
+        defer st.deinit(gpa);
+        try testing.expect(st.state.compaction_records != null);
+        try testing.expect(std.mem.find(u8, st.state.compaction_records.?, &map2) != null);
+        try testing.expect(st.state.moved_files != null);
+        try testing.expect(std.mem.find(u8, st.state.moved_files.?, &mv_map) != null);
+    }
+
+    test "session slim: verify clean copy keeps settings and store equal to the source" {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer s.release();
+        _ = try s.append(&.{
+            .{ .set = .{ .key = .title, .value = "\"Verify title\"" } },
+            .{ .set = .{ .key = .prefs, .value = "{\"model\":\"m\"}" } },
+            .{ .set = .{ .key = .workspace, .value = "\"/w2\"" } },
+            .{ .codemode_store = "{\"set\":{\"k1\":\"v1\"},\"delete\":[]}" },
+        });
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"one\"}" } }, .turn_committed });
+        _ = try s.append(&.{.{ .compacted = "{\"summary\":\"S\",\"removed_turn_count\":1,\"compaction_count\":1,\"keep_from_turn\":null,\"keep_tool_steps\":0,\"keep_steering\":0}" }});
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"two\"}" } }, .turn_committed });
+        const src_id = try gpa.dupe(u8, s.id());
+        defer gpa.free(src_id);
+
+        const slim = try f.manager.openSlim(.{ .source = src_id });
+        const slim_id = try gpa.dupe(u8, slim.id());
+        defer gpa.free(slim_id);
+        slim.release();
+
+        const verified = try f.manager.verify(slim_id);
+        try testing.expectEqual(@as(u64, 0), verified.bad_snapshots);
+        try testing.expectEqual(@as(u64, 0), verified.bad_blobs);
+        try testing.expectEqual(@as(?u64, null), verified.damaged_at);
+
+        // Resume in the workspace the settings name, so the open's
+        // workspace repair has nothing to move before the comparison.
+        const resumed = try f.manager.openResume(.{ .target = .{ .id = slim_id }, .workspace = "/w2", .host = .app });
+        defer resumed.release();
+        var got = try resumed.state(gpa);
+        defer got.deinit(gpa);
+        var src_st = try s.state(gpa);
+        defer src_st.deinit(gpa);
+        try testing.expectEqualStrings(src_st.title.?, got.title.?);
+        try testing.expectEqualStrings(src_st.prefs.?, got.prefs.?);
+        try testing.expectEqualStrings(src_st.workspace.?, got.workspace.?);
+        try testing.expectEqualStrings(src_st.codemode_store.?, got.codemode_store.?);
     }
 
     test "init touches nothing on disk" {

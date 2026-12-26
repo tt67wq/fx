@@ -3480,3 +3480,107 @@ for (const exit of GRID_EXITS) {
     define(`fault grid: a session ${exit}, entered by ${entry}, under every fault`, () => gridRow(exit, entry), TIMEOUT * 10);
   }
 }
+
+/// A session's bytes on disk: log.jsonl plus every blob file, the measure
+/// `fx session slim` reports before and after.
+function sessionDiskBytes(fixture: Fixture, id: string): number {
+  const dir = join(storeRoot(fixture.home), id);
+  let total = statSync(join(dir, "log.jsonl")).size;
+  const blobs = join(dir, "blobs");
+  if (existsSync(blobs)) {
+    for (const name of readdirSync(blobs)) total += statSync(join(blobs, name)).size;
+  }
+  return total;
+}
+
+test("fx session slim copies the newest compaction into a smaller session, refuses an uncompacted one, and the copy resumes", async () => {
+  const fixture = createFixture("fx-v2-slim-");
+  const model = "fixture/slim";
+  const originalUser = "Keep the slim contract unchanged.";
+  const assistant = "SLIM_VERIFIED=91\n" +
+    Array.from({ length: 14_000 }, (_, n) => `Slim reference ${n}: group ${n % 17}, historical data, not new completed work.\n`).join("") +
+    "SLIM_PENDING=resume-check\n";
+  let phase: "seed" | "continue" = "seed";
+  const gateway = startDynamicFakeGateway((body: string) => {
+    if (body.includes("Write the compaction notes")) return fakeGatewayFinalText("none");
+    return fakeGatewayFinalText(phase === "seed" ? assistant : "SLIM_CONTINUED_FROM_SUMMARY");
+  }, { models: [{ id: model, type: "language", tags: ["tool-use"], context_window: 128_000, max_tokens: 8192 }] });
+  const slimEnv = { ...env(fixture, gateway), FX_MODEL: model, FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models` };
+  const run = (args: string[], stdin?: string) =>
+    runFx(["ask", "--json", ...args], { cwd: fixture.workspace, env: slimEnv, stdin, timeoutMs: TIMEOUT });
+  try {
+    // An uncompacted session refuses the slim with a clear error and
+    // creates nothing.
+    // The uncompacted session runs on the default fake gateway (its own
+    // model list, no compaction); the slim session uses the custom
+    // small-context model below.
+    const plainGateway = startFakeGateway([fakeGatewayFinalText("PLAIN_UNCOMPACTED")]);
+    let plainId: string;
+    try {
+      const plain = await ask(fixture, plainGateway, ["A short uncompacted question."]);
+      expect(plain.code).toBe(0);
+      expect(plain.stderr).toBe("");
+      plainId = JSON.parse(plain.stdout).session_id;
+    } finally {
+      plainGateway.stop();
+    }
+    const refused = await command(fixture, gateway, ["session", "slim", plainId!, "--json"]);
+    expect(refused.code).not.toBe(0);
+    expect(JSON.parse(refused.stdout).code).toBe("NoCompaction");
+    const refusedText = await command(fixture, gateway, ["session", "slim", plainId!]);
+    expect(refusedText.code).not.toBe(0);
+    expect(refusedText.stderr).toContain("has no compaction yet");
+
+    // A long turn compacts on the next request; the compacted session
+    // slims into a smaller copy that resumes from the summary.
+    const seed = await run([], originalUser);
+    expect(seed.code).toBe(0);
+    expect(seed.stderr).toBe("");
+    const id: string = JSON.parse(seed.stdout).session_id;
+    phase = "continue";
+    const continued = await run(["--resume", id, "Continue the saved slim task."]);
+    expect(continued.code).toBe(0);
+    expect(continued.stderr).toBe("");
+    const compactions = (logLines(fixture.home, id) as any[]).filter((line) => line.kind === "compacted");
+    expect(compactions.length).toBeGreaterThan(0);
+    const sourceBytesBefore = sessionDiskBytes(fixture, id);
+    const sourceLogBefore = readFileSync(join(storeRoot(fixture.home), id, "log.jsonl"));
+
+    const result = await runFx(["session", "slim", id, "--json"], { cwd: fixture.workspace, env: slimEnv, timeoutMs: TIMEOUT });
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    const slimmed = JSON.parse(result.stdout);
+    expect(slimmed.kind).toBe("session_slim");
+    const copy: string = slimmed.slim_session_id;
+    expect(copy.length).toBeGreaterThan(0);
+    expect(copy).not.toBe(id);
+    expect(slimmed.source_session_id).toBe(id);
+    expect(slimmed.slim_bytes).toBeLessThan(slimmed.source_bytes);
+    expect(sessionDiskBytes(fixture, copy)).toBeLessThan(sourceBytesBefore);
+    // The source is untouched, byte for byte.
+    expect(readFileSync(join(storeRoot(fixture.home), id, "log.jsonl"))).toEqual(sourceLogBefore);
+    expectWholeLog(fixture, copy);
+
+    // Text output names both ids, the byte counts, and the resume command.
+    const text = await runFx(["session", "slim", id], { cwd: fixture.workspace, env: slimEnv, timeoutMs: TIMEOUT });
+    expect(text.code).toBe(0);
+    expect(text.stdout).toContain(`[session slim] copied ${id} to `);
+    expect(text.stdout).toContain("history_turns: ");
+    expect(text.stdout).toContain("size_bytes: ");
+    expect(text.stdout).toContain("resume: fx --resume ");
+    const textCopy = /resume: fx --resume (\S+)/.exec(text.stdout)![1]!;
+
+    // The copy resumes from the summary: the model sees the compacted
+    // memory, not the long turn it replaced.
+    const resumed = await run(["--resume", copy, "Continue after the slim copy."]);
+    expect(resumed.code).toBe(0);
+    expect(JSON.parse(resumed.stdout).output).toBe("SLIM_CONTINUED_FROM_SUMMARY");
+    const sent = gateway.requests.at(-1)!.body;
+    expect(sent).toContain("SLIM_VERIFIED=91");
+    expect(sent).not.toContain("Slim reference 7000:");
+    expectNoV1Sessions(fixture);
+  } finally {
+    gateway.stop();
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+}, 120_000);

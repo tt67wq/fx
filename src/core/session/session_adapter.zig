@@ -658,10 +658,63 @@ pub const Slimmed = struct {
 /// `id` into a smaller new root session, keeping only referenced blobs.
 /// The source session is never modified. Caller owns the result.
 pub fn slim(store: *Store, alloc: Allocator, id: []const u8) !Slimmed {
-    _ = store;
-    _ = alloc;
-    _ = id;
-    return error.NoCompaction;
+    var scratch = std.heap.ArenaAllocator.init(alloc);
+    defer scratch.deinit();
+    const sa = scratch.allocator();
+    // Line 1 names the session's kind and workspace, as `recover` reads it.
+    var first = store.manager.read(sa, id, .start, .forward, 1) catch |err| return switch (err) {
+        error.NotFound, error.InvalidArgument => error.SessionNotFound,
+        else => err,
+    };
+    defer first.deinit();
+    if (first.entries.len == 0) return error.SessionNotFound;
+    const created = switch (first.entries[0].body orelse return error.InvalidSessionFormat) {
+        .session_created => |value| value,
+        else => return error.InvalidSessionFormat,
+    };
+    if (created.role != .root) return error.SessionNotFound;
+    const source_bytes = try sessionDiskBytes(store, sa, id);
+    var copy = store.manager.openSlim(.{ .source = id, .workspace = created.workspace, .host = .ask }) catch |err| return switch (err) {
+        error.NotFound, error.ChildSession => error.SessionNotFound,
+        else => err,
+    };
+    defer copy.release();
+    // The copy must restore before it is reported: the same summary and
+    // retained turns the source resumes with.
+    var restored = try restoreFrom(.{ .store = store, .id = copy.id(), .handle = copy }, alloc, sa, try copy.state(sa), null);
+    defer restored.deinit(alloc);
+    const copy_id = try alloc.dupe(u8, copy.id());
+    errdefer alloc.free(copy_id);
+    copy.close() catch |err| debug_trace.logf("session", "event=sessions_v2_slim_close_failed session={s} err={s}", .{ copy_id, @errorName(err) });
+    const slim_bytes = try sessionDiskBytes(store, sa, copy_id);
+    return .{
+        .id = copy_id,
+        .history_len = restored.history.len,
+        .source_bytes = source_bytes,
+        .slim_bytes = slim_bytes,
+        .files_complete = store.copyFiles(id, copy_id),
+    };
+}
+
+/// A session's bytes on disk: its log plus every blob file, the measure
+/// `fx session slim` reports before and after.
+fn sessionDiskBytes(store: *Store, sa: Allocator, id: []const u8) !u64 {
+    const io = io_mod.getIo();
+    const dir_path = try std.Io.Dir.path.join(sa, &.{ store.manager.root_path, id });
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var total = (try dir.statFile(io, "log.jsonl", .{})).size;
+    var blobs = dir.openDir(io, "blobs", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => return total,
+        else => return err,
+    };
+    defer blobs.close(io);
+    var it = blobs.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        total += (try blobs.statFile(io, entry.name, .{})).size;
+    }
+    return total;
 }
 
 /// `fx session recover` on a session only v1 holds (D64). Caller owns the
