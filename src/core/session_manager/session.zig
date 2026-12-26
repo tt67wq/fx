@@ -1876,8 +1876,9 @@ pub const SlimOptions = struct {
 pub const SlimError = OpenError || error{NoCompaction};
 
 /// Where a slim copy begins (ISSUE-77 plan A): the newest `compacted`
-/// line, the first turn it kept, and the blobs the newest `set` of each
-/// key refers to, whose values ride in the copy's snapshot.
+/// line, the first turn it kept, and the setting blobs to carry: each
+/// plain key's newest line's, and every line's of the two map keys,
+/// whose references accumulate across generations and chunks (D47, D50).
 const SlimPoint = struct {
     compacted_offset: u64,
     compacted_seq: u64,
@@ -1885,16 +1886,21 @@ const SlimPoint = struct {
     workspace: []const u8,
     created_ms: u64,
     updated_ms: u64,
-    setting_blobs: std.ArrayList([]const u8) = .empty,
+    /// Newest `set` line's blobs per key, for the plain keys.
+    setting_blobs: [@typeInfo(schema.SetKey).@"enum".field_names.len][]const []const u8 = @splat(&.{}),
+    /// Every `compaction_records` and `moved_files` line's blobs, united.
+    map_blobs: std.ArrayList([]const u8) = .empty,
 };
 
 /// A new root session that keeps only the source's newest compaction
-/// cycle (ISSUE-77 plan A): line 1, one snapshot of the source's folded
-/// state, then the retained lines from the newest `compacted` line's
-/// first kept turn, with only the blobs those lines and the folded
-/// settings reference. The source is read without its lock and never
-/// changed. A source with no `compacted` line is `error.NoCompaction`,
-/// leaving nothing behind.
+/// cycle (ISSUE-77 plan A): line 1, one reissued `set` line per folded
+/// setting and one merged `codemode_store` line, then the retained lines
+/// from the newest `compacted` line's first kept turn, with only the
+/// blobs those lines reference. No snapshot is written, so the copy's
+/// fold from line 1 equals its memory state and `verifySession` stays
+/// clean. The source is read without its lock and never changed. A
+/// source with no `compacted` line is `error.NoCompaction`, leaving
+/// nothing behind.
 pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
     const s = env.s;
     const gpa = env.gpa;
@@ -1922,17 +1928,6 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
     var loaded = try loadFolded(env, &arena_state, src, end, &damaged_at);
     defer loaded.deinit(gpa);
     if (loaded.identity.role != .root) return error.ChildSession;
-    loaded.state.compaction_offset = null;
-    loaded.state.last_compaction_seq = null;
-    loaded.state.open_turn = null;
-    // The retained lines recount the turns they hold; the source's totals
-    // would double them. `last_turn` stays, so new turns continue its count.
-    loaded.state.committed = 0;
-    loaded.state.interrupted = 0;
-    loaded.state.last_interrupted = null;
-    loaded.state.clearChildren(gpa);
-    loaded.state.last_seq = 2;
-    loaded.state.clean_exit = false;
 
     // A slim copy is an independent root: no fork origin, so no copied
     // line is ever skipped by the fork_seq rule.
@@ -1945,32 +1940,73 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
     // A failure before the publish leaves no `.tmp/{id}` behind.
     var published = false;
     errdefer if (!published) discardStaging(env, session.identity.id) catch {};
-    session.state.deinit(gpa);
-    session.state = loaded.state;
-    loaded.identity.deinit(gpa);
-    loaded.state = .{};
-    loaded.identity = .{ .id = &.{}, .workspace = &.{}, .role = .root, .host = options.host };
+    // The copy folds from an empty state, exactly as a reader of its log
+    // will: only `last_turn` carries over, so new turns continue the
+    // source's count even when the retained tail holds no turn_started.
+    session.state.last_turn = loaded.state.last_turn;
 
     session.batch.clearRetainingCapacity();
     session.bounds.clearRetainingCapacity();
     session.created_ms = point.created_ms;
     session.frameMarked(1, point.created_ms, .{ .session_created = session.identity.created() }) catch |err| return slimError(err);
-    {
-        var encoded: std.ArrayList(u8) = .empty;
-        defer encoded.deinit(gpa);
-        try fold.encodeState(gpa, &encoded, &session.state);
-        session.frameMarked(2, point.created_ms, .{ .snapshot = .{
-            .covers_seq = 2,
-            .state = encoded.items,
-            .compaction_offset = null,
-        } }) catch |err| return slimError(err);
-    }
+    session.state.last_seq = 1;
 
-    // Every blob the copy will reference: the retained lines' own, plus
-    // the newest setting lines' (their values ride in the snapshot).
+    // Every blob a written line references, settings included.
     var refs: std.array_hash_map.String(void) = .empty;
     defer refs.deinit(gpa);
-    for (point.setting_blobs.items) |hash| try refs.put(gpa, hash, {});
+
+    const src_blobs = s.openDir(src_dir, "blobs") catch |err| switch (err) {
+        error.NotFound => null,
+        else => |io_err| return storage.ioFault(io_err),
+    };
+    defer if (src_blobs) |b| s.closeDir(b);
+
+    // Reissue each folded setting as its own `set` line, so the copy's
+    // settings arrive through lines a reader folds, not a snapshot whose
+    // state a fold at its position could never reach.
+    inline for (@typeInfo(schema.SetKey).@"enum".field_names, 0..) |name, i| {
+        if (@field(loaded.state, name)) |value| {
+            const key: schema.SetKey = @fromBackingInt(i);
+            var blobs: std.ArrayList([]const u8) = .empty;
+            defer blobs.deinit(gpa);
+            if (key == .compaction_records or key == .moved_files) {
+                // The value names a map blob whose entries name every record
+                // or moved body ever kept, across generations and chunks
+                // (D47, D50). Link the whole closure, not one set line's list.
+                const MapValue = struct { map: []const u8 };
+                const parsed = std.json.parseFromSliceLeaky(MapValue, arena, value, .{ .ignore_unknown_fields = true }) catch return error.Corrupt;
+                const map_hash = parsed.map;
+                if (!schema.validBlobHash(map_hash)) return error.Corrupt;
+                const map_bytes = readBlob(env, arena, options.source, map_hash) catch |err| return switch (err) {
+                    error.NotFound, error.Corrupt => error.Corrupt,
+                    error.OutOfMemory => error.OutOfMemory,
+                    else => |io_err| io_err,
+                };
+                const entries = std.json.parseFromSliceLeaky(std.json.ArrayHashMap([]const u8), arena, map_bytes, .{}) catch return error.Corrupt;
+                try blobs.append(gpa, map_hash);
+                for (entries.map.values()) |hash| {
+                    if (schema.validBlobHash(hash)) try blobs.append(gpa, hash);
+                }
+                // Earlier generations' maps and chunks' bodies live only
+                // in their own set lines; carry those references too.
+                try blobs.appendSlice(gpa, point.map_blobs.items);
+            } else {
+                try blobs.appendSlice(gpa, point.setting_blobs[i]);
+            }
+            try slimWriteLine(session, &refs, arena, point.created_ms, .{ .set = .{
+                .key = key,
+                .value = value,
+                .blobs = blobs.items,
+            } });
+        }
+    }
+    if (loaded.state.codemode_store) |store_json| {
+        // The folded store is one JSON object; a codemode_store line's
+        // data is a set/delete batch, so reissue it as one merged set.
+        if (!isJsonObjectBytes(arena, store_json)) return error.Corrupt;
+        const data = try arena.print("{{\"set\":{s},\"delete\":[]}}", .{store_json});
+        try slimWriteLine(session, &refs, arena, point.created_ms, .{ .codemode_store = .{ .data = data } });
+    }
     var reader = log_mod.ForwardReader.init(gpa, s, src, start_off, end, null);
     defer reader.deinit();
     var line_arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -1991,16 +2027,9 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
             else => {},
         }
         const body = schema.parseBody(line_arena, kind, line.body()) catch return error.Corrupt;
-        const seq = session.state.last_seq + 1;
-        const offset = session.batch.items.len;
         // frameMarked encodes the body into the batch at once, so the
         // reader may reuse its buffer for the next line.
-        session.frameMarked(seq, line.header.ts_ms, body) catch |err| return slimError(err);
-        try fold.apply(gpa, &session.state, 0, .{ .seq = seq, .offset = offset, .body = body });
-        for (body.blobRefs()) |hash| {
-            const owned = try arena.dupe(u8, hash);
-            try refs.put(gpa, owned, {});
-        }
+        try slimWriteLine(session, &refs, arena, line.header.ts_ms, body);
         updated_ms = line.header.ts_ms;
     }
     // The newest compacted line was copied, so the fold named it here.
@@ -2009,11 +2038,6 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
 
     // Link only the referenced blobs before the publish; a missing one
     // damages the source, and no copy that names it may become visible.
-    const src_blobs = s.openDir(src_dir, "blobs") catch |err| switch (err) {
-        error.NotFound => null,
-        else => |io_err| return storage.ioFault(io_err),
-    };
-    defer if (src_blobs) |b| s.closeDir(b);
     const staged = session.stagedBlobs() catch |err| return slimError(err);
     defer s.closeDir(staged);
     for (refs.keys()) |hash| {
@@ -2039,6 +2063,33 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
     return session;
 }
 
+/// Frames one line of the copy at the next seq, folds it, and collects
+/// its blob references, so every written line's blobs reach the linker.
+fn slimWriteLine(
+    session: *Session,
+    refs: *std.array_hash_map.String(void),
+    arena: std.mem.Allocator,
+    ts: u64,
+    body: schema.Body,
+) SlimError!void {
+    const gpa = session.env.gpa;
+    const seq = session.state.last_seq + 1;
+    const offset = session.batch.items.len;
+    session.frameMarked(seq, ts, body) catch |err| return slimError(err);
+    try fold.apply(gpa, &session.state, 0, .{ .seq = seq, .offset = offset, .body = body });
+    for (body.blobRefs()) |hash| {
+        const owned = try arena.dupe(u8, hash);
+        try refs.put(gpa, owned, {});
+    }
+}
+
+/// Whether `bytes` is one JSON object, as the folded codemode store must
+/// be before it is reissued as a merged set batch.
+fn isJsonObjectBytes(arena: std.mem.Allocator, bytes: []const u8) bool {
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{}) catch return false;
+    return parsed == .object;
+}
+
 fn slimError(err: AppendError) SlimError {
     return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
@@ -2048,8 +2099,7 @@ fn slimError(err: AppendError) SlimError {
     };
 }
 
-/// Pass 1 of a slim: the newest `compacted` line, its `keep_from_turn`,
-/// and the blobs of the newest `set` line of each key (D47, D50).
+/// Pass 1 of a slim: the newest `compacted` line and its `keep_from_turn`.
 fn findSlimPoint(env: *const Env, src: storage.File, end: u64, arena: std.mem.Allocator) SlimError!SlimPoint {
     const gpa = env.gpa;
     var reader = log_mod.ForwardReader.init(gpa, env.s, src, 0, end, 1);
@@ -2066,8 +2116,6 @@ fn findSlimPoint(env: *const Env, src: storage.File, end: u64, arena: std.mem.Al
         .created_ms = line1.header.ts_ms,
         .updated_ms = line1.header.ts_ms,
     };
-    const key_count = @typeInfo(schema.SetKey).@"enum".field_names.len;
-    var setting_blobs: [key_count][]const []const u8 = @splat(&.{});
     var found = false;
     while (reader.next() catch |err| return mapRead(err)) |line| {
         point.updated_ms = line.header.ts_ms;
@@ -2084,15 +2132,15 @@ fn findSlimPoint(env: *const Env, src: storage.File, end: u64, arena: std.mem.Al
             },
             .set => {
                 const body = schema.parseBody(arena, .set, line.body()) catch return error.Corrupt;
-                setting_blobs[@backingInt(body.set.key)] = body.set.blobs;
+                point.setting_blobs[@backingInt(body.set.key)] = body.set.blobs;
+                if (body.set.key == .compaction_records or body.set.key == .moved_files) {
+                    try point.map_blobs.appendSlice(arena, body.set.blobs);
+                }
             },
             else => {},
         }
     }
     if (!found) return error.NoCompaction;
-    for (setting_blobs) |blobs| {
-        for (blobs) |hash| try point.setting_blobs.append(arena, hash);
-    }
     return point;
 }
 

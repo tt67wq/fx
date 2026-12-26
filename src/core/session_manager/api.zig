@@ -1110,6 +1110,114 @@ const api_tests = struct {
         src_resumed.release();
     }
 
+    test "session slim: settings map blobs across generations and chunks stay readable" {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer s.release();
+        _ = try s.append(&.{.turn_started});
+
+        // Two generations of compaction_records: each set line lists only
+        // its own new record plus the new map (D50), while the newest map
+        // names every record ever kept.
+        const rec1 = try s.putBlob("RECORD-GEN-ONE");
+        var map1_buf: [128]u8 = undefined;
+        const map1_json = try std.mem.print(&map1_buf, "{{\"tool-results/a\":\"{s}\"}}", .{rec1});
+        const map1 = try s.putBlob(map1_json);
+        var value1_buf: [96]u8 = undefined;
+        const value1 = try std.mem.print(&value1_buf, "{{\"map\":\"{s}\"}}", .{map1});
+        var refs1 = [_][]const u8{ &rec1, &map1 };
+        _ = try s.append(&.{.{ .set = .{ .key = .compaction_records, .value = value1, .blobs = &refs1 } }});
+
+        const rec2 = try s.putBlob("RECORD-GEN-TWO");
+        var map2_buf: [220]u8 = undefined;
+        const map2_json = try std.mem.print(&map2_buf, "{{\"tool-results/a\":\"{s}\",\"tool-results/b\":\"{s}\"}}", .{ rec1, rec2 });
+        const map2 = try s.putBlob(map2_json);
+        var value2_buf: [96]u8 = undefined;
+        const value2 = try std.mem.print(&value2_buf, "{{\"map\":\"{s}\"}}", .{map2});
+        // The second generation lists only its own addition and the map.
+        var refs2 = [_][]const u8{ &rec2, &map2 };
+        _ = try s.append(&.{.{ .set = .{ .key = .compaction_records, .value = value2, .blobs = &refs2 } }});
+
+        // moved_files split over two set lines with the same value: the
+        // first chunk holds a body blob the last chunk never names (D47).
+        const body1 = try s.putBlob("MOVED-BODY-CHUNK-ONE");
+        var mv_map_buf: [128]u8 = undefined;
+        const mv_map_json = try std.mem.print(&mv_map_buf, "{{\"tool-results/x\":\"{s}\"}}", .{body1});
+        const mv_map = try s.putBlob(mv_map_json);
+        var mv_value_buf: [96]u8 = undefined;
+        const mv_value = try std.mem.print(&mv_value_buf, "{{\"map\":\"{s}\"}}", .{mv_map});
+        var chunk1 = [_][]const u8{&body1};
+        _ = try s.append(&.{.{ .set = .{ .key = .moved_files, .value = mv_value, .blobs = &chunk1 } }});
+        var chunk2 = [_][]const u8{&mv_map};
+        _ = try s.append(&.{.{ .set = .{ .key = .moved_files, .value = mv_value, .blobs = &chunk2 } }});
+
+        _ = try s.append(&.{ .turn_committed, .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"kept\"}" } }, .turn_committed });
+        _ = try s.append(&.{.{ .compacted = "{\"summary\":\"S\",\"removed_turn_count\":1,\"compaction_count\":1,\"keep_from_turn\":2,\"keep_tool_steps\":0,\"keep_steering\":0}" }});
+        const src_id = try gpa.dupe(u8, s.id());
+        defer gpa.free(src_id);
+
+        const slim = try f.manager.openSlim(.{ .source = src_id });
+        const slim_id = try gpa.dupe(u8, slim.id());
+        defer gpa.free(slim_id);
+        slim.release();
+
+        // Every record and map the newest settings maps name stays readable.
+        for ([_]*const BlobHash{ &rec1, &rec2, &map1, &map2, &body1, &mv_map }) |hash| {
+            const bytes = try f.manager.getBlob(gpa, slim_id, hash);
+            gpa.free(bytes);
+        }
+        var st = try f.manager.peek(gpa, slim_id);
+        defer st.deinit(gpa);
+        try testing.expect(st.state.compaction_records != null);
+        try testing.expect(std.mem.find(u8, st.state.compaction_records.?, &map2) != null);
+        try testing.expect(st.state.moved_files != null);
+        try testing.expect(std.mem.find(u8, st.state.moved_files.?, &mv_map) != null);
+    }
+
+    test "session slim: verify clean copy keeps settings and store equal to the source" {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer s.release();
+        _ = try s.append(&.{
+            .{ .set = .{ .key = .title, .value = "\"Verify title\"" } },
+            .{ .set = .{ .key = .prefs, .value = "{\"model\":\"m\"}" } },
+            .{ .set = .{ .key = .workspace, .value = "\"/w2\"" } },
+            .{ .codemode_store = "{\"set\":{\"k1\":\"v1\"},\"delete\":[]}" },
+        });
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"one\"}" } }, .turn_committed });
+        _ = try s.append(&.{.{ .compacted = "{\"summary\":\"S\",\"removed_turn_count\":1,\"compaction_count\":1,\"keep_from_turn\":null,\"keep_tool_steps\":0,\"keep_steering\":0}" }});
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"two\"}" } }, .turn_committed });
+        const src_id = try gpa.dupe(u8, s.id());
+        defer gpa.free(src_id);
+
+        const slim = try f.manager.openSlim(.{ .source = src_id });
+        const slim_id = try gpa.dupe(u8, slim.id());
+        defer gpa.free(slim_id);
+        slim.release();
+
+        const verified = try f.manager.verify(slim_id);
+        try testing.expectEqual(@as(u64, 0), verified.bad_snapshots);
+        try testing.expectEqual(@as(u64, 0), verified.bad_blobs);
+        try testing.expectEqual(@as(?u64, null), verified.damaged_at);
+
+        // Resume in the workspace the settings name, so the open's
+        // workspace repair has nothing to move before the comparison.
+        const resumed = try f.manager.openResume(.{ .target = .{ .id = slim_id }, .workspace = "/w2", .host = .app });
+        defer resumed.release();
+        var got = try resumed.state(gpa);
+        defer got.deinit(gpa);
+        var src_st = try s.state(gpa);
+        defer src_st.deinit(gpa);
+        try testing.expectEqualStrings(src_st.title.?, got.title.?);
+        try testing.expectEqualStrings(src_st.prefs.?, got.prefs.?);
+        try testing.expectEqualStrings(src_st.workspace.?, got.workspace.?);
+        try testing.expectEqualStrings(src_st.codemode_store.?, got.codemode_store.?);
+    }
+
     test "init touches nothing on disk" {
         var f: Fixture = undefined;
         try f.init();
