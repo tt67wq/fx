@@ -1960,7 +1960,7 @@ const App = struct {
         if (self.codemode_engine_gate) |engine| return engine;
         const root = if (self.workspace_root.len == 0) "." else self.workspace_root;
         const engine: tool_runtime.CodemodeEngine = blk: {
-            var settings = config_runtime.loadMergedSettings(self.alloc, root) catch break :blk .js;
+            var settings = config_runtime.loadMergedSettings(self.alloc, root) catch break :blk .lua;
             defer settings.deinit(self.alloc);
             break :blk config_runtime.codemodeEngine(&settings);
         };
@@ -5450,8 +5450,6 @@ test {
     _ = @import("tools/web/fetch.zig");
     _ = @import("tools/web/http_fetch.zig");
     _ = @import("tools/filesystem/read_file.zig");
-    _ = @import("tools/codemode/fuzz.zig");
-    _ = @import("tools/codemode/host.zig");
     _ = @import("tools/codemode/lua_host_tests.zig");
     _ = @import("tools/codemode/lua_discovery_tests.zig");
     _ = @import("tools/session/read_tool_result.zig");

@@ -1,6 +1,6 @@
 const std = @import("std");
 const io_mod = @import("../../core/shared/io.zig");
-const host_mod = @import("host.zig");
+const lua_host = @import("lua_host.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -210,8 +210,6 @@ pub fn SandboxFor(comptime HostType: type) type {
     };
 }
 
-pub const Sandbox = SandboxFor(host_mod.Host);
+pub const Sandbox = SandboxFor(lua_host.Host);
 
-test {
-    _ = @import("sandbox_tests.zig");
-}
+test {}

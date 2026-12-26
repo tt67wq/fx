@@ -1196,7 +1196,7 @@ const AskContext = struct {
     fn codemodeEngine(self: *AskContext) tool_runtime.CodemodeEngine {
         if (self.codemode_engine_gate) |engine| return engine;
         const engine: tool_runtime.CodemodeEngine = blk: {
-            var settings = config_runtime.loadMergedSettings(self.alloc, self.workspace_root) catch break :blk .js;
+            var settings = config_runtime.loadMergedSettings(self.alloc, self.workspace_root) catch break :blk .lua;
             defer settings.deinit(self.alloc);
             break :blk config_runtime.codemodeEngine(&settings);
         };

@@ -10,9 +10,9 @@ import {
   startDynamicFakeGateway,
 } from "./tmux-helpers";
 
-// ISSUE-72 Phase B: experimental.codemode_engine selects the sandbox engine.
-// The Lua engine runs a sync tools.call script end to end through the real
-// binary; the default (js) engine still runs an async script unchanged.
+// ISSUE-72 / all-in Lua: Lua is the only and default codemode engine.
+// Omitting experimental.codemode_engine or setting it to "lua" runs Lua;
+// setting it to the removed "js" engine fails configuration loading.
 
 const TIMEOUT = 30_000;
 const roots: string[] = [];
@@ -100,20 +100,20 @@ test("the lua engine runs a sync tools.call script end to end", async () => {
   expect(result.stdout).toContain("LUA_ENGINE_DONE");
 }, 90000);
 
-test("the default engine still runs an async js script", async () => {
+test("the default engine is lua and runs a sync script", async () => {
   const root = createRoot(null);
   const script =
-    'const r = await tools.read_file({ path: "probe.txt" });\n' +
-    'text(r);\n1;';
+    'local r = tools.call("read_file", { path = "probe.txt" })\n' +
+    'text(r)\nreturn 1';
   let step = 0;
   const gateway = startDynamicFakeGateway((body: string) => {
     switch (step++) {
       case 0:
-        return fakeGatewayToolCall("js-1", "codemode", { script });
+        return fakeGatewayToolCall("lua-def-1", "codemode", { script });
       case 1: {
-        const output = toolResultOutput(body, "js-1");
+        const output = toolResultOutput(body, "lua-def-1");
         expect(output).toContain("ENGINE-PROBE-BODY");
-        return fakeGatewayFinalText("JS_ENGINE_DONE");
+        return fakeGatewayFinalText("LUA_DEFAULT_DONE");
       }
       default:
         return new Response("unexpected request", { status: 500 });
@@ -121,9 +121,19 @@ test("the default engine still runs an async js script", async () => {
   });
   gateways.push(gateway);
   const result = await runFx(
-    ["ask", "--quiet", "--json", "run the js engine test"],
+    ["ask", "--quiet", "--json", "run the default lua engine test"],
     { cwd: root.workspace, env: gatewayEnv(root, gateway), timeoutMs: TIMEOUT },
   );
   expect(result.code, "stderr: " + result.stderr.slice(0, 400)).toBe(0);
-  expect(result.stdout).toContain("JS_ENGINE_DONE");
+  expect(result.stdout).toContain("LUA_DEFAULT_DONE");
 }, 90000);
+
+test("configuring the removed js engine fails configuration loading", async () => {
+  const root = createRoot("js");
+  const result = await runFx(
+    ["models"],
+    { cwd: root.workspace, env: { HOME: root.home, NO_COLOR: "1" }, timeoutMs: TIMEOUT },
+  );
+  expect(result.code).not.toBe(0);
+  expect(result.stderr + result.stdout).toContain("InvalidProfileConfiguration");
+}, 60000);

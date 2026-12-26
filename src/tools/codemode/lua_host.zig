@@ -16,6 +16,13 @@ const json_decode = @import("../../core/shared/json_decode.zig");
 // header (vendor/lua/fx_lua.h) into this module.
 const c = @import("lua");
 
+pub const default_timeout_ms: u64 = 30_000;
+pub const default_capture_buffer_bytes: usize = 1024 * 1024;
+pub const min_options_timeout_ms: u64 = 1_000;
+pub const max_options_timeout_ms: u64 = 300_000;
+pub const max_options_output_tokens: u64 = 262_144;
+pub const options_output_floor_bytes: usize = 1_024;
+
 const Allocator = std.mem.Allocator;
 
 pub const Options = struct {

@@ -179,7 +179,7 @@ pub const Context = struct {
     /// experimental.codemode_python. Null keeps the bridge default python3.
     codemode_python: ?[]const u8 = null,
     /// Interpreter codemode runs scripts on, from experimental.codemode_engine.
-    codemode_engine: CodemodeEngine = .js,
+    codemode_engine: CodemodeEngine = .lua,
     subagent_host: ?*subagent_tool_host.Runtime = null,
     subagent_caller_id: ?[]const u8 = null,
     permission_mode: PermissionMode,
@@ -1448,7 +1448,7 @@ pub const CodemodeHostState = struct {
     /// Whether this call's sandbox forwards the registry-derived face
     /// rather than the shipped four names.
     derived_surface: bool = false,
-    engine: CodemodeEngine = .js,
+    engine: CodemodeEngine = .lua,
     runtime: Context,
     script_call: ToolCall,
     /// Counts nested tool calls a codemode script made through the bridge;
@@ -8986,13 +8986,13 @@ test "codemode host state carries the engine from Context" {
     defer rt.deinit(std.testing.allocator);
 
     var ctx = rt.context();
-    try std.testing.expectEqual(CodemodeEngine.js, ctx.codemode_engine);
+    try std.testing.expectEqual(CodemodeEngine.lua, ctx.codemode_engine);
     const js_host = CodemodeHostState{
         .runtime = ctx,
         .script_call = .{ .id = "c-js", .name = "codemode", .arguments_json = "{}" },
         .engine = ctx.codemode_engine,
     };
-    try std.testing.expectEqual(CodemodeEngine.js, js_host.engine);
+    try std.testing.expectEqual(CodemodeEngine.lua, js_host.engine);
 
     ctx.codemode_engine = .lua;
     const lua_engine_host = CodemodeHostState{

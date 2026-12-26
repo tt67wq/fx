@@ -7,7 +7,7 @@ const Host = lua_host.Host;
 const Allocator = std.mem.Allocator;
 
 // T-72 phase B contract (conductor-written red tests). The Lua host grows the
-// discovery face host.zig already ships: tools.list(), searchTools(query,
+// discovery face lua_host.zig ships: tools.list(), searchTools(query,
 // {limit=N}), describeTool(name), text(s). The sandbox becomes generic over
 // the host type so codemode_tool can pick the engine. Do not weaken any
 // assertion; the phase A tests in lua_host_tests.zig stay byte-identical.

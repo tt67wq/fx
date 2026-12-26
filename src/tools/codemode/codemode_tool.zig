@@ -1,7 +1,6 @@
 const std = @import("std");
 const sandbox_mod = @import("sandbox.zig");
 const bridge = @import("bridge.zig");
-const host_mod = @import("host.zig");
 const lua_host = @import("lua_host.zig");
 const sort_utils = @import("../../core/shared/sort_utils.zig");
 const io_mod = @import("../../core/shared/io.zig");
@@ -20,8 +19,8 @@ const Allocator = std.mem.Allocator;
 /// Typed input for the built-in codemode tool.
 pub const Input = struct {
     script: []u8,
-    effective_timeout_ms: usize = host_mod.default_timeout_ms,
-    effective_output_buffer_bytes: usize = host_mod.default_capture_buffer_bytes,
+    effective_timeout_ms: usize = lua_host.default_timeout_ms,
+    effective_output_buffer_bytes: usize = lua_host.default_capture_buffer_bytes,
     /// ISSUE-23a: whether the script declared timeout_ms in its @options
     /// header, so the timeout failure headline can name the budget source.
     timeout_from_options: bool = false,
@@ -45,7 +44,7 @@ pub fn decode(ctx: tool_dispatch.DispatchContext, args_json: []const u8) tool_di
 
     var options_violation: OptionsViolation = .{};
     const script_options = parseScriptOptions(script, &options_violation) catch |err| switch (err) {
-        error.Malformed => return .{ .failure = try ctx.allocator.dupe(u8, "codemode @options header is malformed. The first non-empty line must be `// @options: {\"timeout_ms\": N, \"max_output_tokens\": N}` holding valid JSON; unknown fields are ignored.") },
+        error.Malformed => return .{ .failure = try ctx.allocator.dupe(u8, "codemode @options header is malformed. The first non-empty line must be `-- @options: {\"timeout_ms\": N, \"max_output_tokens\": N}` holding valid JSON; unknown fields are ignored.") },
         error.OutOfRange => return .{ .failure = try optionsOutOfRangeMessage(ctx.allocator, &options_violation) },
     };
     const effective = effectiveScriptOptions(script_options);
@@ -116,7 +115,7 @@ fn appendFailureOutputHead(out: *std.ArrayList(u8), allocator: Allocator, bytes:
 fn formatFailureBody(
     allocator: Allocator,
     headline: []const u8,
-    partial: ?host_mod.PartialOutput,
+    partial: ?lua_host.PartialOutput,
     nested_calls: []const tool_runtime.NestedCallRecord,
     nested_overflow: bool,
     last_output: tool_runtime.NestedOutputExcerpt,
@@ -166,7 +165,7 @@ fn formatFailureBody(
 fn failureBody(
     allocator: Allocator,
     headline: []u8,
-    partial: host_mod.PartialOutput,
+    partial: lua_host.PartialOutput,
     nested_calls: []const tool_runtime.NestedCallRecord,
     nested_overflow: bool,
     last_output: tool_runtime.NestedOutputExcerpt,
@@ -305,12 +304,11 @@ pub fn call(ctx: tool_dispatch.DispatchContext, erased: tool_dispatch.ToolInput)
     };
     const input = erased.as(Input);
     return switch (state.engine) {
-        .js => runOnEngine(host_mod.Host, ctx, state, input),
         .lua => runOnEngine(lua_host.Host, ctx, state, input),
     };
 }
 
-fn hostPartialOutput(p: anytype) host_mod.PartialOutput {
+fn hostPartialOutput(p: anytype) lua_host.PartialOutput {
     return .{
         .text = p.text,
         .console = p.console,
@@ -391,7 +389,7 @@ fn runOnEngine(
             defer ctx.allocator.free(partial.text);
             defer ctx.allocator.free(partial.console);
             const engine_stage = sandbox.host.lastExceptionStage();
-            const stage: host_mod.ErrorStage = if (engine_stage == .compile) .compile else .runtime;
+            const stage: lua_host.ErrorStage = if (engine_stage == .compile) .compile else .runtime;
             const headline = try scriptErrorHeadline(
                 ctx.allocator,
                 sandbox.host.lastExceptionMessage(),
@@ -504,8 +502,8 @@ test "failure body without output or calls matches the plain one-liner" {
 /// moment, so a Cancelled race only costs precision, never a crash.
 fn timeoutHeadline(alloc: Allocator, elapsed_ms: i64, budget_ms: usize, from_options: bool) Allocator.Error![]u8 {
     return alloc.print(
-        "codemode script failed: Timeout after {d}ms (budget {d}ms, from {s}); raise it with // @options: {{\"timeout_ms\": N}} on the first script line, max {d}; for a wait or a long command, end this script; in your next turn call the top-level shell tool with action=interact on the running session (interact is not available inside codemode) instead of sleeping in a loop",
-        .{ @max(elapsed_ms, 0), budget_ms, if (from_options) "@options" else "default", host_mod.max_options_timeout_ms },
+        "codemode script failed: Timeout after {d}ms (budget {d}ms, from {s}); raise it with -- @options: {{\"timeout_ms\": N}} on the first script line, max {d}; for a wait or a long command, end this script; in your next turn call the top-level shell tool with action=interact on the running session (interact is not available inside codemode) instead of sleeping in a loop",
+        .{ @max(elapsed_ms, 0), budget_ms, if (from_options) "@options" else "default", lua_host.max_options_timeout_ms },
     );
 }
 
@@ -517,7 +515,7 @@ test "timeout headline names elapsed, budget, source, the cap, and the poll fix 
     defer std.testing.allocator.free(headline);
     try std.testing.expectEqualStrings(
         "codemode script failed: Timeout after 30123ms (budget 30000ms, from default); " ++
-            "raise it with // @options: {\"timeout_ms\": N} on the first script line, max 300000; " ++
+            "raise it with -- @options: {\"timeout_ms\": N} on the first script line, max 300000; " ++
             "for a wait or a long command, end this script; in your next turn call the top-level shell tool " ++
             "with action=interact on the running session (interact is not available inside codemode) instead of sleeping in a loop",
         headline,
@@ -529,7 +527,7 @@ test "timeout headline pins the @options source verbatim" {
     defer std.testing.allocator.free(headline);
     try std.testing.expectEqualStrings(
         "codemode script failed: Timeout after 5012ms (budget 5000ms, from @options); " ++
-            "raise it with // @options: {\"timeout_ms\": N} on the first script line, max 300000; " ++
+            "raise it with -- @options: {\"timeout_ms\": N} on the first script line, max 300000; " ++
             "for a wait or a long command, end this script; in your next turn call the top-level shell tool " ++
             "with action=interact on the running session (interact is not available inside codemode) instead of sleeping in a loop",
         headline,
@@ -598,11 +596,11 @@ test "failure body shows the last nested output right after the headline" {
     excerpt.duration_ms = 31496;
     const text = try std.testing.allocator.dupe(u8, "found 3 files");
     defer std.testing.allocator.free(text);
-    const body = try formatFailureBody(std.testing.allocator, "codemode script failed: Timeout after 31496ms (budget 30000ms, from default); raise it with // @options: {\"timeout_ms\": N} on the first script line, max 300000; for a wait or a long command, end this script; in your next turn call the top-level shell tool with action=interact on the running session (interact is not available inside codemode) instead of sleeping in a loop", .{ .text = text, .console = "" }, &.{}, false, excerpt);
+    const body = try formatFailureBody(std.testing.allocator, "codemode script failed: Timeout after 31496ms (budget 30000ms, from default); raise it with -- @options: {\"timeout_ms\": N} on the first script line, max 300000; for a wait or a long command, end this script; in your next turn call the top-level shell tool with action=interact on the running session (interact is not available inside codemode) instead of sleeping in a loop", .{ .text = text, .console = "" }, &.{}, false, excerpt);
     defer std.testing.allocator.free(body);
     try std.testing.expectEqualStrings(
         "codemode script failed: Timeout after 31496ms (budget 30000ms, from default); " ++
-            "raise it with // @options: {\"timeout_ms\": N} on the first script line, max 300000; " ++
+            "raise it with -- @options: {\"timeout_ms\": N} on the first script line, max 300000; " ++
             "for a wait or a long command, end this script; in your next turn call the top-level shell tool " ++
             "with action=interact on the running session (interact is not available inside codemode) instead of sleeping in a loop\n" ++
             "\n" ++
@@ -914,7 +912,7 @@ test "externalized success result keeps the head summary visible" {
 
 // ISSUE-10: script-level @options budget. The header is the first
 // non-empty line comment; parsing and clamping are pure so the bounds are
-// unit-tested. The bound constants live in host.zig.
+// unit-tested. The bound constants live in lua_host.zig.
 const options_header_prefix = "// @options:";
 const lua_options_header_prefix = "-- @options:";
 
@@ -998,7 +996,7 @@ fn parseOptionsHeader(
         }
     }
     if (options.timeout_ms) |timeout_ms| {
-        if (timeout_ms < host_mod.min_options_timeout_ms or timeout_ms > host_mod.max_options_timeout_ms) {
+        if (timeout_ms < lua_host.min_options_timeout_ms or timeout_ms > lua_host.max_options_timeout_ms) {
             recordViolation(violation, "timeout_ms", timeout_ms);
             return error.OutOfRange;
         }
@@ -1046,12 +1044,12 @@ fn recordViolation(violation: ?*OptionsViolation, key: []const u8, value: i128) 
 fn optionsOutOfRangeMessage(alloc: Allocator, violation: *const OptionsViolation) Allocator.Error![]u8 {
     const range =
         "codemode @options out of range. timeout_ms must be {d}..{d} and max_output_tokens must be greater than 0.";
-    const bounds = .{ host_mod.min_options_timeout_ms, host_mod.max_options_timeout_ms };
+    const bounds = .{ lua_host.min_options_timeout_ms, lua_host.max_options_timeout_ms };
     if (violation.text.len == 0) return alloc.print(range, bounds);
     if (std.mem.startsWith(u8, violation.text, "timeout_ms")) {
-        return alloc.print(range ++ " (received {s}). A valid header line is: // @options: {{\"timeout_ms\": {d}}}", .{ bounds[0], bounds[1], violation.text, host_mod.max_options_timeout_ms });
+        return alloc.print(range ++ " (received {s}). A valid header line is: -- @options: {{\"timeout_ms\": {d}}}", .{ bounds[0], bounds[1], violation.text, lua_host.max_options_timeout_ms });
     }
-    return alloc.print(range ++ " (received {s}). A valid header line is: // @options: {{\"max_output_tokens\": {d}}}", .{ bounds[0], bounds[1], violation.text, host_mod.max_options_output_tokens });
+    return alloc.print(range ++ " (received {s}). A valid header line is: -- @options: {{\"max_output_tokens\": {d}}}", .{ bounds[0], bounds[1], violation.text, lua_host.max_options_output_tokens });
 }
 
 /// The model-visible text for a missing or mistyped top-level "script"
@@ -1077,7 +1075,7 @@ fn lessKeyName(_: void, lhs: []const u8, rhs: []const u8) bool {
 fn scriptErrorHeadline(
     alloc: Allocator,
     message: ?[]const u8,
-    stage: host_mod.ErrorStage,
+    stage: lua_host.ErrorStage,
 ) Allocator.Error![]u8 {
     if (message) |text| {
         if (text.len > 0) return alloc.print("codemode script failed: ScriptError: {s}", .{text});
@@ -1096,13 +1094,13 @@ fn effectiveScriptOptions(options: ScriptOptions) EffectiveOptions {
     const timeout_ms: usize = if (options.timeout_ms) |declared|
         @intCast(declared)
     else
-        host_mod.default_timeout_ms;
+        lua_host.default_timeout_ms;
 
     const output_buffer_bytes: usize = if (options.max_output_tokens) |declared| blk: {
-        const capped_tokens: u64 = @min(declared, host_mod.max_options_output_tokens);
+        const capped_tokens: u64 = @min(declared, lua_host.max_options_output_tokens);
         const bytes: usize = @intCast(capped_tokens * 4);
-        break :blk @max(host_mod.options_output_floor_bytes, @min(bytes, host_mod.default_capture_buffer_bytes));
-    } else host_mod.default_capture_buffer_bytes;
+        break :blk @max(lua_host.options_output_floor_bytes, @min(bytes, lua_host.default_capture_buffer_bytes));
+    } else lua_host.default_capture_buffer_bytes;
 
     return .{ .timeout_ms = timeout_ms, .output_buffer_bytes = output_buffer_bytes };
 }
@@ -1237,7 +1235,7 @@ test "@options violations echo the value the script declared" {
     try std.testing.expectEqualStrings(
         "codemode @options out of range. timeout_ms must be 1000..300000 " ++
             "and max_output_tokens must be greater than 0. (received timeout_ms: 999). " ++
-            "A valid header line is: // @options: {\"timeout_ms\": 300000}",
+            "A valid header line is: -- @options: {\"timeout_ms\": 300000}",
         message,
     );
 
@@ -1252,7 +1250,7 @@ test "@options violations echo the value the script declared" {
     try std.testing.expectEqualStrings(
         "codemode @options out of range. timeout_ms must be 1000..300000 " ++
             "and max_output_tokens must be greater than 0. (received max_output_tokens: 0). " ++
-            "A valid header line is: // @options: {\"max_output_tokens\": 262144}",
+            "A valid header line is: -- @options: {\"max_output_tokens\": 262144}",
         tokens_message,
     );
 
@@ -1363,7 +1361,7 @@ fn runStoreCall(
     capability: ?*session_child_store.SessionChildCapability,
     script: []const u8,
 ) !tool_dispatch.ToolResult {
-    return runStoreCallOnEngine(allocator, rt, capability, .js, script);
+    return runStoreCallOnEngine(allocator, rt, capability, .lua, script);
 }
 
 fn runStoreCallOnEngine(
@@ -1423,7 +1421,7 @@ test "a successful script appends its store writes as one codemode_store entry" 
     defer capability.deinit();
 
     const result = try runStoreCall(allocator, &rt, &capability,
-        \\store("k", {v: 1}); store("gone", undefined); text("ok");
+        \\store("k", {v = 1}); store("gone", nil); text("ok")
     );
     defer result.deinit(allocator);
     try std.testing.expect(result == .success);
@@ -1442,7 +1440,7 @@ test "a successful script with no store writes appends nothing" {
     var capability = try storeTestCapability(allocator, &memory, &probe);
     defer capability.deinit();
 
-    const result = try runStoreCall(allocator, &rt, &capability, "text(\"ok\");");
+    const result = try runStoreCall(allocator, &rt, &capability, "text(\"ok\")");
     defer result.deinit(allocator);
     try std.testing.expect(result == .success);
     try std.testing.expectEqual(@as(usize, 0), probe.appended.items.len);
@@ -1460,7 +1458,7 @@ test "a script error never appends its store writes" {
     defer capability.deinit();
 
     const result = try runStoreCall(allocator, &rt, &capability,
-        \\store("k", 1); throw new Error("boom");
+        \\store("k", 1); error("boom")
     );
     defer result.deinit(allocator);
     try std.testing.expect(result == .failure);
@@ -1479,8 +1477,8 @@ test "a timed-out script never appends its store writes" {
     defer capability.deinit();
 
     const result = try runStoreCall(allocator, &rt, &capability,
-        \\// @options: {"timeout_ms": 1000}
-        \\store("k", 1); while (true) {}
+        \\-- @options: {"timeout_ms": 1000}
+        \\store("k", 1); while true do end
     );
     defer result.deinit(allocator);
     try std.testing.expect(result == .failure);
@@ -1501,7 +1499,7 @@ test "a cancelled script never appends its store writes" {
     defer capability.deinit();
 
     const result = runStoreCall(allocator, &rt, &capability,
-        \\store("k", 1); text("ok");
+        \\store("k", 1); text("ok")
     );
     try std.testing.expectError(error.Cancelled, result);
     try std.testing.expectEqual(@as(usize, 0), probe.appended.items.len);
@@ -1513,7 +1511,7 @@ test "without a session capability store starts empty and writes drop" {
     defer rt.deinit(allocator);
 
     const result = try runStoreCall(allocator, &rt, null,
-        \\store("k", 7); text(String(load("k")));
+        \\store("k", 7); text(tostring(load("k")))
     );
     defer result.deinit(allocator);
     try std.testing.expect(result == .success);
@@ -1532,7 +1530,7 @@ test "the next call loads the previous call's persisted writes" {
     defer capability.deinit();
 
     const first = try runStoreCall(allocator, &rt, &capability,
-        \\store("k", {v: 42}); text("stored");
+        \\store("k", {v = 42}); text("stored")
     );
     defer first.deinit(allocator);
     try std.testing.expect(first == .success);
@@ -1542,7 +1540,7 @@ test "the next call loads the previous call's persisted writes" {
     try std.testing.expectEqualStrings("{\"set\":{\"k\":{\"v\":42}},\"delete\":[]}", probe.appended.items[0]);
     probe.initial = "{\"k\":{\"v\":42}}";
     const second = try runStoreCall(allocator, &rt, &capability,
-        \\text(JSON.stringify(load("k")));
+        \\return load("k")
     );
     defer second.deinit(allocator);
     try std.testing.expect(second == .success);
@@ -1562,7 +1560,7 @@ test "a store append failure surfaces as a tool failure" {
     defer capability.deinit();
 
     const result = try runStoreCall(allocator, &rt, &capability,
-        \\store("k", 1); text("ok");
+        \\store("k", 1); text("ok")
     );
     defer result.deinit(allocator);
     try std.testing.expect(result == .failure);

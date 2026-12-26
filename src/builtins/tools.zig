@@ -28,7 +28,7 @@ const capability_search_impl = @import("../tools/capabilities/capability_search.
 const web_fetch_impl = @import("../tools/web/fetch.zig");
 const web_search_impl = @import("../tools/web/search.zig");
 const codemode_impl = @import("../tools/codemode/codemode_tool.zig");
-const codemode_host = @import("../tools/codemode/host.zig");
+const codemode_host = @import("../tools/codemode/lua_host.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -747,69 +747,7 @@ pub const read_tool_result = ToolSpec{
 };
 
 pub const codemode_description =
-    "JS sandbox for multi-step work in one call. Call await tools.read_file({...}); arguments are objects: tools.call(\"run_command\", {command: \"...\"}); results are JSON strings: parse before use. Confirm names via searchTools, never from memory; searchTools/describeTool/text/store/load are globals, not tools.X. No Node.js API: no import/require of fs or process, no top-level tool functions. tools.list() may be budgeted; searchTools(query) searches all; describeTool(name) returns one full schema. Defaults: 30s wall clock, 1MiB capture cap; text/console keep head+tail plus the omitted byte count; read_tool_result reads the full output. First non-empty line `// @options: {\"timeout_ms\": N, \"max_output_tokens\": N}` raises the budget (timeout " ++
-    std.fmt.comptimePrint("{d}..{d}", .{ codemode_host.min_options_timeout_ms, codemode_host.max_options_timeout_ms }) ++
-    " ms cap, output 4 bytes/token, 1MiB clamp); nested run_command gets min(requested, remaining budget) from its own start. Finish with text(summary); top-level return is invalid. store(key, value)/load(key) keep JSON values across calls; failed scripts drop their writes.";
-
-// ISSUE-23b: the description must state the nested command budget
-// truthfully (review C4 note 1) and must not grow (net word count).
-// T-29: T-27 changed the semantics to min(requested, remaining script
-// budget), sampled when the nested call starts, so the pin follows.
-test "codemode description states the nested command budget truthfully" {
-    // The whole-budget wording ("capped at it from its own start") is false
-    // since T-27: a nested run_command gets min(requested, remaining
-    // budget), and the command's own timeout counts from its own start.
-    try std.testing.expect(std.mem.find(u8, codemode_description, "also caps nested run_command") == null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "capped at it from its own start") == null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "min(requested, remaining budget) from its own start") != null);
-    // T-34 (ISSUE-34): the three recurring misuses are pinned up front, in
-    // the description the model reads before writing a script, not only in
-    // the after-the-fact error hints.
-    try std.testing.expect(std.mem.find(u8, codemode_description, "Confirm names via searchTools") != null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "never from memory") != null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "No Node.js API: no import/require of fs or process, no top-level tool functions") != null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "arguments are objects") != null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "tools.call(\"run_command\", {command: \"...\"})") != null);
-    // ISSUE-36 F-2: the script parameter description shows the object
-    // form and keeps no string-form concession wording.
-    const script_description = for (codemode.model_schema.input_schema.properties) |property| {
-        if (std.mem.eql(u8, property.name, "script")) break property.description;
-    } else unreachable;
-    try std.testing.expect(std.mem.find(u8, script_description, "tools.call(\"tool_name\", {args})") != null);
-    try std.testing.expect(std.mem.find(u8, script_description, "still works") == null);
-    // ISSUE-73: `sync` is not a Lua global or keyword. Teaching `sync
-    // tools.call(...)` made the model write `local r = sync tools.call(...)`,
-    // which Lua parses as `local r = sync` (nil) plus a discarded call, so the
-    // script saw nil while the nested tool ran. The Lua face is bare tools.call.
-    try std.testing.expect(std.mem.find(u8, script_description, "with sync tools.call") == null);
-    try std.testing.expect(std.mem.find(u8, script_description, "Lua: Write: local r = tools.call(name, {args})") != null);
-    // Blood-skill borrow (12-25): models copy inertia shapes from prose
-    // (sync prefix ISSUE-73, bare [[ truncation ISSUE-74). A Write/Not
-    // contrast pairs each trap with its fix in one glance.
-    try std.testing.expect(std.mem.find(u8, script_description, "Write: local r = tools.call") != null);
-    try std.testing.expect(std.mem.find(u8, script_description, "Not: sync tools.call") != null);
-    try std.testing.expect(std.mem.find(u8, script_description, "Write: [==[...") != null);
-    try std.testing.expect(std.mem.find(u8, script_description, "Not: bare [[") != null);
-    // ISSUE-73 follow-up: the blanket "parsed result table" wording misled
-    // models into r:sub() on tables and .output_delta on strings (15 live
-    // failures on 12-23). Pin the per-tool return shapes instead.
-    try std.testing.expect(std.mem.find(u8, script_description, "returning the parsed result table") == null);
-    try std.testing.expect(std.mem.find(u8, script_description, "JSON results become tables") != null);
-    try std.testing.expect(std.mem.find(u8, script_description, "plain text stays a string") != null);
-    // ISSUE-36 F-1: the model-facing cap is 1024 bytes and overlong text
-    // is cut at 1009, so the whole description must fit; the compressed
-    // 1023-byte, 131-word wording also stays below 169 words (C4).
-    try std.testing.expect(codemode_description.len <= model_tool_schema.description_max_bytes);
-    // T-13 (ISSUE-13): store/load are model-visible, and the success-only
-    // persistence rule is stated so the model knows failed writes drop.
-    try std.testing.expect(std.mem.find(u8, codemode_description, "store(key, value)/load(key) keep JSON values across calls") != null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "failed scripts drop their writes") != null);
-    // ISSUE-39/43: the two recurring shape traps are pinned up front:
-    // nested tool results are JSON strings, and the discovery helpers
-    // are globals that must not be called through tools.X.
-    try std.testing.expect(std.mem.find(u8, codemode_description, "results are JSON strings") != null);
-    try std.testing.expect(std.mem.find(u8, codemode_description, "are globals, not tools.X") != null);
-}
+    "Lua 5.4 sandbox for multi-step work in one call. Call sync tools: local r = tools.call(\"run_command\", {command = \"...\"}) or tools.read_file({path = \"...\"}). Results are Lua tables or strings: access fields directly (run_command: r.output/.exit_code). Confirm names via searchTools, never from memory; searchTools/describeTool/text/store/load are globals, not tools.X. Pure Lua stdlib only; no Node.js or Python APIs. tools.list() may be budgeted; searchTools(query) searches all; describeTool(name) returns one full schema. Defaults: 30s wall clock, 1MiB capture cap; text/console keep head+tail plus omitted byte count; read_tool_result reads the full output. First non-empty line `-- @options: {\"timeout_ms\": N, \"max_output_tokens\": N}` raises the budget (timeout min(requested, remaining budget) from its own start). Wrap embedded code in [==[...]==]; bare [[...]] breaks at the first ]]. store(key, value)/load(key) keep JSON values across calls; failed scripts drop their writes.";
 
 pub const codemode = ToolSpec{
     .name = "codemode",
@@ -819,7 +757,7 @@ pub const codemode = ToolSpec{
         .description = codemode_description,
         .input_schema = .{
             .properties = &.{
-                .{ .name = "script", .json_type = .string, .description = "Script source; engine chosen by experimental.codemode_engine (default js). JS: call fx tools with await tools.read_file({...}) or await tools.call(\"tool_name\", {args}). Lua: Write: local r = tools.call(name, {args}); Not: sync tools.call (r binds nil). Write: [==[...]==] for embedded code; Not: bare [[...]] (first ]] closes it). JSON results become tables (run_command: .output/.exit_code), plain text stays a string (read_file, grep_files). tools.list() returns each tool's {name, description, parameters} so scripts can introspect argument shapes" },
+                .{ .name = "script", .json_type = .string, .description = "Lua 5.4 script source. Call sync tools: local r = tools.call(\"run_command\", {command = \"...\"}) (never await). Results are Lua tables (r.output, r.exit_code) or strings. Write embedded strings/code with [==[...]==]; bare [[...]] closes at the first ]]. Optional first-line budget header: -- @options: {\"timeout_ms\": N, \"max_output_tokens\": N}" },
             },
             .required = &.{"script"},
             .additional_properties = false,

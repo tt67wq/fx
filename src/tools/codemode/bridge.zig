@@ -12,7 +12,7 @@ const tool_dispatch = @import("../../core/tooling/tool_dispatch.zig");
 const model_tool_schema = @import("../../core/tooling/model_tool_schema.zig");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const io_mod = @import("../../core/shared/io.zig");
-const host_mod = @import("host.zig");
+const lua_host = @import("lua_host.zig");
 
 // Test-only fixture imports (plan v2 groups 5-8): the minimal runtime
 // context the canonicalization-failure no-record test drives call() with.
@@ -328,7 +328,7 @@ fn primaryStringParameter(script_name: []const u8) ?[]const u8 {
 }
 
 /// The bare string argument a coercion applies to. The sandbox hands a
-/// script string through raw (host.zig quotes only objects), so both a
+/// script string through raw (lua_host converts objects), so both a
 /// JSON-quoted string and text that is not valid JSON count; any other
 /// JSON value keeps the existing behavior.
 fn bareStringArgument(arena: std.mem.Allocator, args_json: []const u8) ?[]const u8 {
@@ -481,8 +481,8 @@ fn readRunScriptFile(
 /// (host.min_options_timeout_ms .. host.max_options_timeout_ms). A nested
 /// run is additionally capped by the script's own ambient budget.
 fn clampRunScriptTimeout(requested: i64) u64 {
-    const min: i64 = @intCast(host_mod.min_options_timeout_ms);
-    const max: i64 = @intCast(host_mod.max_options_timeout_ms);
+    const min: i64 = @intCast(lua_host.min_options_timeout_ms);
+    const max: i64 = @intCast(lua_host.max_options_timeout_ms);
     return @intCast(std.math.clamp(requested, min, max));
 }
 
@@ -636,8 +636,8 @@ fn canonicalRunScript(
 const run_script_language_enum = [_][]const u8{ "shell", "python" };
 const run_script_language_shape: model_tool_schema.PropertyShape = .{ .enum_values = &run_script_language_enum };
 const run_script_timeout_bounds: model_tool_schema.PropertyBounds = .{
-    .minimum = host_mod.min_options_timeout_ms,
-    .maximum = host_mod.max_options_timeout_ms,
+    .minimum = lua_host.min_options_timeout_ms,
+    .maximum = lua_host.max_options_timeout_ms,
 };
 const run_script_properties = [_]model_tool_schema.Property{
     .{
@@ -663,7 +663,7 @@ const run_script_properties = [_]model_tool_schema.Property{
     .{
         .name = "timeout_ms",
         .json_type = .integer,
-        .description = std.fmt.comptimePrint("Clamped to {d}-{d}.", .{ host_mod.min_options_timeout_ms, host_mod.max_options_timeout_ms }),
+        .description = std.fmt.comptimePrint("Clamped to {d}-{d}.", .{ lua_host.min_options_timeout_ms, lua_host.max_options_timeout_ms }),
         .bounds = &run_script_timeout_bounds,
     },
 };
@@ -1586,8 +1586,6 @@ pub fn schemas(
             const registered = registry.lookup(registeredName(tool.name)) orelse return error.SchemaMissing;
             break :blk try model_tool_schema.builtinFunctionSchemaJsonAlloc(alloc, registered.model_schema);
         };
-        // JS_ParseJSON requires a NUL-terminated buffer (quickjs.c: 'buf'
-        // must be zero terminated); the writer API does not add one.
         const terminated = try alloc.alloc(u8, json.len + 1);
         @memcpy(terminated[0..json.len], json);
         terminated[json.len] = 0;

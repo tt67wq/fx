@@ -11,7 +11,7 @@ const Allocator = std.mem.Allocator;
 /// worst per-entry size. A longer omission list makes the total exceed the
 /// budget; the remedy there is capping the omitted entries (see the
 /// catalog_notice_name_count precedent in skill_runtime.zig), not raising
-/// this floor. Mirrors the notification floor in host.zig
+/// this floor. Mirrors the notification floor in lua_host.zig
 /// (options_output_floor_bytes).
 pub const catalog_notice_floor_bytes: usize = 1024;
 
