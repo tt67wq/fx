@@ -91,4 +91,4 @@ fx 的 v2 会话存储是纯 append-only（D48）：`/compact` 只追加 `compac
 5. **聚焦测试命令**（在 worker worktree 根目录执行，必须 `EXIT=0`）：
    `zig build test -Dtest-filter="slim" --summary all`（或 `-Dtest-filter=session slim`，以测试名统一含 `slim` 为准；且输出显示的测试数必须 >0，不接受 0 测试假绿）。
 6. `zig fmt --check` 对改动的 `.zig` 文件通过；`git diff --name-only main` 不超出 ownership。
-7. 产物走 git commit；交卷前跑 `python3 /Users/admin/.claude/skills/conductor/scripts/jev.py precheck <task包目录>`。
+7. 产物走 git commit；交卷前跑 `python3 ~/.claude/skills/conductor/scripts/jev.py precheck <task包目录>`。
