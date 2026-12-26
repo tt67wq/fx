@@ -241,7 +241,7 @@ pub fn codemodePython(settings: *const Settings) ?[]const u8 {
 /// Which engine the codemode sandbox runs scripts on.
 pub const CodemodeEngine = enum { lua };
 
-/// The codemode script engine. Defaults to js; only the profile may select
+/// The codemode script engine. Defaults to lua; only the profile may select
 /// it, never a project file.
 pub fn codemodeEngine(settings: *const Settings) CodemodeEngine {
     return settings.codemode_engine orelse .lua;

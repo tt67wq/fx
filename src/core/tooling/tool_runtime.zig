@@ -8987,12 +8987,12 @@ test "codemode host state carries the engine from Context" {
 
     var ctx = rt.context();
     try std.testing.expectEqual(CodemodeEngine.lua, ctx.codemode_engine);
-    const js_host = CodemodeHostState{
+    const default_host = CodemodeHostState{
         .runtime = ctx,
-        .script_call = .{ .id = "c-js", .name = "codemode", .arguments_json = "{}" },
+        .script_call = .{ .id = "c-default", .name = "codemode", .arguments_json = "{}" },
         .engine = ctx.codemode_engine,
     };
-    try std.testing.expectEqual(CodemodeEngine.lua, js_host.engine);
+    try std.testing.expectEqual(CodemodeEngine.lua, default_host.engine);
 
     ctx.codemode_engine = .lua;
     const lua_engine_host = CodemodeHostState{
