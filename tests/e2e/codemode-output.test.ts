@@ -55,7 +55,7 @@ function createIsolatedRoot(): IsolatedRoot {
     JSON.stringify({
       sandbox: "none",
       permission_mode: "auto",
-      experimental: { codemode: true },
+      experimental: { codemode: true, codemode_engine: "lua" },
     }) + "\n",
   );
   roots.push(root);
@@ -98,9 +98,9 @@ function toolResultOutput(
 test("a large text capture shows head and tail and reads the middle back", async () => {
   const root = createIsolatedRoot();
   const script =
-    'text(' + JSON.stringify(HEAD_SENTINEL) + ' + "a".repeat(' + FILL + ') + ' +
-    JSON.stringify(MID_SENTINEL) + ' + "b".repeat(' + FILL + ') + ' +
-    JSON.stringify(TAIL_SENTINEL) + ');\n1;';
+    'text(' + JSON.stringify(HEAD_SENTINEL) + ' .. string.rep("a", ' + FILL + ') .. ' +
+    JSON.stringify(MID_SENTINEL) + ' .. string.rep("b", ' + FILL + ') .. ' +
+    JSON.stringify(TAIL_SENTINEL) + ')\nreturn 1';
   let step = 0;
   let canonicalHandle = "";
   const gateway = startDynamicFakeGateway((body: string) => {
@@ -153,9 +153,9 @@ test("a large text capture shows head and tail and reads the middle back", async
 test("read_tool_result rejects an unknown argument key inside the sandbox", async () => {
   const root = createIsolatedRoot();
   const script =
-    'text(' + JSON.stringify(HEAD_SENTINEL) + ' + "a".repeat(' + FILL + ') + ' +
-    JSON.stringify(MID_SENTINEL) + ' + "b".repeat(' + FILL + ') + ' +
-    JSON.stringify(TAIL_SENTINEL) + ');\n1;';
+    'text(' + JSON.stringify(HEAD_SENTINEL) + ' .. string.rep("a", ' + FILL + ') .. ' +
+    JSON.stringify(MID_SENTINEL) + ' .. string.rep("b", ' + FILL + ') .. ' +
+    JSON.stringify(TAIL_SENTINEL) + ')\nreturn 1';
   let step = 0;
   let canonicalHandle = "";
   const gateway = startDynamicFakeGateway((body: string) => {
@@ -172,13 +172,11 @@ test("read_tool_result rejects an unknown argument key inside the sandbox", asyn
         // A misspelled selector (offset instead of start_byte) must surface a
         // readable failure naming the bad key, not silently fall back to a range.
         const nested =
-          "let seen = \"\";" + "\n" +
-          "try { seen = String(await tools.read_tool_result({ handle: " +
+          "local seen = tools.call(\"read_tool_result\", { handle = " +
           JSON.stringify(canonicalHandle.replace(/\.txt$/, "")) +
-          ", offset: 1 })); }" + "\n" +
-          "catch (err) { seen = \"ERR:\" + (err && err.message ? err.message : String(err)); }" + "\n" +
-          "text(seen);" + "\n" +
-          "1;";
+          ", offset = 1 })" + "\n" +
+          "text(seen)" + "\n" +
+          "return 1";
         return fakeGatewayToolCall("nested-unknown-1", "codemode", { script: nested });
       }
       case 2: {
@@ -206,9 +204,9 @@ test("read_tool_result rejects an unknown argument key inside the sandbox", asyn
 test("a nested codemode script reads the stored middle back through read_tool_result", async () => {
   const root = createIsolatedRoot();
   const script =
-    'text(' + JSON.stringify(HEAD_SENTINEL) + ' + "a".repeat(' + FILL + ') + ' +
-    JSON.stringify(MID_SENTINEL) + ' + "b".repeat(' + FILL + ') + ' +
-    JSON.stringify(TAIL_SENTINEL) + ');\n1;';
+    'text(' + JSON.stringify(HEAD_SENTINEL) + ' .. string.rep("a", ' + FILL + ') .. ' +
+    JSON.stringify(MID_SENTINEL) + ' .. string.rep("b", ' + FILL + ') .. ' +
+    JSON.stringify(TAIL_SENTINEL) + ')\nreturn 1';
   const midStart = HEAD_SENTINEL.length + FILL + 1;
   const midCount = MID_SENTINEL.length + 16;
   let step = 0;
@@ -230,12 +228,12 @@ test("a nested codemode script reads the stored middle back through read_tool_re
         // The follow-up stays inside the sandbox: the script itself calls
         // read_tool_result with the handle from the truncated output.
         const nested =
-          "const mid = await tools.read_tool_result({ handle: " +
+          "local mid = tools.call(\"read_tool_result\", { handle = " +
           JSON.stringify(canonicalHandle.replace(/\.txt$/, "")) +
-          ", start_byte: " + midStart + ", byte_count: " + midCount +
-          " });\n" +
-          "text(mid);\n" +
-          "1;";
+          ", start_byte = " + midStart + ", byte_count = " + midCount +
+          " })\n" +
+          "text(mid)\n" +
+          "return 1";
         return fakeGatewayToolCall("nested-read-1", "codemode", { script: nested });
       }
       case 2: {
@@ -244,11 +242,9 @@ test("a nested codemode script reads the stored middle back through read_tool_re
         // Negative: a traversal handle must come back as a readable store
         // failure inside the script, never a read of another directory.
         const negative =
-          "let seen = \"\";" + "\n" +
-          "try { seen = String(await tools.read_tool_result({ handle: \"../escape\", start_byte: 1, byte_count: 16 })); }" + "\n" +
-          "catch (err) { seen = \"ERR:\" + (err && err.message ? err.message : String(err)); }" + "\n" +
-          "text(seen);" + "\n" +
-          "1;";
+          "local seen = tools.call(\"read_tool_result\", { handle = \"../escape\", start_byte = 1, byte_count = 16 })" + "\n" +
+          "text(seen)" + "\n" +
+          "return 1";
         return fakeGatewayToolCall("nested-traverse-1", "codemode", { script: negative });
       }
       case 3: {
@@ -274,9 +270,9 @@ test("a nested codemode script reads the stored middle back through read_tool_re
 }, 90000);
 test("a large return value is stored and readable the same way", async () => {
   const root = createIsolatedRoot();
-  // A bare trailing expression: the completion value rides out even
-  // without text() or console.log.
-  const script = JSON.stringify("RETURN-HEAD|" + "c".repeat(FILL) + "|RETURN-TAIL") + ';';
+  // A returned string: the completion value rides out even without
+  // text() or console.log.
+  const script = "return " + JSON.stringify("RETURN-HEAD|" + "c".repeat(FILL) + "|RETURN-TAIL");
   let step = 0;
   const gateway = startDynamicFakeGateway((body: string) => {
     switch (step++) {
@@ -326,12 +322,12 @@ test("plain output strips wrapper tags for read_file and read_tool_result", asyn
   const root = createIsolatedRoot();
   writeFileSync(join(root.workspace, "plain-e2e.txt"), "PLAIN-E2E-ALPHA\nPLAIN-E2E-BETA\n");
   const script =
-    'const raw = await tools.read_file({ path: "plain-e2e.txt", plain: true });\n' +
-    'text(raw);\n1;';
+    'local raw = tools.call("read_file", { path = "plain-e2e.txt", plain = true })\n' +
+    'text(raw)\nreturn 1';
   const big =
-    'text(' + JSON.stringify(HEAD_SENTINEL) + ' + "a".repeat(' + FILL + ') + ' +
-    JSON.stringify(MID_SENTINEL) + ' + "b".repeat(' + FILL + ') + ' +
-    JSON.stringify(TAIL_SENTINEL) + ');\n1;';
+    'text(' + JSON.stringify(HEAD_SENTINEL) + ' .. string.rep("a", ' + FILL + ') .. ' +
+    JSON.stringify(MID_SENTINEL) + ' .. string.rep("b", ' + FILL + ') .. ' +
+    JSON.stringify(TAIL_SENTINEL) + ')\nreturn 1';
   const midStart = HEAD_SENTINEL.length + FILL + 1;
   const midCount = MID_SENTINEL.length + 16;
   let step = 0;
@@ -356,11 +352,12 @@ test("plain output strips wrapper tags for read_file and read_tool_result", asyn
         canonicalHandle = match?.[1] ?? "";
         expect(canonicalHandle.endsWith(".txt")).toBe(true);
         const nested =
-          "const mid = await tools.read_tool_result({ handle: " +
+          "local mid = tools.call(\"read_tool_result\", { handle = " +
           JSON.stringify(canonicalHandle.replace(/\.txt$/, "")) +
-          ", start_byte: " + midStart + ", byte_count: " + midCount +
-          ", plain: true });\n" +
-          "text(mid);\n1;";
+          ", start_byte = " + midStart + ", byte_count = " + midCount +
+          ", plain = true })\n" +
+          "text(mid)\n" +
+          "return 1";
         return fakeGatewayToolCall("plain-rtr-1", "codemode", { script: nested });
       }
       case 3: {
@@ -373,13 +370,13 @@ test("plain output strips wrapper tags for read_file and read_tool_result", asyn
         // Emit only the verdict: the stored line itself is one 150KB run,
         // so echoing it would re-externalize this result and hide the tags.
         const nestedQuery =
-          "const hit = await tools.read_tool_result({ handle: " +
+          "local hit = tools.call(\"read_tool_result\", { handle = " +
           JSON.stringify(canonicalHandle.replace(/\.txt$/, "")) +
-          ", query: " + JSON.stringify(MID_SENTINEL) +
-          ", plain: true });\n" +
-          "text(\"HAS_MID=\" + hit.includes(" + JSON.stringify(MID_SENTINEL) + ") +\n" +
-          "  \" NO_LOCATOR=\" + !/\\d\\|/.test(hit) +\n" +
-          "  \" NO_TAG=\" + !hit.includes(\"<tool_result_query\"));\n1;";
+          ", query = " + JSON.stringify(MID_SENTINEL) +
+          ", plain = true })\n" +
+          "text(\"HAS_MID=\" .. tostring(string.find(hit, " + JSON.stringify(MID_SENTINEL) + ", 1, true) ~= nil) ..\n" +
+          "  \" NO_LOCATOR=\" .. tostring(string.find(hit, \"%d|\") == nil) ..\n" +
+          "  \" NO_TAG=\" .. tostring(string.find(hit, \"<tool_result_query\", 1, true) == nil))\nreturn 1";
         return fakeGatewayToolCall("plain-query-1", "codemode", { script: nestedQuery });
       }
       case 4: {

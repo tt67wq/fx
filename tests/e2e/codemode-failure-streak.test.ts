@@ -45,7 +45,7 @@ function createIsolatedRoot(): IsolatedRoot {
     JSON.stringify({
       sandbox: "none",
       permission_mode: "full-access",
-      experimental: { codemode: true, codemode_derived_surface: true },
+      experimental: { codemode: true, codemode_derived_surface: true, codemode_engine: "lua" },
       max_agent_steps: 8,
     }) + "\n",
   );
@@ -121,7 +121,7 @@ test("identical python run_script failures stop after three steps", async () => 
     code: "import sys; sys.exit(2)",
   });
   const script =
-    'await tools.call("run_script", ' + JSON.stringify(args) + ");";
+    'local r = tools.call("run_script", ' + JSON.stringify(args) + ')\nreturn r';
   await expectThreeStepStop(script);
 }, 90000);
 
@@ -132,7 +132,7 @@ test("identical shell+file run_script failures stop after three steps", async ()
     file: "data.txt",
   });
   const script =
-    'await tools.call("run_script", ' + JSON.stringify(args) + ");";
+    'local r = tools.call("run_script", ' + JSON.stringify(args) + ')\nreturn r';
   await expectThreeStepStop(script, { "data.txt": "ctx-e2e-bytes" });
 }, 90000);
 
@@ -144,7 +144,7 @@ test("successes past the mixed ledger capacity do not hide the failure", async (
     code: "import sys; sys.exit(2)",
   });
   const script =
-    'for (let i = 0; i < 40; i++) { await tools.call("glob_files", {pattern: "*.md"}); } ' +
-    'await tools.call("run_script", ' + JSON.stringify(args) + ");";
+    'for i = 1, 40 do tools.call("glob_files", {pattern = "*.md"}) end ' +
+    'local r = tools.call("run_script", ' + JSON.stringify(args) + ')\nreturn r';
   await expectThreeStepStop(script);
 }, 90000);

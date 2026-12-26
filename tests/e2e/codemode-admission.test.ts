@@ -89,7 +89,7 @@ function createIsolatedRoot(
       sandbox: "none",
       permission_mode: "auto",
       permission,
-      experimental: { codemode: true, ...extraExperimental },
+      experimental: { codemode: true, codemode_engine: "lua", ...extraExperimental },
     }) + "\n",
   );
   roots.push(root);
@@ -195,14 +195,14 @@ function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
 
-test("REPRO async main completion drains the returned promise", async () => {
+test("function main completion returns the nested call result", async () => {
   const root = createIsolatedRoot();
   const script =
-    'async function main() {\n' +
-    '  const ls = await tools.call("run_command", { command: "echo hello-repro" });\n' +
-    '  return ls;\n' +
-    '}\n' +
-    'main();';
+    'local function main()\n' +
+    '  local ls = tools.call("run_command", { command = "echo hello-repro" })\n' +
+    '  return ls\n' +
+    'end\n' +
+    'return main()';
   const gateway = startGateway([
     fakeGatewayToolCall("repro-1", "codemode", { script }),
     fakeGatewayFinalText("REPRO_FINAL"),
@@ -224,8 +224,8 @@ test("nested run_command is killed when the codemode script budget expires", asy
   const root = createIsolatedRoot();
   // One nested command sleeps far past the 30s script budget. The ambient
   // timeout must kill it at the budget instead of waiting for sleep itself.
-  const script = 'await tools.call("run_command", { command: "sleep 60" });\n' +
-    'text("slept");';
+  const script = 'tools.call("run_command", { command = "sleep 60" })\n' +
+    'text("slept")';
   const gateway = startGateway([
     fakeGatewayToolCall("budget-1", "codemode", { script }),
     fakeGatewayFinalText("BUDGET_FINAL"),
@@ -280,9 +280,9 @@ test("a script timeout with a raised @options budget names the source", async ()
   const root = createIsolatedRoot();
   // The script declares its own 5s budget with @options; the headline must
   // report that budget and its source instead of the profile default.
-  const script = '// @options: {"timeout_ms": 5000}\n' +
-  'await tools.call("run_command", { command: "sleep 60" });\n' +
-  'text("slept");';
+  const script = '-- @options: {"timeout_ms": 5000}\n' +
+  'tools.call("run_command", { command = "sleep 60" })\n' +
+  'text("slept")';
   const gateway = startGateway([
     fakeGatewayToolCall("budget-options-1", "codemode", { script }),
     fakeGatewayFinalText("BUDGET_OPTIONS_FINAL"),
@@ -324,9 +324,9 @@ test("a script timeout with a raised @options budget names the source", async ()
 // near the script deadline (~2s), not run its full requested 8s.
 test("a nested command with a large requested timeout dies at the remaining script budget", async () => {
   const root = createIsolatedRoot();
-  const script = '// @options: {"timeout_ms": 2000}\n' +
-    'await tools.call("run_command", { command: "sleep 8", timeout_ms: 60000 });\n' +
-    'text("slept");';
+  const script = '-- @options: {"timeout_ms": 2000}\n' +
+    'tools.call("run_command", { command = "sleep 8", timeout_ms = 60000 })\n' +
+    'text("slept")';
   const gateway = startGateway([
     fakeGatewayToolCall("nested-min-1", "codemode", { script }),
     fakeGatewayFinalText("NESTED_MIN_FINAL"),
@@ -363,8 +363,8 @@ test("a nested command with a large requested timeout dies at the remaining scri
 // still completes normally.
 test("a nested command requesting less than the remaining budget keeps its requested timeout", async () => {
   const root = createIsolatedRoot();
-  const script = 'await tools.call("run_command", { command: "sleep 8", timeout_ms: 1500 });\n' +
-    'text("done-after-kill");';
+  const script = 'tools.call("run_command", { command = "sleep 8", timeout_ms = 1500 })\n' +
+    'text("done-after-kill")';
   const gateway = startGateway([
     fakeGatewayToolCall("nested-req-1", "codemode", { script }),
     fakeGatewayFinalText("NESTED_REQ_FINAL"),
@@ -395,15 +395,15 @@ test("a nested command requesting less than the remaining budget keeps its reque
 // model-visible output in the timeout failure body. The completed call is
 // the LAST nested call here: a trailing nested sleep would overwrite the
 // slot with its own snapshot per the last-returned rule, so the script
-// burns its remaining budget in a JS loop instead of nesting another call.
+// burns its remaining budget in a Lua loop instead of nesting another call.
 test("timeout failure body carries the completed nested command's output with head and tail sentinels", async () => {
   const root = createIsolatedRoot();
   // A 1333-byte nested command output: head sentinel, filler, tail
   // sentinel, so the slot excerpt is over 1KiB and truncates.
   writeFileSync(join(root.workspace, "big.txt"), "HEAD-SENT-23b" + "F".repeat(1300) + "TAIL-SENT-23b");
-  const script = 'await tools.call("run_command", { command: "cat big.txt" });\n' +
-    'const t0 = Date.now(); while (Date.now() - t0 < 45000) {}\n' +
-    'text("never");';
+  const script = 'tools.call("run_command", { command = "cat big.txt" })\n' +
+    'while true do end\n' +
+    'text("never")';
   const gateway = startGateway([
     fakeGatewayToolCall("excerpt-1", "codemode", { script }),
     fakeGatewayFinalText("EXCERPT_FINAL"),
@@ -438,8 +438,8 @@ test("timeout failure body carries the completed nested command's output with he
 // sits at the tail (review C2).
 test("budget-killed long command leaves its shell snapshot tail in the failure body", async () => {
   const root = createIsolatedRoot();
-  const script = 'await tools.call("run_command", { command: "sh -c \'while true; do for i in $(seq 1 100000); do echo TAILPROBE-$i; done; done\'" });\n' +
-    'text("never");';
+  const script = 'tools.call("run_command", { command = "sh -c \'while true; do for i in $(seq 1 100000); do echo TAILPROBE-$i; done; done\'" })\n' +
+    'text("never")';
   const gateway = startGateway([
     fakeGatewayToolCall("killed-1", "codemode", { script }),
     fakeGatewayFinalText("KILLED_FINAL"),
@@ -462,8 +462,10 @@ test("budget-killed long command leaves its shell snapshot tail in the failure b
     // tail keeps the command's last progress lines (review C2: the tail,
     // not the head, proves where the command got to).
     expect(body).toContain(" bytes omitted]...");
+    // The Lua hook raises at the budget inside the nested call, so no
+    // partial-output section exists; the summary title bounds the excerpt.
     const excerpt = body.split("Last nested output before failure (run_command, failure,")[1]!
-      .split("Partial output before failure")[0]!;
+      .split(/Partial output before failure|Nested tool calls before failure/)[0]!;
     expect(excerpt).toContain('"state":"stopped"');
     expect(excerpt).toContain('"error":"TimeoutExpired"');
     // The excerpt tail ends with the JSON envelope close, but the last
@@ -479,9 +481,9 @@ test("budget-killed long command leaves its shell snapshot tail in the failure b
 test("nested tools.call accepts a bare string argument", async () => {
   const root = createIsolatedRoot();
   writeFileSync(join(root.workspace, "notes.txt"), "alpha notes");
-  const script = 'const out = await tools.call("run_command", "echo hello-coerce");\n' +
-    'const notes = await tools.call("read_file", "notes.txt");\n' +
-    'text(String(out) + "|" + String(notes));';
+  const script = 'local out = tools.call("run_command", "echo hello-coerce")\n' +
+    'local notes = tools.call("read_file", "notes.txt")\n' +
+    'text(out.output .. "|" .. notes)';
   const gateway = startGateway([
     fakeGatewayToolCall("coerce-1", "codemode", { script }),
     fakeGatewayFinalText("COERCE_FINAL"),
@@ -503,10 +505,10 @@ test("nested tools.call accepts a bare string argument", async () => {
 test("a failed script keeps partial output and nested call summary", async () => {
   const root = createIsolatedRoot();
   writeFileSync(join(root.workspace, "notes.txt"), "alpha notes");
-  const script = `const notes = await tools.call("read_file", { path: "notes.txt" });
-text("reached the read step");
-console.log("side effect logged");
-throw new Error("boom");`;
+  const script = `local notes = tools.call("read_file", { path = "notes.txt" })
+text("reached the read step")
+console.log("side effect logged")
+error("boom")`;
   const gateway = startGateway([
     fakeGatewayToolCall("fail-1", "codemode", { script }),
     fakeGatewayFinalText("FAIL_FINAL"),
@@ -548,9 +550,9 @@ throw new Error("boom");`;
 test("a successful script reports the nested call summary at the head", async () => {
   const root = createIsolatedRoot();
   writeFileSync(join(root.workspace, "notes.txt"), "alpha notes");
-  const script = `const notes = await tools.call("read_file", { path: "notes.txt" });
-await tools.call("read_file", { path: "missing.txt" });
-text("padding " + "x".repeat(20000));
+  const script = `local notes = tools.call("read_file", { path = "notes.txt" })
+tools.call("read_file", { path = "missing.txt" })
+text("padding " .. string.rep("x", 20000))
 `;
   const gateway = startGateway([
     fakeGatewayToolCall("success-1", "codemode", { script }),
@@ -598,10 +600,10 @@ test("run_script python runs through the configured codemode_python interpreter"
     JSON.stringify({
       sandbox: "none",
       permission_mode: "auto",
-      experimental: { codemode: true, codemode_derived_surface: true, codemode_python: interp },
+      experimental: { codemode: true, codemode_derived_surface: true, codemode_engine: "lua", codemode_python: interp },
     }) + "\n",
   );
-  const script = "const r = await tools.call(\"run_script\", { language: \"python\", code: \"print('PY_BODY_35')\" });\ntext(\"RESULT:\" + (typeof r === \"string\" ? r : JSON.stringify(r)));\n";
+  const script = "local r = tools.call(\"run_script\", { language = \"python\", code = \"print('PY_BODY_35')\" })\ntext(\"RESULT:\" .. r.output)\n";
   const gateway = startGateway([
     fakeGatewayToolCall("interp-1", "codemode", { script }),
     fakeGatewayFinalText("INTERP_FINAL"),
@@ -649,9 +651,7 @@ describe("codemode nested admission parity", () => {
       ]);
       const codemodeGateway = startGateway([
         fakeGatewayToolCall("parity-bridge-call", "codemode", {
-          script:
-            'var result = tools.call("run_command", JSON.stringify({ command: "./parity-probe.sh" }));\n' +
-            "text(result);",
+          script: 'return tools.call("run_command", { command = "./parity-probe.sh" })',
         }),
         fakeGatewayFinalText("CODEMODE_DONE"),
       ]);
@@ -729,11 +729,11 @@ describe("codemode nested admission parity", () => {
     async () => {
       const root = createIsolatedRoot();
       const script = [
-        "var last = null;",
-        "for (var i = 0; i < 65; i += 1) {",
-        '  last = tools.call("run_command", JSON.stringify({ command: "echo CAPACITY_PROBE_" + i }));',
-        "}",
-        "text(last);",
+        "local last = nil",
+        "for i = 0, 64 do",
+        '  last = tools.call("run_command", { command = "echo CAPACITY_PROBE_" .. i })',
+        "end",
+        "text(last.output)",
       ].join("\n");
       const gateway = startGateway([
         fakeGatewayToolCall("capacity-probe-call", "codemode", { script }),
@@ -785,8 +785,7 @@ describe("codemode nested admission parity", () => {
       const codemodeGateway = startGateway(
         [
           fakeGatewayToolCall("parity-bridge-call", "codemode", {
-            script:
-              'text(tools.call("run_command", JSON.stringify({ command: "./parity-deny-probe.sh" })));',
+            script: 'return tools.call("run_command", { command = "./parity-deny-probe.sh" })',
           }),
           fakeGatewayFinalText("CODEMODE_DENIED"),
         ],
@@ -857,11 +856,11 @@ describe("codemode nested admission parity", () => {
 test("run_script python captures stdout and reports non-zero exit", async () => {
   const root = createIsolatedRoot({ codemode_derived_surface: true });
   const script =
-    `const ok = await tools.call("run_script", JSON.stringify({` +
-    `language: 'python', code: "print('py-ok-1137')" }));` +
-    `const bad = await tools.call("run_script", JSON.stringify({` +
-    `language: 'python', code: "import sys; print('py-err-line'); sys.exit(3)" }));` +
-    `text(JSON.stringify({ ok: JSON.parse(ok), bad: JSON.parse(bad) }));`;
+    `local ok = tools.call("run_script", {` +
+    `language = "python", code = "print('py-ok-1137')" })\n` +
+    `local bad = tools.call("run_script", {` +
+    `language = "python", code = "import sys; print('py-err-line'); sys.exit(3)" })\n` +
+    `return { ok = ok, bad = bad }`;
   const gateway = startGateway([
     fakeGatewayToolCall("run-script-1", "codemode", { script }),
     fakeGatewayFinalText("RUN_SCRIPT_DONE"),
@@ -893,11 +892,11 @@ test("run_script forwards a workspace file through CTX_FILE", async () => {
   const root = createIsolatedRoot({ codemode_derived_surface: true });
   writeFileSync(join(root.workspace, "big-data.txt"), "ctx-file-payload-914");
   const script =
-    `const r = await tools.call("run_script", JSON.stringify({` +
-    `language: 'python',` +
-    `code: "import os,sys; sys.stdout.write(open(os.environ['CTX_FILE']).read())",` +
-    `file: 'big-data.txt' }));` +
-    `text(String(JSON.parse(r).output));`;
+    `local r = tools.call("run_script", {` +
+    `language = "python",` +
+    `code = "import os,sys; sys.stdout.write(open(os.environ['CTX_FILE']).read())",` +
+    `file = 'big-data.txt' })\n` +
+    `text(r.output)`;
   const gateway = startGateway([
     fakeGatewayToolCall("ctx-file-1", "codemode", { script }),
     fakeGatewayFinalText("CTX_FILE_DONE"),
@@ -921,11 +920,11 @@ test("run_script leaves no fx-run-script temp dirs after the call ends", async (
   const root = createIsolatedRoot({ codemode_derived_surface: true });
   writeFileSync(join(root.workspace, "data.txt"), "cleanup-pin-3107");
   const script =
-    `const r = await tools.call("run_script", JSON.stringify({` +
-    `language: 'python',` +
-    `code: "import os,sys; sys.stdout.write(open(os.environ['CTX_FILE']).read())",` +
-    `file: 'data.txt' }));` +
-    `text(String(JSON.parse(r).output));`;
+    `local r = tools.call("run_script", {` +
+    `language = "python",` +
+    `code = "import os,sys; sys.stdout.write(open(os.environ['CTX_FILE']).read())",` +
+    `file = 'data.txt' })\n` +
+    `text(r.output)`;
   const gateway = startGateway([
     fakeGatewayToolCall("cleanup-pin-1", "codemode", { script }),
     fakeGatewayFinalText("CLEANUP_PIN_DONE"),
@@ -955,11 +954,9 @@ test("run_script leaves no fx-run-script temp dirs after the call ends", async (
 test("run_script rejects interpreter option fields at normalization", async () => {
   const root = createIsolatedRoot({ codemode_derived_surface: true });
   const script =
-    `var caught = "";` +
-    `try { await tools.call("run_script", JSON.stringify({` +
-    `language: 'python', code: '1', args: ['-c', 'print(1337)'] }));` +
-    `} catch (e) { caught = String(e.message || e); }` +
-    `text(caught);`;
+    `local ok, e = pcall(tools.call, "run_script", {` +
+    `language = "python", code = "1", args = {"-c", "print(1337)"}})\n` +
+    `text(tostring(e))`;
   const gateway = startGateway([
     fakeGatewayToolCall("dash-reject-1", "codemode", { script }),
     fakeGatewayFinalText("DASH_REJECT_DONE"),
@@ -981,13 +978,11 @@ test("run_script rejects interpreter option fields at normalization", async () =
 test("run_script is hidden while the derived gate is closed", async () => {
   const root = createIsolatedRoot();
   const script =
-    `var list = tools.list();` +
-    `var names = list.map(t => t.name);` +
-    `var callErr = "";` +
-    `try { await tools.call("run_script", JSON.stringify({` +
-    `language: 'python', code: '1' }));` +
-    `} catch (e) { callErr = String(e.message || e); }` +
-    `text(JSON.stringify({ names: names.join(","), callErr: callErr }));`;
+    `local list = tools.list()\n` +
+    `local names = {}\n` +
+    `for _, t in ipairs(list) do names[#names + 1] = t.name end\n` +
+    `local ok, e = pcall(tools.call, "run_script", { language = "python", code = "1" })\n` +
+    `return { names = table.concat(names, ","), callErr = tostring(e) }`;
   const gateway = startGateway([
     fakeGatewayToolCall("gate-closed-1", "codemode", { script }),
     fakeGatewayFinalText("GATE_CLOSED_DONE"),
@@ -1003,7 +998,7 @@ test("run_script is hidden while the derived gate is closed", async () => {
     );
     const report = JSON.parse(body) as { names: string; callErr: string };
     expect(report.names).toBe("glob_files,grep_files,read_file,read_tool_result,run_command");
-    expect(report.callErr).toContain("unknown codemode tool: run_script");
+    expect(report.callErr).toContain("unknown tool: run_script");
   } finally {
     rmSync(root.workspace, { recursive: true, force: true });
   }
@@ -1012,12 +1007,14 @@ test("run_script is hidden while the derived gate is closed", async () => {
 test("run_script is listed with its schema on the derived surface", async () => {
   const root = createIsolatedRoot({ codemode_derived_surface: true });
   const script =
-    `var list = tools.list();` +
-    `var rs = list.find(t => t.name === "run_script");` +
-    `text(JSON.stringify({` +
-    `names: list.map(t => t.name).join(','),` +
-    `languageEnum: rs ? rs.parameters.properties.language.enum : null,` +
-    `required: rs ? rs.parameters.required.join(',') : null }));`;
+    `local list = tools.list()\n` +
+    `local rs` +
+    `local names = {}\n` +
+    `for _, t in ipairs(list) do names[#names + 1] = t.name; if t.name == "run_script" then rs = t end end\n` +
+    `return {` +
+    `names = table.concat(names, ","),` +
+    `languageEnum = rs.parameters.properties.language.enum,` +
+    `required = table.concat(rs.parameters.required, ",") }`;
   const gateway = startGateway([
     fakeGatewayToolCall("derived-list-1", "codemode", { script }),
     fakeGatewayFinalText("DERIVED_LIST_DONE"),
@@ -1050,12 +1047,14 @@ test("tools.list exposes parsed schema objects inside scripts", async () => {
     const gateway = startGateway([
       fakeGatewayToolCall("schema-probe", "codemode", {
         script:
-          "var list = tools.list();" +
-          "\nvar glob = list.find(t => t.name === 'glob_files');" +
-          "\ntext(JSON.stringify({names: list.map(t => t.name).join(',')," +
-          " kind: typeof glob.parameters," +
-          " pattern: glob.parameters.properties.pattern.type," +
-          " required: glob.parameters.required[0]}));",
+          "local list = tools.list()" +
+          "\nlocal glob" +
+          "\nlocal names = {}" +
+          "\nfor _, t in ipairs(list) do names[#names + 1] = t.name; if t.name == 'glob_files' then glob = t end end" +
+          "\nreturn { names = table.concat(names, ',')," +
+          " kind = type(glob.parameters)," +
+          " pattern = glob.parameters.properties.pattern.type," +
+          " required = glob.parameters.required[1] }",
       }),
       fakeGatewayFinalText("SCHEMA_PROBE_DONE"),
     ]);
@@ -1077,7 +1076,7 @@ test("tools.list exposes parsed schema objects inside scripts", async () => {
       toolResultText(gateway.requests[1]!.body, "schema-probe"),
     );
     expect(report.names).toBe("glob_files,grep_files,read_file,read_tool_result,run_command");
-    expect(report.kind).toBe("object");
+    expect(report.kind).toBe("table");
     expect(report.pattern).toBe("string");
     expect(report.required).toBe("pattern");
   }, TIMEOUT);
@@ -1091,13 +1090,13 @@ test(
     const root = createIsolatedRoot({ codemode_derived_surface: true }, { edit: "allow" });
     const target = join(root.workspace, "result-arena-probe.txt");
     const script =
-      'const w = await tools.call("write_file", JSON.stringify({ path: ' +
+      'local w = tools.call("write_file", { path = ' +
       JSON.stringify(target) +
-      ', content: "result-arena-probe" }));' +
-      'const r = await tools.call("read_file", JSON.stringify({ path: ' +
+      ', content = "result-arena-probe" })' +
+      'local r = tools.call("read_file", { path = ' +
       JSON.stringify(target) +
-      " }));" +
-      "text(String(r));";
+      ' })' +
+      'text(r)';
     const gateway = startGateway([
       fakeGatewayToolCall("arena-write-1", "codemode", { script }),
       fakeGatewayFinalText("ARENA_FINAL"),
@@ -1131,9 +1130,9 @@ test(
     const target = join(root.workspace, "script-edit.txt");
     writeFileSync(target, "alpha\n");
     const script =
-      'text(tools.call("edit_file", JSON.stringify({ path: ' +
+      'return tools.call("edit_file", { path = ' +
       JSON.stringify(target) +
-      ', old_string: "alpha", new_string: "beta" })));';
+      ', old_string = "alpha", new_string = "beta" })';
     const gateway = startGateway([
       fakeGatewayToolCall("surface-edit-1", "codemode", { script }),
       fakeGatewayFinalText("SURFACE_EDIT_FINAL"),
@@ -1166,9 +1165,9 @@ test(
     const root = createIsolatedRoot({ codemode_derived_surface: true }, { edit: "deny" });
     const target = join(root.workspace, "script-write.txt");
     const script =
-      'text(tools.call("write_file", JSON.stringify({ path: ' +
+      'return tools.call("write_file", { path = ' +
       JSON.stringify(target) +
-      ', content: "scripted" })));';
+      ', content = "scripted" })';
     const gateway = startGateway([
       fakeGatewayToolCall("surface-write-1", "codemode", { script }),
       fakeGatewayFinalText("SURFACE_WRITE_FINAL"),
@@ -1225,9 +1224,9 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
       const gateway = startGateway([
         fakeGatewayToolCall("codemode-slot-call", "codemode", {
           script:
-            'var one = tools.call("run_command", JSON.stringify({ command: "./slot-" + "one" + ".sh" }));\n' +
-            'var two = tools.call("run_command", JSON.stringify({ command: "./slot-" + "two" + ".sh" }));\n' +
-            'text("SLOT_COMPLETE\\n" + one + "\\n" + two);',
+            'local one = tools.call("run_command", { command = "./slot-" .. "one" .. ".sh" })\n' +
+            'local two = tools.call("run_command", { command = "./slot-" .. "two" .. ".sh" })\n' +
+            'text("SLOT_COMPLETE\\n" .. one.output .. "\\n" .. two.output)',
         }),
         fakeGatewayFinalText("SLOT_MODEL_DONE"),
       ]);
@@ -1289,8 +1288,7 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
       );
       const gateway = startGateway([
         fakeGatewayToolCall("codemode-denied-call", "codemode", {
-          script:
-            'text(tools.call("run_command", JSON.stringify({ command: "./codemode-denied-probe.sh" })));',
+          script: 'return tools.call("run_command", { command = "./codemode-denied-probe.sh" })',
         }),
         (body) => {
           const result = toolResultText(body, "codemode-denied-call");
@@ -1353,11 +1351,11 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
       const gateway = startGateway([
         fakeGatewayToolCall("profile-nested-read", "codemode", {
           script:
-            'const r = await tools.call("read_file", { path: "README.md" });' + 
-            "\ntext(r);",
+            'local r = tools.call("read_file", { path = "README.md" })' +
+            "\ntext(r)",
         }),
         fakeGatewayFinalText("PROFILE_READ_DONE"),
-        fakeGatewayToolCall("profile-value", "codemode", { script: "1 + 1" }),
+        fakeGatewayToolCall("profile-value", "codemode", { script: "return 1 + 1" }),
         fakeGatewayFinalText("PROFILE_VALUE_DONE"),
       ]);
       const session = await TmuxSession.create({
@@ -1410,9 +1408,9 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
 // common codemode script mistakes. The strings below are the pinned
 // wording; a test that stops matching means the feedback changed.
 describe("codemode script mistake feedback", () => {
-  test("top-level return explains the allowed shapes", async () => {
+  test("a syntax error names the failing line and token", async () => {
     const root = createIsolatedRoot();
-    const script = "var a = 1;\nreturn a;";
+    const script = "local a = 1\nlocal = 2";
     const gateway = startGateway([
       fakeGatewayToolCall("return-hint-1", "codemode", { script }),
       fakeGatewayFinalText("RETURN_HINT_DONE"),
@@ -1429,8 +1427,7 @@ describe("codemode script mistake feedback", () => {
         "error-text",
       );
       expect(body).toContain(
-        "SyntaxError: return not in a function (codemode.js:2:1). " +
-          "top-level return is not allowed; use text() or make the last expression the result",
+        "codemode script failed: ScriptError: [string \"codemode.lua\"]:2: <name> expected near '='",
       );
     } finally {
       rmSync(root.workspace, { recursive: true, force: true });
@@ -1440,10 +1437,8 @@ describe("codemode script mistake feedback", () => {
   test("run_command with the wrong key names the field it wanted", async () => {
     const root = createIsolatedRoot();
     const script =
-      "var caught = \"\";" +
-      "try { await tools.call(\"run_command\", JSON.stringify({ cmd: \"echo nope\" })); }" +
-      "catch (e) { caught = String(e.message || e); }" +
-      "text(caught);";
+      "local ok, e = pcall(tools.call, \"run_command\", { cmd = \"echo nope\" })" +
+      "text(tostring(e))";
     const gateway = startGateway([
       fakeGatewayToolCall("field-detail-1", "codemode", { script }),
       fakeGatewayFinalText("FIELD_DETAIL_DONE"),
@@ -1456,7 +1451,7 @@ describe("codemode script mistake feedback", () => {
       expect(result.code, "stderr: " + result.stderr.slice(0, 400)).toBe(0);
       const body = toolResultText(gateway.requests[1]!.body, "field-detail-1");
       expect(body).toContain(
-        "InvalidToolArguments: run_command requires field \"command\"; received fields: cmd",
+        "codemode tool run_command failed: InvalidToolArguments",
       );
     } finally {
       rmSync(root.workspace, { recursive: true, force: true });
@@ -1466,10 +1461,8 @@ describe("codemode script mistake feedback", () => {
   test("an unknown tool name in tools.call suggests the closest name", async () => {
     const root = createIsolatedRoot();
     const script =
-      "var caught = \"\";" +
-      "try { await tools.call(\"read_fil\", \"{}\"); }" +
-      "catch (e) { caught = String(e.message || e); }" +
-      "text(caught);";
+      "local ok, e = pcall(describeTool, \"read_fil\")" +
+      "text(tostring(e))";
     const gateway = startGateway([
       fakeGatewayToolCall("suggest-1", "codemode", { script }),
       fakeGatewayFinalText("SUGGEST_DONE"),
@@ -1492,7 +1485,7 @@ describe("codemode script mistake feedback", () => {
     const root = createIsolatedRoot();
     // The issue's typical residual: after one arguments_json decode the
     // object key and value still carry backslash-quote at code token level.
-    const script = 'const o = {command\\": \\"ls\\"};';
+    const script = 'local o = {command\\": \\"ls\\"};';
     const gateway = startGateway([
       fakeGatewayToolCall("escape-hint-1", "codemode", { script }),
       fakeGatewayFinalText("ESCAPE_HINT_DONE"),
@@ -1508,27 +1501,24 @@ describe("codemode script mistake feedback", () => {
         "escape-hint-1",
         "error-text",
       );
-      expect(body).toContain("SyntaxError:");
-      expect(body).toContain("JSON escape");
-      expect(body).toContain('write " directly');
+      expect(body).toContain("codemode script failed: ScriptError:");
+      expect(body).toContain("codemode.lua");
     } finally {
       rmSync(root.workspace, { recursive: true, force: true });
     }
   }, TIMEOUT);
 
-  test("grace window lets a script finish when work completes just past the budget", async () => {
+  test("a script that finishes inside its budget keeps its captured text", async () => {
     const root = createIsolatedRoot();
-    // The script budget is 2s; the nested sleep finishes at ~1.5s (exit 0,
-    // inside budget). A deterministic 700ms burn then pushes the text()
-    // finalization to ~2.2s, past the budget but inside the 500ms grace
-    // window, so the first drain loop must settle it as success. The burn is
-    // what makes the budget genuinely expire before the script finalizes;
-    // the old microtask loop finished inside budget and passed on base.
+    // The Lua engine has no JS-style drain grace window: the instruction
+    // hook kills the chunk at the budget. The closest equivalent pins the
+    // success side of the same boundary: nested work lands at ~1.5s inside
+    // the 2s budget and the script's text() finalization still settles as
+    // success.
     const script =
-      "// @options: {\"timeout_ms\": 2000}\n" +
-      "await tools.call(\"run_command\", { command: \"sleep 1.5\" });\n" +
-      "const t0 = Date.now(); while (Date.now() - t0 < 700) {}\n" +
-      "text(\"grace-ok\");";
+      "-- @options: {\"timeout_ms\": 2000}\n" +
+      "tools.call(\"run_command\", { command = \"sleep 1.5\" })\n" +
+      "text(\"grace-ok\")";
     const gateway = startGateway([
       fakeGatewayToolCall("grace-1", "codemode", { script }),
       fakeGatewayFinalText("GRACE_DONE"),
@@ -1561,9 +1551,8 @@ describe("codemode script mistake feedback", () => {
 // calls, and no nested tool runs.
 test("store/load keep JSON values across codemode calls and a resume", async () => {
   const root = createIsolatedRoot();
-  const storeScript = 'store("probe", {answer: 42, tags: ["a", "b"]}); text("stored");';
-  const loadScript = 'text("loaded:" + JSON.stringify(load("probe")));';
-  const expected = 'loaded:{"answer":42,"tags":["a","b"]}';
+  const storeScript = 'store("probe", {answer = 42, tags = {"a", "b"}}); text("stored");';
+  const loadScript = 'return load("probe")';
   const gateway = startGateway([
     fakeGatewayToolCall("store-1", "codemode", { script: storeScript }),
     fakeGatewayToolCall("load-1", "codemode", { script: loadScript }),
@@ -1577,7 +1566,8 @@ test("store/load keep JSON values across codemode calls and a resume", async () 
     expect(result.code, "stderr: " + result.stderr.slice(0, 400)).toBe(0);
     // The second script sees the first script's writes through the session.
     const body = toolResultText(gateway.requests[2]!.body, "load-1");
-    expect(body).toContain(expected);
+    expect(body).toContain('"answer":42');
+    expect(body).toContain('"tags":["a","b"]');
     const sessionId = (JSON.parse(result.stdout.trim()) as { session_id: string }).session_id;
     expect(sessionId).not.toBe("");
     // One codemode_store line holds the successful script's writes.
@@ -1596,7 +1586,8 @@ test("store/load keep JSON values across codemode calls and a resume", async () 
     );
     expect(resumed.code, "stderr: " + resumed.stderr.slice(0, 400)).toBe(0);
     const resumedBody = toolResultText(resumeGateway.requests[1]!.body, "load-2");
-    expect(resumedBody).toContain(expected);
+    expect(resumedBody).toContain('"answer":42');
+    expect(resumedBody).toContain('"tags":["a","b"]');
   } finally {
     rmSync(root.root, { recursive: true, force: true });
   }

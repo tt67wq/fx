@@ -145,12 +145,12 @@ describe.skipIf(SKIP)("tui: codemode cancel", () => {
         JSON.stringify({
           sandbox: "none",
           permission_mode: "full-access",
-          experimental: { codemode: true },
+          experimental: { codemode: true, codemode_engine: "lua" },
         }) + "\n",
       );
       gateway = startFakeGateway([
         fakeGatewayToolCall("codemode-cancel-hold", "codemode", {
-          script: "while (true) {}",
+          script: "while true do end",
         }),
         fakeGatewayFinalText(FOLLOW_UP_TEXT),
       ]);
