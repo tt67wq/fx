@@ -580,14 +580,7 @@ pub const Session = struct {
     }
 
     /// Stores a large body and returns its hash, once it is durable (D6).
-    /// A host session still held before its first turn stages the blob in
-    /// `.tmp/{id}` without publishing; its first turn carries it, so no
-    /// turn number is spent on a blob.
     pub fn putBlob(s: Session, bytes: []const u8) AppendError!BlobHash {
-        if (!s.import and s.inner.staysHeld(&.{})) {
-            try s.manager.ready();
-            return s.inner.putBlobStaged(bytes);
-        }
         return s.inner.putBlob(bytes);
     }
 
@@ -1008,10 +1001,12 @@ const api_tests = struct {
         const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
         defer s.release();
 
-        // Turn 1 carries a big blob that compaction drops.
+        // Turn 1 carries a big blob that compaction drops. The turn opens
+        // first so the session is published and its folder holds the blob.
+        _ = try s.append(&.{.turn_started});
         const dropped = try s.putBlob("OLD-BLOB-PAYLOAD-XXXX");
         var refs_d = [_][]const u8{&dropped};
-        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "tool_result", .data = "{\"tool\":\"old1\"}", .blobs = &refs_d } }, .turn_committed });
+        _ = try s.append(&.{ .{ .item = .{ .type = "tool_result", .data = "{\"tool\":\"old1\"}", .blobs = &refs_d } }, .turn_committed });
         _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"old2\"}" } }, .turn_committed });
 
         // Turn 3 stays open across the compaction; its turn_started precedes the compacted line.

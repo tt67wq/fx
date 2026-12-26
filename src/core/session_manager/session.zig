@@ -383,12 +383,8 @@ pub const Session = struct {
         const ts = session.timestamp();
         switch (session.phase) {
             .held => if (session.import) try session.holdImport(bodies, ts) else {
-                // A blob may be referenced only when it was staged before
-                // this first turn (`putBlobStaged`); the publish carries it.
-                if (hasBlobRefs(bodies)) {
-                    const staged = session.staged orelse return error.InvalidTransition;
-                    try session.checkBlobRefsIn(staged, bodies);
-                }
+                // Nothing exists on disk yet, so no blob can be referenced.
+                if (hasBlobRefs(bodies)) return error.InvalidTransition;
                 if (!hasTurnStart(bodies)) {
                     try session.hold(bodies, ts);
                 } else {
@@ -639,15 +635,7 @@ pub const Session = struct {
     /// again costs one stat.
     pub fn putBlob(session: *Session, bytes: []const u8) AppendError![schema.blob_hash_len]u8 {
         if (bytes.len > max_blob_bytes) return error.TooLarge;
-        return session.storeBlob(.{ .bytes = bytes }, false);
-    }
-
-    /// A blob stored before the first turn of a host session: staged in
-    /// `.tmp/{id}` without publishing, as an import stages its own (D59).
-    /// The first turn's publish carries it; no turn number is spent.
-    pub fn putBlobStaged(session: *Session, bytes: []const u8) AppendError![schema.blob_hash_len]u8 {
-        if (bytes.len > max_blob_bytes) return error.TooLarge;
-        return session.storeBlob(.{ .bytes = bytes }, true);
+        return session.storeBlob(.{ .bytes = bytes });
     }
 
     /// As `putBlob`, for the first `len` bytes of `file`, an open file
@@ -655,7 +643,7 @@ pub const Session = struct {
     /// copied in chunks, so the body is never whole in memory (D44).
     pub fn putBlobFile(session: *Session, file: std.Io.File, len: u64) AppendError![schema.blob_hash_len]u8 {
         if (len > max_blob_bytes) return error.TooLarge;
-        return session.storeBlob(.{ .file = .{ .file = file, .len = len } }, false);
+        return session.storeBlob(.{ .file = .{ .file = file, .len = len } });
     }
 
     const BlobSource = union(enum) {
@@ -665,7 +653,7 @@ pub const Session = struct {
 
     const blob_copy_chunk_bytes = 256 * 1024;
 
-    fn storeBlob(session: *Session, source: BlobSource, allow_staged: bool) AppendError![schema.blob_hash_len]u8 {
+    fn storeBlob(session: *Session, source: BlobSource) AppendError![schema.blob_hash_len]u8 {
         const env = session.env;
         const s = env.s;
         const io = s.io;
@@ -675,10 +663,8 @@ pub const Session = struct {
             defer session.mutex.unlock(io);
             switch (session.phase) {
                 .live => |live| break :blk s.openDir(live.dir, "blobs") catch |io_err| return storage.ioFault(io_err),
-                // An import stages its blobs before its one publish
-                // (D59); a host's first-turn blob stages the same way
-                // through `putBlobStaged`, without spending a turn.
-                .held => if (session.import or allow_staged) break :blk try session.stagedBlobs() else return error.InvalidTransition,
+                // An import stages its blobs before its one publish (D59).
+                .held => if (session.import) break :blk try session.stagedBlobs() else return error.InvalidTransition,
                 .failed => return session.fault orelse error.Io,
                 .closed => return error.SessionClosed,
             }
@@ -1939,6 +1925,11 @@ pub fn openSlim(env: *const Env, options: SlimOptions) SlimError!*Session {
     loaded.state.compaction_offset = null;
     loaded.state.last_compaction_seq = null;
     loaded.state.open_turn = null;
+    // The retained lines recount the turns they hold; the source's totals
+    // would double them. `last_turn` stays, so new turns continue its count.
+    loaded.state.committed = 0;
+    loaded.state.interrupted = 0;
+    loaded.state.last_interrupted = null;
     loaded.state.clearChildren(gpa);
     loaded.state.last_seq = 2;
     loaded.state.clean_exit = false;
