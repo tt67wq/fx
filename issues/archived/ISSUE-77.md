@@ -1,6 +1,6 @@
 # ISSUE-77: 单个长 session 磁盘瘦身（slim fork + `fx session slim`）
 
-状态：open（方案 A 实现轮进行中）
+状态：closed（2026-12-26 方案 A 已实现、三签齐全并合入，已归档）
 优先级：P1（用户核心场景：long-run 单会话磁盘无限增长，/compact 不回收任何字节）
 来源：2026-12-26 会话内实测分析（用户原话：「但是我用的最多的场景就是long-run session，我需要单个长session瘦身的方案，其他的旧session回收暂时不用考虑」「按 A 开工，先立 issue。」）
 
@@ -92,3 +92,23 @@ fx 的 v2 会话存储是纯 append-only（D48）：`/compact` 只追加 `compac
    `zig build test -Dtest-filter="slim" --summary all`（或 `-Dtest-filter=session slim`，以测试名统一含 `slim` 为准；且输出显示的测试数必须 >0，不接受 0 测试假绿）。
 6. `zig fmt --check` 对改动的 `.zig` 文件通过；`git diff --name-only main` 不超出 ownership。
 7. 产物走 git commit；交卷前跑 `python3 ~/.claude/skills/conductor/scripts/jev.py precheck <task包目录>`。
+
+
+## 实现与验收记录（2026-12-26）
+
+- 命令：`fx session slim <id> [--json]`（支持 `--id` 别名与 recover 一致）；输出 `kind=session_slim`、`slim_session_id`、`slim_bytes`、`source_bytes`、`history_len`、`files_complete`；未压缩源返回 `NoCompaction`（text 报错含 `has no compaction yet`）。
+- 实现（commit `e5950c5ca71e8c9e378366796c1fe1ed7d35d01f`，经 merge `aa851f1800` 合入 main）：
+  - 新增独立 `Manager.openSlim`（不动 `openFork` 与 `Fork.tla`）。新 log = `session_created` + 各非空设置最新值重发 `set` 行（`compaction_records`/`moved_files` 的 `blobs` 只含各自最终 map 闭包）+ 合并后的 `codemode_store`（`{"set":...,"delete":[]}`）+ `start_off..end` 保留段（仅保留最新 `compacted` 行，重编连续 seq，保留原 turn 号与 settings）。
+  - **不写预置 snapshot**，让 `verify` 与 `loadFolded` 从 line 1 纯 fold 得到完全一致的 state（否则 `verifySession` 的 snapshot-eql 不变量会把副本判为 `bad_snapshots=1`，`fx doctor` 报 damaged）。
+  - blob 采用「各 map key 最终 map 闭包 + 保留段引用」精确闭包链接，历史死 map/死 record 不带入；闭包内 blob 缺失拒绝发布（`error.Corrupt`），staging 经 `stage(null)` 原子发布，失败零残留。
+  - 生产 `putBlob`/`storeBlob` 语义保持基线不变（held 非 import 仍拒绝 `InvalidTransition`）。
+- 测试（TDD 红→绿）：基线 7 个红测断言零改动，另增 2 个（map 精确闭包与 verify 干净副本）。本地主 checkout 聚焦测试 `zig build test -Dtest-filter='session slim' --summary all` 59/59 通过；`tests/e2e/sessions.test.ts` 的 slim E2E 通过（1 pass / 63 expects，验证真实自动压缩后 slim、源 log 不变、副本 `--resume` 基于摘要继续）。
+- 三签与评审：impl 测试报告 PASS + conductor 亲跑复核（多轮裁决：`codemode_store` 数据补 `delete:[]`、SUMMARY-TWO `keep_from_turn=3`、`blobExists` 助手直接 stat、去掉重复 `sc.release()` 并调整 turn 1 publish 顺序）+ 独立 review worker 多轮评审（首轮 changes-requested 抓出 F1 跨代/分块 blob 漏链与 F2 snapshot 不符 fold 不变量两个 major，修复后两轮 approve，最终 `REVIEWED_SHA=e5950c5ca71e8c9e378366796c1fe1ed7d35d01f` 严格对齐）。
+- 真机隔离实测（用主 checkout `./zig-out/bin/fx` 在临时 HOME 对真实长会话 `ANHA5EBOvjUC` 的克隆操作，源零改动）：
+  - 源 259,151,641 字节 → 副本 31,797,769 字节（约 30.32 MiB，省 88%）；`log.jsonl` 从 129.5 MiB（35425 行）降到 1.23 MiB（343 行）；`blobs` 从 14139 个降到 5401 个。
+  - `fx session slim` EXIT=0（约 2 秒），随后 `fx session <新id> --json` EXIT=0 正常读取，`fx doctor --json` 对副本无 damaged 项。全量 `zig build test` 与 CI 由 CI 承担，未在本地跑全量。
+
+### 遗留非阻塞观察项（未修）
+
+- `keep_from_turn=null` 且无 `turn_started` 的保留段，重开后 `last_turn` 只从保留段 fold（内存预置的源 `last_turn` 不落盘），新 turn 编号可能从较小值起算；history 恢复走 `compaction_offset`/`keep_from_turn` 不受影响。
+- map 闭包展开跳过非法 value hash（与 D39 读时按损坏处理口径一致）；adapter 在发布后 `restoreFrom` 失败时保留已发布副本（与 `recover` 现有一致，可用 `Manager.delete` 手动清理）；usage 未列出 `--id` 别名（与 recover 一致）。
