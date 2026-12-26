@@ -1,6 +1,6 @@
 # ISSUE-72: Lua 沙箱替代 QuickJS 的可行性立项（数据已验证，实施待拍板）
 
-状态: open（路线 C 施工中——Phase A/B 已落地，Lua 可选引擎真机可用；默认切换待观察期数据）
+状态: closed（路线 C 已完成：QuickJS 已删除，Lua 为唯一 codemode 引擎，已合入并推双远端）
 优先级: P3（瘦身候选，非缺陷；现状零风险零成本）
 来源: 2026-12-22 quickjs-oxide 阅读引出的沙箱选型讨论 + 三轮 A/B 实测（216 次 async 链试验）
 关联: ISSUE-65（codemode 嵌套失败护栏，桥面重写需保留）；vendor/quickjs（build.zig:471）
@@ -99,3 +99,12 @@ PUC Lua 5.4.8（GitHub lua/lua v5.4.8 源码本地编译，lua.org 下载被 405
 - 已知非阻塞: cancel-flag 回归测试断言可观测契约但不钉新入口检查（eval 尾检查兜底）；QuickJS 安全面另见 quickjs-security 报告（vendor 0.18.0 含上游未修缺陷，加速路线 C 的论据）。
 
 下一步（路线 C 剩余）: 用户真实使用观察期 → JS async 并发使用频率统计 → 默认切 lua + QuickJS 降 opt-in → 观察后才删。
+
+
+## 最终落地记录：删除 QuickJS，all-in Lua（2026-12-26）
+
+- 决策与实现：用户观察期后拍板删除 QuickJS。主干删除 commit `d9ef09471f` 移除 `vendor/quickjs/`、`build.zig` 的 `addQuickJs` 链接、`src/tools/codemode/host.zig` 及纯 JS 测试/fuzz（净删约 8.66 万行）。`CodemodeEngine` 收敛为 `enum { lua }`，默认 `lua`，显式 `js` 在 `parseSettingsJson` 拒绝（`InvalidProfileConfiguration`）。
+- 模型描述与文档：`codemode_description` 从遗留 JS 顶层描述改为准确的 Lua 5.4 描述（984 字节 ≤1024 上限）；README Codemode 节、`settings_keys` 描述、`THIRD_PARTY_NOTICES.md` 同步更新。
+- E2E 迁移：4 个通用行为 E2E（admission/cancel/failure-streak/output）迁到显式 Lua 引擎与 Lua 脚本，用例数 33/2/3/5 不减；`codemode-engine.test.ts` 改为测显式 lua、默认 lua、拒绝 js 三契约；PGSO corpus 与 shard 权重条目不变。
+- 三签：测试报告 PASS；conductor 亲核断言与 diff 并亲跑窄单测（codemode 223、lua 102 等 13 个模块全绿）与 E2E；独立评审 worker 给出 `approve`，`REVIEWED_SHA=b9e86aec42cd412d231a62447dded2e1cba357d1`（评审 SHA 后仅跟了一个改注释与测试变量名的纯清理小 commit，不改产品行为）。评审亲跑 5 个 E2E 全 46/46 绿，对抗探针确认无拒绝类断言假绿、无配置放行旁路，resume 不依赖 `codemode_engine`。
+- 后续非阻塞小修：Lua 报错信息两处 parity 小缺口（unknown tool 相近建议、InvalidToolArguments 字段详情）已单独立 ISSUE-78。
