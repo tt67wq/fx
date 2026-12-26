@@ -352,7 +352,10 @@ describe("cli: help", () => {
       expect(stdout.match(/𝒇x/g) ?? []).toHaveLength(1);
       expect(stdout).toContain("fx starts an interactive session by default.");
       expect(stdout).toContain("Commands:\n");
-      expect(stdout).toContain("Run one noninteractive request");
+      expect(stdout).not.toContain("Run one noninteractive request");
+      expect(stdout).not.toContain("ask <prompt>");
+      expect(stdout).not.toContain("pr [context]");
+      expect(stdout).not.toContain("issue [context]");
       expect(stdout).toContain("Sign in to a model provider");
       expect(stdout).toContain("Sign out of a model provider");
       expect(stdout).toContain("Choose the active model provider");

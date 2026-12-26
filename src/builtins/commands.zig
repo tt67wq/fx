@@ -218,6 +218,7 @@ pub const top_level_specs = [_]TopLevelSpec{
     .{
         .kind = .ask,
         .token = "ask",
+        .hidden_from_top_level_help = true,
         .usage = "ask " ++ agent_run_usage ++ " [--image PATH] [--system TEXT] [--json] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save] [--no-color] [--resume <last|<id>>] [--] <prompt>",
         .summary = "Run one noninteractive request",
         .options = &ask_options,
@@ -233,6 +234,7 @@ pub const top_level_specs = [_]TopLevelSpec{
     .{
         .kind = .pr,
         .token = "pr",
+        .hidden_from_top_level_help = true,
         .usage = "pr " ++ agent_run_usage ++ " [--create] [--] [context]",
         .summary = "Draft or publish a pull request",
         .options = &pr_options,
@@ -243,6 +245,7 @@ pub const top_level_specs = [_]TopLevelSpec{
     .{
         .kind = .issue,
         .token = "issue",
+        .hidden_from_top_level_help = true,
         .usage = "issue " ++ agent_run_usage ++ " [--create] [--] [context]",
         .summary = "Draft or publish a GitHub issue",
         .options = &issue_options,
@@ -444,13 +447,6 @@ pub const top_level_help_fast_buffer_bytes: usize = 32 * 1024;
 
 pub const top_level_help_groups = [_]TopLevelHelpGroup{
     .{ .entries = &.{
-        .{ .kind = .ask, .usage = "ask <prompt>" },
-    } },
-    .{ .entries = &.{
-        .{ .kind = .pr, .usage = "pr [context]" },
-        .{ .kind = .issue, .usage = "issue [context]" },
-    } },
-    .{ .entries = &.{
         .{ .kind = .sessions, .usage = "sessions" },
         .{ .kind = .session, .usage = "session <last|id>" },
         .{ .usage = "session resume [last|id]", .summary = "Resume the latest workspace session or a session by id" },
@@ -614,7 +610,6 @@ pub const top_level_flags = [_]TopLevelFlag{
 pub const top_level_examples = [_]TopLevelExample{
     .{ .command = "fx", .description = "Start a fresh interactive session" },
     .{ .command = "fx \"Fix the failing login test\"", .description = "Start a session with a first prompt" },
-    .{ .command = "fx ask \"Explain the changes in this repository\"", .description = "Run one request and exit" },
     .{ .command = "fx session resume last", .description = "Continue the latest session for this workspace" },
     .{ .command = "fx status --json", .description = "Inspect the current configuration as JSON" },
 };
@@ -632,7 +627,7 @@ pub const top_level_resources = [_]TopLevelResource{
 pub const top_level_registry = TopLevelRegistry{
     .specs = top_level_specs[0..],
     .description = "Fast, native coding agent for the terminal.",
-    .interactive_hint = "fx starts an interactive session by default. Use `fx ask` to run one noninteractive request.",
+    .interactive_hint = "fx starts an interactive session by default.",
     .help_groups = top_level_help_groups[0..],
     .flags = top_level_flags[0..],
     .examples = top_level_examples[0..],
@@ -918,4 +913,24 @@ test "the launch usage line pairs each --no- spelling with its flag" {
     try std.testing.expect(std.mem.startsWith(u8, launch_usage, "usage: fx [--context-limit <spec>] [--add-dir <path>] [--no-additional-dirs] "));
     try std.testing.expect(std.mem.find(u8, launch_usage, " [--fast|--no-fast] ") != null);
     try std.testing.expect(std.mem.endsWith(u8, launch_usage, " <command>\n"));
+}
+
+test "top-level help hides ask pr and issue while commands stay runnable" {
+    const alloc = std.testing.allocator;
+    const text = try renderTopLevelHelp(alloc, 100, "0.0.0");
+    defer alloc.free(text);
+    try std.testing.expect(std.mem.find(u8, text, "ask <prompt>") == null);
+    try std.testing.expect(std.mem.find(u8, text, "pr [context]") == null);
+    try std.testing.expect(std.mem.find(u8, text, "issue [context]") == null);
+    try std.testing.expect(std.mem.find(u8, text, "Run one noninteractive request") == null);
+    try std.testing.expect(std.mem.find(u8, text, "fx ask") == null);
+    try std.testing.expect(std.mem.find(u8, text, "\n\n\n") == null);
+
+    try std.testing.expectEqual(TopLevelKind.ask, topLevelKindFromToken("ask").?);
+    try std.testing.expectEqual(TopLevelKind.pr, topLevelKindFromToken("pr").?);
+    try std.testing.expectEqual(TopLevelKind.issue, topLevelKindFromToken("issue").?);
+
+    const ask_help = try renderTopLevelCommandHelp(alloc, .ask);
+    defer alloc.free(ask_help);
+    try std.testing.expect(std.mem.find(u8, ask_help, "Run one noninteractive request") != null);
 }

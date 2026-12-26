@@ -1706,9 +1706,11 @@ test "rendered top-level help is a complete CLI navigation page" {
     try std.testing.expect(std.mem.find(u8, text, "fx starts an interactive session by default.") != null);
     try std.testing.expect(std.mem.find(u8, text, "fx <command> [...flags] [...args]") != null);
     try std.testing.expect(std.mem.find(u8, text, "Commands:") != null);
-    try std.testing.expect(std.mem.find(u8, text, "ask <prompt>") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Run one noninteractive request") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Draft or publish a GitHub issue") != null);
+    try std.testing.expect(std.mem.find(u8, text, "ask <prompt>") == null);
+    try std.testing.expect(std.mem.find(u8, text, "pr [context]") == null);
+    try std.testing.expect(std.mem.find(u8, text, "Run one noninteractive request") == null);
+    try std.testing.expect(std.mem.find(u8, text, "Draft or publish a GitHub issue") == null);
+    try std.testing.expect(std.mem.find(u8, text, "Draft or publish a pull request") == null);
     try std.testing.expect(std.mem.find(u8, text, "credits|balance") != null);
     try std.testing.expect(std.mem.find(u8, text, "upgrade|update") != null);
     try std.testing.expect(std.mem.find(u8, text, "Sign in to a model provider") != null);
@@ -1735,7 +1737,7 @@ test "rendered top-level help is a complete CLI navigation page" {
     try std.testing.expect(std.mem.find(u8, text, "FX_EXPERIMENTAL_WORKSPACE_ACCESS=1") == null);
     try std.testing.expect(std.mem.find(u8, text, "Supported for interactive, resume, ask, PR, and issue launches") == null);
     try std.testing.expect(std.mem.find(u8, text, "Examples:") != null);
-    try std.testing.expect(std.mem.find(u8, text, "fx ask \"Explain the changes in this repository\"") != null);
+    try std.testing.expect(std.mem.find(u8, text, "fx ask \"Explain the changes in this repository\"") == null);
     try std.testing.expect(std.mem.find(u8, text, "fx session resume last") != null);
     try std.testing.expect(std.mem.find(u8, text, "session resume [last|id]") != null);
     try std.testing.expect(std.mem.find(u8, text, "fx status --json") != null);
@@ -1771,7 +1773,7 @@ test "terminal top-level help adds styling without changing visible content" {
     try std.testing.expect(std.mem.find(u8, plain, "\x1b[") == null);
     try std.testing.expect(std.mem.startsWith(u8, terminal, "\x1b[1m𝒇x\x1b[0m"));
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[1mUsage:\x1b[0m") != null);
-    try std.testing.expect(std.mem.find(u8, terminal, "\x1b[39mask <prompt>\x1b[0m") != null);
+    try std.testing.expect(std.mem.find(u8, terminal, "\x1b[39msessions\x1b[0m") != null);
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[38;5;243mFast, native coding agent") != null);
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[4mhttps://fx.sh/docs\x1b[0m") != null);
     try std.testing.expect(std.mem.find(u8, terminal, "\x1b[39mrun `/feedback` inside fx\x1b[0m") != null);
