@@ -641,6 +641,29 @@ pub fn recover(store: *Store, alloc: Allocator, id: []const u8) !Recovered {
     return .{ .id = copy_id, .history_len = restored.history.len, .files_complete = store.copyFiles(id, copy_id) };
 }
 
+pub const Slimmed = struct {
+    id: []u8,
+    history_len: usize,
+    source_bytes: u64,
+    slim_bytes: u64,
+    files_complete: bool = true,
+
+    pub fn deinit(self: *Slimmed, alloc: Allocator) void {
+        alloc.free(self.id);
+        self.* = undefined;
+    }
+};
+
+/// `fx session slim` (ISSUE-77 plan A): copy the newest compaction cycle of
+/// `id` into a smaller new root session, keeping only referenced blobs.
+/// The source session is never modified. Caller owns the result.
+pub fn slim(store: *Store, alloc: Allocator, id: []const u8) !Slimmed {
+    _ = store;
+    _ = alloc;
+    _ = id;
+    return error.NoCompaction;
+}
+
 /// `fx session recover` on a session only v1 holds (D64). Caller owns the
 /// result.
 fn salvageV1(store: *Store, alloc: Allocator, id: []const u8) !Recovered {
@@ -5591,6 +5614,78 @@ const TestHome = struct {
         t.tmp.cleanup();
     }
 };
+
+test "session slim: slim restores the same summary and retained turns and shrinks disk" {
+    var t: TestHome = undefined;
+    try t.init();
+    defer t.deinit();
+    var model = "m".*;
+    const s = try Session.create(testing.allocator, &t.store, "/w", .ask, testSeed(&model));
+    const big = try testing.allocator.alloc(u8, 200 * 1024);
+    defer testing.allocator.free(big);
+    @memset(big, 'q');
+    try s.commitTurn(assistantTurn(big, "done old"), types.ConversationLanguage.default());
+    try s.commitTurn(assistantTurn("two", "2"), types.ConversationLanguage.default());
+    try s.commitTurn(assistantTurn("three", "3"), types.ConversationLanguage.default());
+    var summary = "slim summary of 1-2".*;
+    try s.commitCompaction(.{ .summary = &summary, .removed_turn_count = 2, .compaction_count = 1 }, false, .{ .turns = 2 });
+    try s.commitTurn(assistantTurn("four", "4"), types.ConversationLanguage.default());
+    const src_id = try testing.allocator.dupe(u8, s.id());
+    defer testing.allocator.free(src_id);
+    s.close();
+
+    var src_restored = blk: {
+        const r = try Session.resumeSession(testing.allocator, &t.store, .{ .id = src_id }, "/w", .ask);
+        defer r.close();
+        break :blk try r.restore(testing.allocator);
+    };
+    defer src_restored.deinit(testing.allocator);
+
+    var out = try slim(&t.store, testing.allocator, src_id);
+    defer out.deinit(testing.allocator);
+    try testing.expect(!std.mem.eql(u8, out.id, src_id));
+    try testing.expect(out.slim_bytes < out.source_bytes);
+    try testing.expectEqual(src_restored.history.len, out.history_len);
+
+    const r2 = try Session.resumeSession(testing.allocator, &t.store, .{ .id = out.id }, "/w", .ask);
+    defer r2.close();
+    var got = try r2.restore(testing.allocator);
+    defer got.deinit(testing.allocator);
+    try testing.expectEqual(src_restored.history.len, got.history.len);
+    try testing.expectEqualStrings("slim summary of 1-2", got.history[0].compacted_summary.summary);
+    for (src_restored.history[1..], got.history[1..]) |a, b| {
+        switch (a) {
+            .assistant => |at| try testing.expectEqualStrings(at.user.text, b.assistant.user.text),
+            else => return error.TestUnexpectedResult,
+        }
+    }
+    try r2.commitTurn(assistantTurn("after slim", "5"), types.ConversationLanguage.default());
+}
+
+test "session slim: adapter slim on an uncompacted session returns NoCompaction" {
+    var t: TestHome = undefined;
+    try t.init();
+    defer t.deinit();
+    var model = "m".*;
+    // First prove slim works on a compacted session (stub fails here -> RED).
+    const sc = try Session.create(testing.allocator, &t.store, "/w", .ask, testSeed(&model));
+    try sc.commitTurn(assistantTurn("a", "1"), types.ConversationLanguage.default());
+    var summary = "sum".*;
+    try sc.commitCompaction(.{ .summary = &summary, .removed_turn_count = 1, .compaction_count = 1 }, false, .{ .turns = 1 });
+    const cid = try testing.allocator.dupe(u8, sc.id());
+    defer testing.allocator.free(cid);
+    sc.close();
+    var ok_slim = try slim(&t.store, testing.allocator, cid);
+    ok_slim.deinit(testing.allocator);
+
+    // Then an uncompacted session must be refused with NoCompaction.
+    const s = try Session.create(testing.allocator, &t.store, "/w", .ask, testSeed(&model));
+    try s.commitTurn(assistantTurn("hello", "world"), types.ConversationLanguage.default());
+    const id = try testing.allocator.dupe(u8, s.id());
+    defer testing.allocator.free(id);
+    s.close();
+    try testing.expectError(error.NoCompaction, slim(&t.store, testing.allocator, id));
+}
 
 test "the store refuses a sessions folder that is a file or a symlink, and opens a missing one (D67)" {
     var tmp = testing.tmpDir(.{ .iterate = true });

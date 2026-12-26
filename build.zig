@@ -80,9 +80,10 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run fx");
     run_step.dependOn(&run_cmd.step);
 
+    const test_filters = b.option([]const []const u8, "test-filter", "Only run tests matching these substrings") orelse &.{};
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,
-        .filters = b.option([]const []const u8, "test-filter", "Only run tests matching these substrings") orelse &.{},
+        .filters = test_filters,
     });
     const run_exe_tests = b.addRunArtifact(exe_tests);
     run_exe_tests.step.dependOn(b.getInstallStep());
@@ -95,12 +96,13 @@ pub fn build(b: *std.Build) void {
     exe.root_module.addImport("test_paths", test_paths_module);
 
     // The session manager's own tests, as fx compiles it (no hooks).
-    const session_manager_tests = b.addTest(.{ .root_module = session_manager });
+    const session_manager_tests = b.addTest(.{ .root_module = session_manager, .filters = test_filters });
 
     const run_session_manager_tests = b.addRunArtifact(session_manager_tests);
     // And with its fault and trace hooks, whose tests fx's build leaves out.
     const session_manager_hook_tests = b.addTest(.{
         .root_module = sessionManagerModule(b, target, optimize, null, true, fuzz_corpora),
+        .filters = test_filters,
     });
     session_manager_hook_tests.root_module.sanitize_thread = sanitize_thread;
     if (sanitize_thread and target.result.os.tag == .linux and

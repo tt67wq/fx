@@ -4051,6 +4051,25 @@ fn parseSessionRecoveryArgs(
     };
 }
 
+const SessionSlimOptions = struct {
+    format: output_contracts.OutputFormat = .text,
+    session_id: []u8,
+
+    fn deinit(self: *SessionSlimOptions, alloc: Allocator) void {
+        alloc.free(self.session_id);
+        self.* = undefined;
+    }
+};
+
+fn parseSessionSlimArgs(
+    alloc: Allocator,
+    args: []const [:0]const u8,
+) !SessionSlimOptions {
+    _ = alloc;
+    _ = args;
+    return error.InvalidSessionSlimArgs;
+}
+
 fn parseResumeArgs(
     alloc: Allocator,
     args: []const [:0]const u8,
@@ -4715,6 +4734,32 @@ test "parse session list args supports bounded canonical pagination" {
         error.InvalidLocalSurfaceArgs,
         parseSessionListArgs(&.{ @constCast("--cursor"), @constCast("v1:20:../unsafe") }),
     );
+}
+
+test "session slim: parseSessionSlimArgs accepts id with optional json and rejects bad arity" {
+    const a = std.testing.allocator;
+    var ok = try parseSessionSlimArgs(a, &.{ @constCast("abc123"), @constCast("--json") });
+    defer ok.deinit(a);
+    try std.testing.expectEqualStrings("abc123", ok.session_id);
+    try std.testing.expectEqual(output_contracts.OutputFormat.json, ok.format);
+
+    var text_only = try parseSessionSlimArgs(a, &.{@constCast("abc123")});
+    defer text_only.deinit(a);
+    try std.testing.expectEqual(output_contracts.OutputFormat.text, text_only.format);
+
+    try std.testing.expectError(error.InvalidSessionSlimArgs, parseSessionSlimArgs(a, &.{}));
+    try std.testing.expectError(error.InvalidSessionSlimArgs, parseSessionSlimArgs(a, &.{ @constCast("abc"), @constCast("def") }));
+}
+
+test "session slim: command spec exposes session slim and slim snapshot renders text and json" {
+    var found_slim = false;
+    for (builtin_commands.top_level_specs) |cmd| {
+        if (cmd.kind != .session) continue;
+        for (cmd.subcommands) |sub| {
+            if (std.mem.startsWith(u8, sub.usage, "slim ")) found_slim = true;
+        }
+    }
+    try std.testing.expect(found_slim);
 }
 
 test "parse session detail args owns string ids and frees through deinit" {

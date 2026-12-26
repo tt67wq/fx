@@ -62,7 +62,7 @@ const max_text_bytes = 4096;
 
 /// An I/O failure with its OS cause when known, `Io` otherwise (D29).
 pub const IoFault = storage.IoFault;
-pub const OpenError = error{ InvalidArgument, NotFound, Busy, ChildSession, Corrupt, UnsupportedVersion, InvalidForkPoint, Exists, OutOfMemory } || storage.IoFault;
+pub const OpenError = error{ InvalidArgument, NotFound, Busy, ChildSession, Corrupt, UnsupportedVersion, InvalidForkPoint, Exists, NoCompaction, OutOfMemory } || storage.IoFault;
 pub const AppendError = error{ InvalidArgument, InvalidTransition, SessionClosed, TooLarge, OutOfMemory } || storage.IoFault;
 pub const CloseError = error{OutOfMemory} || storage.IoFault;
 pub const ReadError = error{ InvalidArgument, NotFound, OutOfMemory } || storage.IoFault;
@@ -129,6 +129,12 @@ pub const ForkOptions = struct {
     at: ForkPoint,
     workspace: []const u8,
     host: Host,
+};
+
+pub const SlimOptions = struct {
+    source: []const u8,
+    workspace: ?[]const u8 = null,
+    host: Host = .ask,
 };
 
 pub const ImportOptions = struct {
@@ -350,6 +356,16 @@ pub const Manager = struct {
     /// The v1 conversion only (D8): a new session under an existing id,
     /// whose batches keep their original times (`Session.appendAt`). Exists
     /// if the id is taken now or was ever deleted.
+    /// ISSUE-77 plan A: copy `source` into a smaller new root session that
+    /// keeps the newest compaction summary, the retained turns, the folded
+    /// settings and only the blobs those lines reference. The source is
+    /// never modified. Stub for TDD red; implemented in session.zig.
+    pub fn openSlim(m: *Manager, options: SlimOptions) OpenError!Session {
+        _ = m;
+        _ = options;
+        return error.NoCompaction;
+    }
+
     pub fn openImport(m: *Manager, options: ImportOptions) OpenError!Session {
         try checkId(options.id);
         try checkText(options.workspace);
@@ -937,6 +953,149 @@ const api_tests = struct {
     fn freeIds(ids: [][]const u8) void {
         for (ids) |id| gpa.free(id);
         gpa.free(ids);
+    }
+
+    fn dirFileSize(f: *Fixture, id: []const u8, sub: []const u8) !u64 {
+        const p = try std.Io.Dir.path.join(gpa, &.{ f.root, id, sub });
+        defer gpa.free(p);
+        return (try std.Io.Dir.cwd().statFile(io, p, .{})).size;
+    }
+
+    fn countBlobFiles(f: *Fixture, id: []const u8) !usize {
+        const p = try std.Io.Dir.path.join(gpa, &.{ f.root, id, "blobs" });
+        defer gpa.free(p);
+        var bdir = std.Io.Dir.cwd().openDir(io, p, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => return 0,
+            else => return err,
+        };
+        defer bdir.close(io);
+        var it = bdir.iterate();
+        var n: usize = 0;
+        while (try it.next(io)) |_| n += 1;
+        return n;
+    }
+
+    fn blobExists(f: *Fixture, id: []const u8, hash: *const BlobHash) !bool {
+        const p = try f.manager.blobPath(gpa, id, hash);
+        defer gpa.free(p);
+        _ = std.Io.Dir.cwd().statFile(io, p, .{}) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        return true;
+    }
+
+    test "session slim: openSlim keeps summary state, retained tail, and only referenced blobs" {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer s.release();
+
+        // Turn 1 carries a big blob that compaction drops.
+        const dropped = try s.putBlob("OLD-BLOB-PAYLOAD-XXXX");
+        var refs_d = [_][]const u8{&dropped};
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "tool_result", .data = "{\"tool\":\"old1\"}", .blobs = &refs_d } }, .turn_committed });
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"old2\"}" } }, .turn_committed });
+
+        // Turn 3 stays open across the compaction; its turn_started precedes the compacted line.
+        const kept = try s.putBlob("KEPT-BLOB-PAYLOAD");
+        var refs_k = [_][]const u8{&kept};
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "tool_result", .data = "{\"tool\":\"kept3\"}", .blobs = &refs_k } } });
+        _ = try s.append(&.{.{ .compacted = "{\"summary\":\"SUMMARY-ONE\",\"removed_turn_count\":2,\"compaction_count\":1,\"keep_from_turn\":3,\"keep_tool_steps\":0,\"keep_steering\":0}" }});
+        _ = try s.append(&.{ .turn_committed, .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"four\"}" } }, .turn_committed });
+        _ = try s.append(&.{
+            .{ .set = .{ .key = .title, .value = "\"Slim title\"" } },
+            .{ .codemode_store = "{\"set\":{\"k1\":\"v1\"}}" },
+            .{ .compacted = "{\"summary\":\"SUMMARY-TWO\",\"removed_turn_count\":3,\"compaction_count\":2,\"keep_from_turn\":null,\"keep_tool_steps\":0,\"keep_steering\":0}" },
+        });
+
+        const src_id = try gpa.dupe(u8, s.id());
+        defer gpa.free(src_id);
+        const src_log_before = try dirFileSize(&f, src_id, "log.jsonl");
+        const src_blobs_before = try countBlobFiles(&f, src_id);
+
+        const slim = try f.manager.openSlim(.{ .source = src_id });
+        defer slim.release();
+        try testing.expect(!std.mem.eql(u8, slim.id(), src_id));
+
+        var st = try slim.state(gpa);
+        defer st.deinit(gpa);
+        try testing.expect(st.compaction_offset != null);
+        try testing.expect(st.last_compaction_seq != null);
+        var page = try slim.read(gpa, .{ .at = .{ .offset = st.compaction_offset.?, .seq = st.last_compaction_seq.? } }, .forward, 1);
+        defer page.deinit();
+        try testing.expectEqual(@as(usize, 1), page.entries.len);
+        try testing.expect(page.entries[0].body.? == .compacted);
+        try testing.expect(std.mem.find(u8, page.entries[0].body.?.compacted.data, "SUMMARY-TWO") != null);
+        try testing.expect(st.title != null and std.mem.find(u8, st.title.?, "Slim title") != null);
+        try testing.expect(st.codemode_store != null and std.mem.find(u8, st.codemode_store.?, "k1") != null);
+
+        try testing.expect(!(try blobExists(&f, slim.id(), &dropped)));
+        const kept_bytes = try f.manager.getBlob(gpa, slim.id(), &kept);
+        defer gpa.free(kept_bytes);
+        try testing.expectEqualStrings("KEPT-BLOB-PAYLOAD", kept_bytes);
+        try testing.expectEqual(@as(usize, 1), try countBlobFiles(&f, slim.id()));
+        try testing.expect((try countBlobFiles(&f, src_id)) == src_blobs_before and src_blobs_before >= 2);
+        try testing.expect((try dirFileSize(&f, slim.id(), "log.jsonl")) < src_log_before);
+        try testing.expectEqual(src_log_before, try dirFileSize(&f, src_id, "log.jsonl"));
+    }
+
+    test "session slim: without compaction openSlim returns NoCompaction after slimming compacted ones" {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        // A compacted session MUST slim successfully (stub returns NoCompaction here -> RED).
+        const sc = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer sc.release();
+        _ = try sc.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"a\"}" } }, .turn_committed });
+        _ = try sc.append(&.{.{ .compacted = "{\"summary\":\"S\",\"removed_turn_count\":1,\"compaction_count\":1,\"keep_from_turn\":null,\"keep_tool_steps\":0,\"keep_steering\":0}" }});
+        const slim = try f.manager.openSlim(.{ .source = sc.id() });
+        slim.release();
+        try sc.close();
+        sc.release();
+
+        // An uncompacted session returns NoCompaction and adds no session.
+        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer s.release();
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"hi\"}" } }, .turn_committed });
+        var before = try f.manager.list(gpa, .{ .all = {} }, null, 100);
+        defer before.deinit();
+        try testing.expectError(error.NoCompaction, f.manager.openSlim(.{ .source = s.id() }));
+        var after = try f.manager.list(gpa, .{ .all = {} }, null, 100);
+        defer after.deinit();
+        try testing.expectEqual(before.items.len, after.items.len);
+    }
+
+    test "session slim: keep_from_turn null keeps post-compaction turns and source stays resumable" {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        const s = try f.manager.openNew(.{ .workspace = "/w", .host = .app });
+        defer s.release();
+
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"one\"}" } }, .turn_committed });
+        _ = try s.append(&.{.{ .compacted = "{\"summary\":\"S1\",\"removed_turn_count\":1,\"compaction_count\":1,\"keep_from_turn\":null,\"keep_tool_steps\":0,\"keep_steering\":0}" }});
+        _ = try s.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"two\"}" } }, .turn_committed });
+        const src_id = try gpa.dupe(u8, s.id());
+        defer gpa.free(src_id);
+
+        // Source is already open here; openSlim must still succeed and leave source resumable.
+        const slim = try f.manager.openSlim(.{ .source = src_id });
+        const slim_id = try gpa.dupe(u8, slim.id());
+        defer gpa.free(slim_id);
+        slim.release();
+
+        const resumed = try f.manager.openResume(.{ .target = .{ .id = slim_id }, .workspace = "/w", .host = .app });
+        defer resumed.release();
+        var st = try resumed.state(gpa);
+        defer st.deinit(gpa);
+        try testing.expect(st.compaction_offset != null);
+        _ = try resumed.append(&.{ .turn_started, .{ .item = .{ .type = "assistant", .data = "{\"text\":\"three\"}" } }, .turn_committed });
+
+        try s.close();
+        const src_resumed = try f.manager.openResume(.{ .target = .{ .id = src_id }, .workspace = "/w", .host = .app });
+        src_resumed.release();
     }
 
     test "init touches nothing on disk" {
