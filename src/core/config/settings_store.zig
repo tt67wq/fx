@@ -99,8 +99,6 @@ pub const UserSettingsPatch = struct {
     clear_credential_source: bool = false,
     yolo_acknowledged: ?bool = null,
     effort: ?types.ReasoningEffort = null,
-    fast_mode: ?bool = null,
-    ultrafast_mode: ?bool = null,
     slash_menu_categories: ?bool = null,
     collapse_tool_calls: ?bool = null,
     show_thinking: ?bool = null,
@@ -124,7 +122,7 @@ pub const UserSettingsPatch = struct {
     auto_compact_tokens: ?usize = null,
     provider_strict: ?bool = null,
     context: ?bool = null,
-    /// Removes a plain setting, such as `fast_mode` or `statusLine.context`,
+    /// Removes a plain setting, such as `effort` or `statusLine.context`,
     /// so it falls back to its default. Distinct from the fields above, where
     /// null means "leave unchanged".
     remove: ?[]const u8 = null,
@@ -137,8 +135,6 @@ pub const UserSettingsPatch = struct {
             !self.clear_credential_source and
             self.yolo_acknowledged == null and
             self.effort == null and
-            self.fast_mode == null and
-            self.ultrafast_mode == null and
             self.slash_menu_categories == null and
             self.collapse_tool_calls == null and
             self.show_thinking == null and
@@ -244,8 +240,6 @@ const UserPreferenceField = enum(u4) {
     model,
     permission_mode,
     effort,
-    fast_mode,
-    ultrafast_mode,
     slash_menu_categories,
     collapse_tool_calls,
     show_thinking,
@@ -265,8 +259,6 @@ const UserPreferenceField = enum(u4) {
             .model => "settings.json.preference-migration.model.json",
             .permission_mode => "settings.json.preference-migration.permission_mode.json",
             .effort => "settings.json.preference-migration.effort.json",
-            .fast_mode => "settings.json.preference-migration.fast_mode.json",
-            .ultrafast_mode => "settings.json.preference-migration.ultrafast_mode.json",
             .slash_menu_categories => "settings.json.preference-migration.slash_menu_categories.json",
             .collapse_tool_calls => "settings.json.preference-migration.collapse_tool_calls.json",
             .show_thinking => "settings.json.preference-migration.show_thinking.json",
@@ -284,8 +276,6 @@ const user_preference_fields = [_]UserPreferenceField{
     .model,
     .permission_mode,
     .effort,
-    .fast_mode,
-    .ultrafast_mode,
     .slash_menu_categories,
     .collapse_tool_calls,
     .show_thinking,
@@ -1002,12 +992,10 @@ fn removablePath(path: []const u8) bool {
 }
 
 /// Removes `path` and reports whether it was set. A parent object left empty
-/// goes too, and clearing `fast_mode` drops the fx-managed
-/// `fast_mode_model_bound` that belongs to it.
+/// goes too.
 fn removePath(object: *std.json.ObjectMap, path: []const u8) bool {
     const dot = std.mem.findScalar(u8, path, '.') orelse {
         const removed = object.orderedRemove(path);
-        if (removed and std.mem.eql(u8, path, "fast_mode")) _ = object.orderedRemove("fast_mode_model_bound");
         return removed;
     };
     var removed = removeChild(object, path[0..dot], path[dot + 1 ..]);
@@ -1070,11 +1058,11 @@ test "removing a plain preference clears it and an emptied parent" {
     var root = try std.json.parseFromSliceLeaky(
         std.json.Value,
         arena.allocator(),
-        "{\"fast_mode\":true,\"fast_mode_model_bound\":true,\"statusLine\":{\"context\":true},\"notifications\":{\"max\":true,\"turn_end\":true}}",
+        "{\"show_thinking\":true,\"statusLine\":{\"context\":true},\"notifications\":{\"max\":true,\"turn_end\":true}}",
         .{},
     );
-    try std.testing.expect((try applyUserPatchToRoot(arena.allocator(), &root, .{ .remove = "fast_mode" })).changed);
-    try std.testing.expect(!root.object.contains("fast_mode") and !root.object.contains("fast_mode_model_bound"));
+    try std.testing.expect((try applyUserPatchToRoot(arena.allocator(), &root, .{ .remove = "show_thinking" })).changed);
+    try std.testing.expect(!root.object.contains("show_thinking"));
 
     try std.testing.expect((try applyUserPatchToRoot(arena.allocator(), &root, .{ .remove = "statusLine.context" })).changed);
     try std.testing.expect(!root.object.contains("statusLine"));
@@ -1136,19 +1124,6 @@ test "clearing the credential choice removes the key rather than blanking it" {
     try std.testing.expect(!application.changed);
 }
 
-test "ultrafast user patch writes a profile-owned bool" {
-    const alloc = std.testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    var parsed = try std.json.parseFromSlice(std.json.Value, arena.allocator(), "{}", .{});
-    defer parsed.deinit();
-    var root = parsed.value;
-
-    const application = try applyUserPatchToRoot(arena.allocator(), &root, .{ .ultrafast_mode = false });
-    try std.testing.expect(application.changed);
-    try std.testing.expect(!root.object.get("ultrafast_mode").?.bool);
-}
-
 test "collapse tool calls user patch writes the profile preference" {
     const alloc = std.testing.allocator;
     var arena = std.heap.ArenaAllocator.init(alloc);
@@ -1197,31 +1172,6 @@ test "provider patch writes one bounded provider model collection" {
     try std.testing.expect(model_provider.parse(root.object.get("provider").?.string).?.eql(model_provider.parse("local").?));
 }
 
-test "model and fast patch binds the fast preference atomically" {
-    const alloc = std.testing.allocator;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-
-    var root = try std.json.parseFromSliceLeaky(
-        std.json.Value,
-        arena.allocator(),
-        "{\"models\":{\"gateway\":\"provider/old\"},\"fast_mode\":true}",
-        .{},
-    );
-    _ = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .model_preference = .{ .provider = .gateway, .model = "provider/fast-toggle" },
-        .fast_mode = true,
-    });
-    const binding = root.object.get("fast_mode_model_bound");
-    try std.testing.expect(binding != null);
-    try std.testing.expect(binding.?.bool);
-
-    _ = try applyUserPatchToRoot(arena.allocator(), &root, .{
-        .model_preference = .{ .provider = .gateway, .model = "provider/default" },
-    });
-    try std.testing.expect(!root.object.contains("fast_mode_model_bound"));
-}
-
 fn applyMutationToRoot(
     arena: Allocator,
     root: *std.json.Value,
@@ -1259,14 +1209,6 @@ fn applyUserPatchToRoot(
     }
     if (patch.yolo_acknowledged) |value| application.changed = try putBool(arena, &root.object, "yolo_acknowledged", value) or application.changed;
     if (patch.effort) |value| application.changed = try putString(arena, &root.object, "effort", value.label()) or application.changed;
-    if (patch.fast_mode) |value| application.changed = try putBool(arena, &root.object, "fast_mode", value) or application.changed;
-    if (patch.ultrafast_mode) |value| application.changed = try putBool(arena, &root.object, "ultrafast_mode", value) or application.changed;
-    if (patch.model_preference != null and patch.fast_mode != null) {
-        application.changed = try putBool(arena, &root.object, "fast_mode_model_bound", true) or application.changed;
-    } else if ((patch.model_preference != null or patch.fast_mode != null) and root.object.contains("fast_mode_model_bound")) {
-        _ = root.object.orderedRemove("fast_mode_model_bound");
-        application.changed = true;
-    }
     if (patch.slash_menu_categories) |value| application.changed = try putBool(arena, &root.object, "slash_menu_categories", value) or application.changed;
     if (patch.collapse_tool_calls) |value| application.changed = try putBool(arena, &root.object, "collapse_tool_calls", value) or application.changed;
     if (patch.show_thinking) |value| application.changed = try putBool(arena, &root.object, "show_thinking", value) or application.changed;
@@ -1391,26 +1333,6 @@ fn cleanupLegacyWorkspacePreferences(
             patch.effort != null,
             application,
         );
-        removeLegacyLeaf(
-            &entry.value_ptr.object,
-            "fast_mode",
-            .fast_mode,
-            patch.fast_mode != null,
-            application,
-        );
-        removeLegacyLeaf(
-            &entry.value_ptr.object,
-            "ultrafast_mode",
-            .ultrafast_mode,
-            patch.ultrafast_mode != null,
-            application,
-        );
-        if ((patch.model_preference != null or patch.fast_mode != null) and
-            entry.value_ptr.object.contains("fast_mode_model_bound"))
-        {
-            _ = entry.value_ptr.object.orderedRemove("fast_mode_model_bound");
-            application.legacy_fields_removed += 1;
-        }
         removeLegacyLeaf(
             &entry.value_ptr.object,
             "slash_menu_categories",
@@ -2466,7 +2388,7 @@ test "user patch writes user preferences at top level" {
         .permission_mode = .yolo,
         .yolo_acknowledged = true,
         .effort = types.ReasoningEffort.literal("high"),
-        .fast_mode = true,
+        .show_thinking = true,
         .slash_menu_categories = false,
         .update_channel = .dev,
         .startup_scrollback = false,
@@ -2487,7 +2409,7 @@ test "user patch writes user preferences at top level" {
     try std.testing.expect(std.mem.find(u8, bytes, "\"permission_mode\":\"full-access\"") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"yolo_acknowledged\":true") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"effort\":\"high\"") != null);
-    try std.testing.expect(std.mem.find(u8, bytes, "\"fast_mode\":true") != null);
+    try std.testing.expect(std.mem.find(u8, bytes, "\"show_thinking\":true") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"slash_menu_categories\":false") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"update_channel\":\"dev\"") != null);
     try std.testing.expect(std.mem.find(u8, bytes, "\"startup_scrollback\":false") != null);
@@ -3304,7 +3226,7 @@ test "user patch traces metadata without settings content" {
     defer store.deinit(alloc);
     var outcome = try store.applyUserPatch(alloc, .{
         .model_preference = .{ .provider = .gateway, .model = "FX_MODEL_SECRET" },
-        .fast_mode = true,
+        .show_thinking = true,
     });
     defer outcome.deinit(alloc);
     debug_trace.shutdown();
@@ -3357,7 +3279,7 @@ test "settings primary accepts exactly 64 KiB and rejects one byte more" {
     try std.testing.expect(too_large == .oversized);
 }
 
-test "multi-value user patch commits model effort and fast mode once" {
+test "multi-value user patch commits model effort and thinking once" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3373,7 +3295,7 @@ test "multi-value user patch commits model effort and fast mode once" {
     var outcome = try store.applyUserPatch(alloc, .{
         .model_preference = .{ .provider = .gateway, .model = "openai/gpt-5.4" },
         .effort = types.ReasoningEffort.literal("high"),
-        .fast_mode = false,
+        .show_thinking = false,
     });
     defer outcome.deinit(alloc);
     try std.testing.expect(outcome == .committed);
@@ -3416,7 +3338,7 @@ test "invalid primary is not replaced by backup or mutation" {
 
     try std.testing.expectError(
         error.InvalidSettingsFormat,
-        store.applyUserPatch(alloc, .{ .fast_mode = true }),
+        store.applyUserPatch(alloc, .{ .show_thinking = true }),
     );
     const primary = try store.readPrimaryForTest(alloc);
     defer alloc.free(primary);
@@ -3552,7 +3474,7 @@ test "second settings commit creates a sequenced private backup" {
     var store = try Store.initFromHome(alloc, home, .writable);
     defer store.deinit(alloc);
 
-    var first_outcome = try store.applyUserPatch(alloc, .{ .fast_mode = true });
+    var first_outcome = try store.applyUserPatch(alloc, .{ .show_thinking = true });
     defer first_outcome.deinit(alloc);
     var second_outcome = try store.applyUserPatch(alloc, .{ .effort = types.ReasoningEffort.literal("high") });
     defer second_outcome.deinit(alloc);
@@ -3591,7 +3513,7 @@ test "symlinked settings primary is rejected without touching its target" {
 
     try std.testing.expectError(
         error.DurablePathUnsafe,
-        store.applyUserPatch(alloc, .{ .fast_mode = true }),
+        store.applyUserPatch(alloc, .{ .show_thinking = true }),
     );
     var outside = try tmp.dir.openFile(io_mod.getIo(), "outside.json", .{});
     defer outside.close(io_mod.getIo());

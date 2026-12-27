@@ -29,8 +29,6 @@ pub const AgentTurnSettings = struct {
     auto_compact_percent: u8 = compactor.default_percent,
     auto_compact_tokens: ?usize = null,
     first_call_tool_choice: types.ToolChoice = .auto,
-    fast_mode: bool = false,
-    ultrafast_mode: bool = false,
     effort: types.ReasoningEffort = .auto,
     /// Gateway provider routing for turns built from these settings. When set
     /// on WorkerRuntime.agent_turn_settings the slice is owned by the worker
@@ -1375,15 +1373,15 @@ pub const WorkerRuntime = struct {
         self.queued_prompts.appendAssumeCapacity(queued);
         debug_trace.logf(
             "worker",
-            "queued prompt bytes={d} queue_depth={d} fast_mode={s} effort={s}",
-            .{ queued.prompt.len, self.queuedWorkCountLocked(), if (queued.agent_settings.fast_mode) "true" else "false", queued.agent_settings.effort.label() },
+            "queued prompt bytes={d} queue_depth={d} effort={s}",
+            .{ queued.prompt.len, self.queuedWorkCountLocked(), queued.agent_settings.effort.label() },
         );
         debug_trace.eventf(
             "worker",
             "prompt_enqueue",
             .{ .turn_id = queued.turn_id },
-            "prompt_bytes={d} queue_depth={d} fast_mode={s} effort={s}",
-            .{ queued.prompt.len, self.queuedWorkCountLocked(), if (queued.agent_settings.fast_mode) "true" else "false", queued.agent_settings.effort.label() },
+            "prompt_bytes={d} queue_depth={d} effort={s}",
+            .{ queued.prompt.len, self.queuedWorkCountLocked(), queued.agent_settings.effort.label() },
         );
         self.worker_cond.broadcast(io_mod.getIo());
     }
@@ -1933,15 +1931,15 @@ pub const WorkerRuntime = struct {
         self.active_context_compaction = false;
         debug_trace.logf(
             "worker",
-            "begin prompt bytes={d} remaining_queue={d} fast_mode={s} effort={s}",
-            .{ job.prompt.len, self.queuedWorkCountLocked(), if (job.agent_settings.fast_mode) "true" else "false", job.agent_settings.effort.label() },
+            "begin prompt bytes={d} remaining_queue={d} effort={s}",
+            .{ job.prompt.len, self.queuedWorkCountLocked(), job.agent_settings.effort.label() },
         );
         debug_trace.eventf(
             "worker",
             "worker_begin",
             .{ .turn_id = job.turn_id },
-            "prompt_bytes={d} remaining_queue={d} cancel_reset=true fast_mode={s} effort={s}",
-            .{ job.prompt.len, self.queuedWorkCountLocked(), if (job.agent_settings.fast_mode) "true" else "false", job.agent_settings.effort.label() },
+            "prompt_bytes={d} remaining_queue={d} cancel_reset=true effort={s}",
+            .{ job.prompt.len, self.queuedWorkCountLocked(), job.agent_settings.effort.label() },
         );
         return job;
     }
@@ -2278,20 +2276,6 @@ pub const WorkerRuntime = struct {
         for (self.queued_prompts.items) |*prompt| {
             prompt.permission_mode = snapshot.mode;
         }
-    }
-
-    pub fn syncQueuedPromptFastMode(self: *WorkerRuntime, enabled: bool) void {
-        self.worker_mutex.lockUncancelable(io_mod.getIo());
-        defer self.worker_mutex.unlock(io_mod.getIo());
-        self.agent_turn_settings.fast_mode = enabled;
-        for (self.queued_prompts.items) |*prompt| prompt.agent_settings.fast_mode = enabled;
-    }
-
-    pub fn syncQueuedPromptUltrafastMode(self: *WorkerRuntime, enabled: bool) void {
-        self.worker_mutex.lockUncancelable(io_mod.getIo());
-        defer self.worker_mutex.unlock(io_mod.getIo());
-        self.agent_turn_settings.ultrafast_mode = enabled;
-        for (self.queued_prompts.items) |*prompt| prompt.agent_settings.ultrafast_mode = enabled;
     }
 
     pub fn syncQueuedPromptEffort(self: *WorkerRuntime, effort: types.ReasoningEffort) void {
@@ -6811,46 +6795,36 @@ test "enqueuePrompt stamps agent settings from worker runtime" {
     try std.testing.expectEqual(types.ToolChoice.none, job.agent_settings.first_call_tool_choice);
 }
 
-test "enqueuePrompt stamps fast mode and effort from worker runtime" {
+test "enqueuePrompt stamps effort from worker runtime" {
     const alloc = std.testing.allocator;
     var runtime = WorkerRuntime{};
     defer runtime.deinit(alloc);
 
     runtime.agent_turn_settings = .{
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     };
 
     try runtime.enqueuePrompt(alloc, try makePrompt(alloc, "next", "model"));
     const job = (try runtime.waitAndTakeNextPrompt(alloc)).?;
     defer freeQueuedPrompt(alloc, job);
-
-    try std.testing.expect(job.agent_settings.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), job.agent_settings.effort);
 }
 
-test "sync queued prompt fast mode and effort updates queued prompts and future defaults" {
+test "sync queued prompt effort updates queued prompts and future defaults" {
     const alloc = std.testing.allocator;
     var runtime = WorkerRuntime{};
     defer runtime.deinit(alloc);
 
     runtime.agent_turn_settings = .{
-        .fast_mode = false,
         .effort = types.ReasoningEffort.literal("low"),
     };
     try runtime.enqueuePrompt(alloc, try makePrompt(alloc, "queued", "model"));
 
-    runtime.syncQueuedPromptFastMode(true);
     runtime.syncQueuedPromptEffort(types.ReasoningEffort.literal("high"));
-
-    try std.testing.expect(runtime.queued_prompts.items[0].agent_settings.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), runtime.queued_prompts.items[0].agent_settings.effort);
-    try std.testing.expect(runtime.agent_turn_settings.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), runtime.agent_turn_settings.effort);
 
     try runtime.enqueuePrompt(alloc, try makePrompt(alloc, "future", "model"));
-
-    try std.testing.expect(runtime.queued_prompts.items[1].agent_settings.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), runtime.queued_prompts.items[1].agent_settings.effort);
 }
 
@@ -6887,7 +6861,6 @@ test "enqueuePrompt snapshots settings under the same mutex as sync" {
     defer runtime.deinit(alloc);
 
     runtime.agent_turn_settings = .{
-        .fast_mode = false,
         .effort = types.ReasoningEffort.literal("low"),
     };
 
@@ -6896,24 +6869,21 @@ test "enqueuePrompt snapshots settings under the same mutex as sync" {
     const thread = try std.Thread.spawn(.{}, runEnqueuePrompt, .{ &state, &runtime, "blocked", "model" });
     try waitForEnqueueThreadStart(&state);
     io_mod.sleep(10 * std.time.ns_per_ms);
-    runtime.agent_turn_settings.fast_mode = true;
     runtime.agent_turn_settings.effort = types.ReasoningEffort.literal("high");
     runtime.worker_mutex.unlock(io_mod.getIo());
     thread.join();
 
     try std.testing.expect(state.err == null);
     try std.testing.expectEqual(@as(usize, 1), runtime.queued_prompts.items.len);
-    try std.testing.expect(runtime.queued_prompts.items[0].agent_settings.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), runtime.queued_prompts.items[0].agent_settings.effort);
 }
 
-test "taken prompt keeps original fast mode and effort after later sync" {
+test "taken prompt keeps original effort after later sync" {
     const alloc = std.testing.allocator;
     var runtime = WorkerRuntime{};
     defer runtime.deinit(alloc);
 
     runtime.agent_turn_settings = .{
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     };
     try runtime.enqueuePrompt(alloc, try makePrompt(alloc, "active", "model"));
@@ -6921,12 +6891,8 @@ test "taken prompt keeps original fast mode and effort after later sync" {
     const job = (try runtime.waitAndTakeNextPrompt(alloc)).?;
     defer freeQueuedPrompt(alloc, job);
 
-    runtime.syncQueuedPromptFastMode(false);
     runtime.syncQueuedPromptEffort(types.ReasoningEffort.literal("low"));
-
-    try std.testing.expect(job.agent_settings.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), job.agent_settings.effort);
-    try std.testing.expect(!runtime.agent_turn_settings.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), runtime.agent_turn_settings.effort);
 }
 
@@ -6937,30 +6903,25 @@ test "effectiveAgentTurnSettings prefers active turn settings until cleared" {
     runtime.agent_turn_settings = .{
         .max_tool_result_bytes = 2048,
         .first_call_tool_choice = .auto,
-        .fast_mode = false,
         .effort = types.ReasoningEffort.literal("low"),
     };
     try std.testing.expectEqual(@as(usize, 2048), runtime.effectiveAgentTurnSettings().max_tool_result_bytes);
-    try std.testing.expect(!runtime.effectiveAgentTurnSettings().fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), runtime.effectiveAgentTurnSettings().effort);
 
     runtime.setActiveAgentTurnSettings(.{
         .max_tool_result_bytes = 4096,
         .first_call_tool_choice = .none,
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     });
 
     const active = runtime.effectiveAgentTurnSettings();
     try std.testing.expectEqual(@as(usize, 4096), active.max_tool_result_bytes);
     try std.testing.expectEqual(types.ToolChoice.none, active.first_call_tool_choice);
-    try std.testing.expect(active.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), active.effort);
 
     runtime.clearActiveAgentTurnSettings();
     const fallback = runtime.effectiveAgentTurnSettings();
     try std.testing.expectEqual(@as(usize, 2048), fallback.max_tool_result_bytes);
-    try std.testing.expect(!fallback.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), fallback.effort);
 }
 
@@ -8151,8 +8112,6 @@ test "discarding queued recovery releases metadata without deleting saved images
         .cause = .network_interrupted,
         .action = .retrying_request,
         .authority = .{ .provider = .gateway, .model = @constCast("test/model") },
-        .requested_fast_mode = false,
-        .fast_mode = false,
         .max_provider_attempts = 10,
         .consumed_provider_attempts = 1,
     }).dupe(alloc);

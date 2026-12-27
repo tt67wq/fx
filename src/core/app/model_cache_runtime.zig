@@ -1919,8 +1919,6 @@ test "model menu owns resolved catalog state and filters without changing catalo
             .has_tool_use = true,
             .has_file_input = true,
             .has_web_search = true,
-            .supports_fast_mode = true,
-            .supports_ultrafast_mode = true,
         },
         .{
             .id = @constCast("private/blue-hornbill"),
@@ -1942,8 +1940,6 @@ test "model menu owns resolved catalog state and filters without changing catalo
     try std.testing.expect(runtime.menu.itemAt(0).?.capabilities.supports_reasoning);
     try std.testing.expect(runtime.menu.itemAt(0).?.capabilities.supports_vision);
     try std.testing.expectEqual(@as(?u32, 256_000), runtime.menu.itemAt(0).?.capabilities.context_window);
-    try std.testing.expect(runtime.menu.itemAt(1).?.capabilities.supports_fast_mode);
-    try std.testing.expect(runtime.menu.itemAt(1).?.capabilities.supports_ultrafast_mode);
     try std.testing.expect(runtime.menu.itemAt(1).?.capabilities.supports_file_input);
     try std.testing.expect(runtime.menu.itemAt(1).?.capabilities.supports_web_search);
 
@@ -2275,17 +2271,17 @@ test "model cache request resolution distinguishes readiness miss failure idle a
     try std.testing.expect(!model_capabilities.reasoningEffortSupported(ready, types.ReasoningEffort.literal("max")));
 
     const missing = try runtime.resolveForRequest("zai/glm-5.2", &cancel_flag);
-    try std.testing.expect(!missing.supports_fast_mode);
+    try std.testing.expect(!missing.supports_vision);
     try std.testing.expectEqual(@as(usize, 0), missing.reasoning_efforts.len);
 
     runtime.state = .idle;
     const idle = try runtime.resolveForRequest("zai/glm-5.2", &cancel_flag);
-    try std.testing.expect(!idle.supports_fast_mode);
+    try std.testing.expect(!idle.supports_vision);
     try std.testing.expectEqual(@as(usize, 0), idle.reasoning_efforts.len);
 
     runtime.state = .failed;
     const failed = try runtime.resolveForRequest("zai/glm-5.2", &cancel_flag);
-    try std.testing.expect(!failed.supports_fast_mode);
+    try std.testing.expect(!failed.supports_vision);
 
     const ReadyTransition = struct {
         fn run(cache: *Runtime) void {

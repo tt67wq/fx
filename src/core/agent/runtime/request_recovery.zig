@@ -128,15 +128,14 @@ pub const RequestRecovery = struct {
 
     pub const Resume = types.RecoveryResume;
 
-    /// A new request, or one resumed. `fast` is the request's Fast
-    /// selection, which makes "retrying without Fast" a real option.
-    /// Returns the first send, or null when the module asks the user first;
-    /// the caller then writes the turn and calls `waitForSend`.
-    pub fn start(self: *RequestRecovery, fast: bool, resumed: ?Resume) !?Send {
+    /// A new request, or one resumed. Returns the first send, or null when
+    /// the module asks the user first; the caller then writes the turn and
+    /// calls `waitForSend`.
+    pub fn start(self: *RequestRecovery, resumed: ?Resume) !?Send {
         if (self.deps.begin_route_recovery_request) |begin| begin(self.deps.ctx);
         if (self.deps.save_recovery_record != null) register(self);
         const from = resumed orelse Resume{};
-        return self.event(.{ .start = .{ .fast = fast, .resume_from = from.record, .stale = from.stale } });
+        return self.event(.{ .start = .{ .resume_from = from.record, .stale = from.stale } });
     }
 
     /// The record for the write just before a send: the module's save for
@@ -436,12 +435,11 @@ pub const RequestRecovery = struct {
             self.responded = false;
         }
         if (plan.send != null or plan.status != null or plan.finish != null) {
-            debug_trace.eventf("recovery", "step", self.trace_ctx, "event={s} now_ms={d} attempt={d} send={s} no_fast={} status={s} finish={s}", .{
+            debug_trace.eventf("recovery", "step", self.trace_ctx, "event={s} now_ms={d} attempt={d} send={s} status={s} finish={s}", .{
                 @tagName(value),
                 now_ms,
                 self.attempts,
                 if (plan.send != null) "true" else "false",
-                self.send.no_fast,
                 if (plan.status) |status| @tagName(status.kind) else "none",
                 if (plan.finish) |finish| @tagName(finish) else "none",
             });
@@ -564,7 +562,7 @@ test "a transient failure waits with the module's status, then resends" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     try std.testing.expectEqual(@as(u16, 1), request.attempt());
     try std.testing.expectEqual(@as(usize, 0), fake.route_recovery_statuses.items.len);
 
@@ -590,7 +588,7 @@ test "the first output clears the status and success reports the recovery" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     _ = try request.failed(.{ .kind = .server });
     _ = (try request.waitForSend()).?;
     const shown = fake.route_recovery_statuses.items.len;
@@ -619,7 +617,7 @@ test "responding from two threads at once delivers one responding" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     for (0..50) |_| {
         _ = try request.failed(.{ .kind = .dropped });
         _ = (try request.waitForSend()).?;
@@ -640,7 +638,7 @@ test "a healthy request shows nothing and reports no recovery" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(true, null);
+    _ = try request.start(null);
     request.responding();
     try request.succeeded();
     try std.testing.expectEqual(@as(usize, 0), fake.route_recovery_statuses.items.len);
@@ -656,7 +654,7 @@ test "Esc during a wait stops waiting and cancel clears the status" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     _ = try request.failed(.{ .kind = .rate_limited, .retry_after_ms = 20_000 });
     try std.testing.expect(cancel_flag.load(.seq_cst));
     try std.testing.expect(try request.waitForSend() == null);
@@ -669,7 +667,7 @@ test "Esc during a wait stops waiting and cancel clears the status" {
     try std.testing.expectEqual(@as(usize, 1), fake.route_recovery_statuses.items.len);
 }
 
-test "three server errors in a row with Fast on resend without Fast" {
+test "three server errors in a row resend with a plain send" {
     var fake = support.FakeAgentRuntimeDeps.init(std.testing.allocator);
     defer fake.deinit();
     const deps = fake.deps();
@@ -677,21 +675,16 @@ test "three server errors in a row with Fast on resend without Fast" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(true, null);
-    for (0..2) |_| {
+    _ = try request.start(null);
+    for (0..3) |_| {
         _ = try request.failed(.{ .kind = .server });
         try std.testing.expectEqual(Send{}, (try request.waitForSend()).?);
     }
-    _ = try request.failed(.{ .kind = .server });
-    const send = (try request.waitForSend()).?;
-    try std.testing.expect(send.no_fast);
-    try std.testing.expect(request.send.no_fast);
     const retrying = fake.route_recovery_statuses.items[fake.route_recovery_statuses.items.len - 1];
-    try std.testing.expect(std.mem.startsWith(u8, retrying.text.slice(), "Gateway error · retrying without Fast · attempt 4"));
+    try std.testing.expect(std.mem.startsWith(u8, retrying.text.slice(), "Gateway error · retrying · attempt 4"));
 
-    // The rest of the request stays off Fast.
     _ = try request.failed(.{ .kind = .dropped });
-    try std.testing.expect((try request.waitForSend()).?.no_fast);
+    try std.testing.expectEqual(Send{}, (try request.waitForSend()).?);
 }
 
 test "a server's Retry-After is honored up to the 30 second ceiling" {
@@ -702,7 +695,7 @@ test "a server's Retry-After is honored up to the 30 second ceiling" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     _ = try request.failed(.{ .kind = .server, .retry_after_ms = 3_000 });
     try std.testing.expectEqualStrings("Gateway error · next try in 3s · attempt 1", fake.route_recovery_statuses.items[0].text.slice());
     var started_ms = request.nowMs();
@@ -724,7 +717,7 @@ test "the countdown refreshes once a second while waiting" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     _ = try request.failed(.{ .kind = .rate_limited, .retry_after_ms = 3_000 });
     _ = (try request.waitForSend()).?;
     var buf: [8][]const u8 = undefined;
@@ -745,7 +738,7 @@ test "the in-flight ticker hands the line back to the thinking row" {
     request.ticker_enabled = true;
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     _ = try request.failed(.{ .kind = .dropped });
     _ = (try request.waitForSend()).?;
     const io = io_mod.getIo();
@@ -789,7 +782,7 @@ test "start tells the host a new request begins" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = try request.start(false, null);
+    _ = try request.start(null);
     try std.testing.expectEqual(@as(usize, 1), Host.begun);
 }
 
@@ -802,7 +795,7 @@ test "an error after a status reports failed and every exit clears the status" {
     {
         var request = RequestRecovery.init(&deps, &cancel_flag, .{});
         defer request.deinit();
-        _ = try request.start(false, null);
+        _ = try request.start(null);
         _ = try request.failed(.{ .kind = .server });
         _ = (try request.waitForSend()).?;
         request.endWithError();
@@ -817,7 +810,7 @@ test "an error after a status reports failed and every exit clears the status" {
     {
         var request = RequestRecovery.init(&deps, &cancel_flag, .{});
         defer request.deinit();
-        _ = try request.start(false, null);
+        _ = try request.start(null);
         _ = try request.failed(.{ .kind = .dropped });
         // fx's terminal status reports the result itself.
         try request.replaceStatus(.{ .kind = .terminal_provider_error, .attempt = 1 });
@@ -831,7 +824,7 @@ test "an error after a status reports failed and every exit clears the status" {
         // clears the status it still shows.
         var request = RequestRecovery.init(&deps, &cancel_flag, .{});
         defer request.deinit();
-        _ = try request.start(false, null);
+        _ = try request.start(null);
         _ = try request.failed(.{ .kind = .dropped });
     }
     try std.testing.expectEqual(@as(usize, 1), fake.route_recovery_clear_count);
@@ -851,7 +844,7 @@ test "a send's save travels with its write, and a wait's is written at once" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = (try request.start(false, null)).?;
+    _ = (try request.start(null)).?;
     try std.testing.expectEqual(@as(usize, 0), fake.recovery_record_writes);
     const first = request.sendRecord();
     try std.testing.expect(first == .save);
@@ -879,7 +872,7 @@ test "a success whose response write never ran clears through the host" {
     var request = RequestRecovery.init(&deps, &cancel_flag, .{});
     defer request.deinit();
 
-    _ = (try request.start(false, null)).?;
+    _ = (try request.start(null)).?;
     _ = request.sendRecord();
     // An incomplete response keeps the record.
     try std.testing.expect(request.responseRecord(false) == .keep);
@@ -895,7 +888,7 @@ test "closing saves a clean record that resumes without a death, and nothing rep
     {
         var request = RequestRecovery.init(&deps, &cancel_flag, .{});
         defer request.deinit();
-        _ = (try request.start(false, null)).?;
+        _ = (try request.start(null)).?;
         _ = request.sendRecord();
         try std.testing.expect(RequestRecovery.closeActive());
         const saved = fake.recovery_record.?;
@@ -929,13 +922,13 @@ test "a resumed start that must ask first sends nothing" {
     {
         var request = RequestRecovery.init(&deps, &cancel_flag, .{});
         defer request.deinit();
-        try std.testing.expectEqual(@as(?Send, null), try request.start(false, .{ .record = second }));
+        try std.testing.expectEqual(@as(?Send, null), try request.start(.{ .record = second }));
         // The question's record waits for the turn's first write.
         try std.testing.expect(request.sendRecord() == .save);
     }
     {
         var request = RequestRecovery.init(&deps, &cancel_flag, .{});
         defer request.deinit();
-        try std.testing.expectEqual(@as(?Send, null), try request.start(false, .{ .stale = true }));
+        try std.testing.expectEqual(@as(?Send, null), try request.start(.{ .stale = true }));
     }
 }

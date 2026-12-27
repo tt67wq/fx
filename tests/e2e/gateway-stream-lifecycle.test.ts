@@ -1144,7 +1144,7 @@ describe("gateway stream lifecycle", () => {
     }
   }, 30_000);
 
-  test("ask applies --model, --effort, and --fast overrides to the gateway request", async () => {
+  test("ask applies --model and --effort overrides to the gateway request", async () => {
     const root = createFixtureRoot("ask-flag-overrides");
     const tracePath = join(root.root, "trace.log");
     const gateway = startDynamicFakeGateway(
@@ -1154,7 +1154,6 @@ describe("gateway stream lifecycle", () => {
           id: MODEL,
           type: "language",
           tags: ["tool-use", "reasoning"],
-          fast_options: [{ type: "toggle" }],
           reasoning_options: [{ type: "effort", values: ["low", "high"] }],
         }],
       },
@@ -1166,7 +1165,6 @@ describe("gateway stream lifecycle", () => {
           "ask", "--json", "--auto", "--no-save",
           "--model", MODEL,
           "--effort", "high",
-          "--fast",
           "Use the flag overrides.",
         ],
         {
@@ -1190,10 +1188,7 @@ describe("gateway stream lifecycle", () => {
         MODEL,
       );
       const request = JSON.parse(gateway.requests[0]!.body);
-      expect(request).toMatchObject({
-        reasoning: "high",
-        providerOptions: { gateway: { speed: "fast" } },
-      });
+      expect(request).toMatchObject({ reasoning: "high" });
     } finally {
       gateway.stop();
       rmSync(root.root, { recursive: true, force: true });
@@ -1204,7 +1199,7 @@ describe("gateway stream lifecycle", () => {
     const root = createFixtureRoot("ask-config-overrides");
     const tracePath = join(root.root, "trace.log");
     const settingsPath = join(root.home, ".fx", "settings.json");
-    writeFileSync(settingsPath, JSON.stringify({ effort: "low", fast_mode: false }) + "\n");
+    writeFileSync(settingsPath, JSON.stringify({ effort: "low" }) + "\n");
     const settingsBefore = readFileSync(settingsPath, "utf8");
     const gateway = startDynamicFakeGateway(
       () => fakeGatewayFinalText("CONFIG_OVERRIDES_COMPLETE"),
@@ -1213,7 +1208,6 @@ describe("gateway stream lifecycle", () => {
           id: MODEL,
           type: "language",
           tags: ["tool-use", "reasoning"],
-          fast_options: [{ type: "toggle" }],
           reasoning_options: [{ type: "effort", values: ["low", "high"] }],
         }],
       },
@@ -1231,20 +1225,16 @@ describe("gateway stream lifecycle", () => {
       });
 
     try {
-      const overridden = await ask(["--config", "effort=low", "--config", "effort=high", "--config", "fast_mode=on"]);
+      const overridden = await ask(["--config", "effort=low", "--config", "effort=high"]);
       expect(overridden.code).toBe(0);
       expect(parseAskJson(overridden.stdout).output).toContain("CONFIG_OVERRIDES_COMPLETE");
       expect(overridden.stderr).toBe("");
-      expect(JSON.parse(gateway.requests[0]!.body)).toMatchObject({
-        reasoning: "high",
-        providerOptions: { gateway: { speed: "fast" } },
-      });
+      expect(JSON.parse(gateway.requests[0]!.body)).toMatchObject({ reasoning: "high" });
 
-      const flagWins = await ask(["--config", "fast_mode=on", "--no-fast"]);
+      const flagWins = await ask(["--config", "effort=high", "--effort", "low"]);
       expect(flagWins.code).toBe(0);
       const second = JSON.parse(gateway.requests[1]!.body);
       expect(second).toMatchObject({ reasoning: "low" });
-      expect(second).not.toHaveProperty("providerOptions.gateway.speed");
 
       expect(readFileSync(settingsPath, "utf8")).toBe(settingsBefore);
     } finally {
@@ -1263,7 +1253,6 @@ describe("gateway stream lifecycle", () => {
           id: MODEL,
           type: "language",
           tags: ["tool-use", "reasoning"],
-          fast_options: [{ type: "toggle" }],
           reasoning_options: [{ type: "effort", values: ["low", "high"] }],
         }],
       },
@@ -1271,7 +1260,7 @@ describe("gateway stream lifecycle", () => {
 
     try {
       const result = await runFx(
-        ["issue", "--auto", "--model", MODEL, "--effort", "high", "--fast", "Login fails after an upgrade"],
+        ["issue", "--auto", "--model", MODEL, "--effort", "high", "Login fails after an upgrade"],
         {
           cwd: root.workspace,
           env: {
@@ -1287,17 +1276,14 @@ describe("gateway stream lifecycle", () => {
       expect(result.stdout).toContain("ISSUE_FLAGS_COMPLETE");
       expect(gateway.requests).toHaveLength(1);
       expect(gateway.requests[0]!.headers.get("ai-language-model-id")).toBe(MODEL);
-      expect(JSON.parse(gateway.requests[0]!.body)).toMatchObject({
-        reasoning: "high",
-        providerOptions: { gateway: { speed: "fast" } },
-      });
+      expect(JSON.parse(gateway.requests[0]!.body)).toMatchObject({ reasoning: "high" });
     } finally {
       gateway.stop();
       rmSync(root.root, { recursive: true, force: true });
     }
   }, 30_000);
 
-  test("ask --model without --fast keeps fast mode off", async () => {
+  test("ask --model alone keeps standard speed", async () => {
     const root = createFixtureRoot("ask-model-override-no-fast");
     const tracePath = join(root.root, "trace.log");
     const gateway = startDynamicFakeGateway(
@@ -1307,7 +1293,6 @@ describe("gateway stream lifecycle", () => {
           id: MODEL,
           type: "language",
           tags: ["tool-use"],
-          fast_options: [{ type: "toggle" }],
         }],
       },
     );
@@ -1360,7 +1345,6 @@ describe("gateway stream lifecycle", () => {
             id: MODEL,
             type: "language",
             tags: ["tool-use", "reasoning"],
-            fast_options: [{ type: "toggle" }],
             reasoning_options: [{ type: "effort", values: ["low", "high"] }],
           },
         ],
@@ -1387,7 +1371,6 @@ describe("gateway stream lifecycle", () => {
           "--resume", sessionId,
           "--model", MODEL,
           "--effort", "high",
-          "--no-fast",
           "Continue with the flag overrides.",
         ],
         { cwd: root.workspace, env, timeoutMs: 30_000 },
@@ -1422,50 +1405,6 @@ describe("gateway stream lifecycle", () => {
     }
   }, 30_000);
 
-  test("ask with fast mode enabled warns once and runs standard speed when the model catalog fails", async () => {
-    const root = createFixtureRoot("fast-catalog-failure");
-    const tracePath = join(root.root, "trace.log");
-    writeFileSync(
-      join(root.home, ".fx", "settings.json"),
-      JSON.stringify({ fast_mode: true }),
-    );
-    const gateway = startDynamicFakeGateway(
-      () => fakeGatewayFinalText("STANDARD_SPEED_COMPLETE"),
-      {
-        models: () => new Response("catalog unavailable", { status: 500 }),
-      },
-    );
-
-    try {
-      const result = await runFx(
-        ["ask", "--json", "--auto", "--no-save", "Run without the catalog."],
-        {
-          cwd: root.workspace,
-          env: {
-            ...fixtureEnv(root, gateway, tracePath),
-            FX_MODEL: undefined,
-            FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
-          },
-          timeoutMs: 30_000,
-        },
-      );
-
-      expect(result.code).toBe(0);
-      expect(parseAskJson(result.stdout).output).toContain(
-        "STANDARD_SPEED_COMPLETE",
-      );
-      expect(result.stderr).toContain("Fast mode is unavailable");
-      expect(
-        result.stderr.match(/Fast mode is unavailable/g),
-      ).toHaveLength(1);
-      expect(gateway.requests).toHaveLength(1);
-      const request = JSON.parse(gateway.requests[0]!.body);
-      expect(request).not.toHaveProperty("providerOptions.gateway.speed");
-    } finally {
-      gateway.stop();
-      rmSync(root.root, { recursive: true, force: true });
-    }
-  }, 30_000);
 
   test("fx ask projects explicit permission mode on initial and continuing requests", async () => {
     for (const mode of ["ask", "auto"] as const) {

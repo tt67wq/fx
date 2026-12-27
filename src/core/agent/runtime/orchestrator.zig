@@ -4259,21 +4259,6 @@ fn restoredRecoveryStrategy(
     };
 }
 
-fn recoverySelectionChanged(
-    checkpoint: session_codec.RecoveryCheckpoint,
-    selected_provider: model_provider.ProviderId,
-    selected_model: []const u8,
-    selected_fast_mode: bool,
-    selected_ultrafast_mode: bool,
-) bool {
-    return !checkpoint.authority.provider.same_authority(selected_provider) or !std.mem.eql(
-        u8,
-        checkpoint.authority.model,
-        selected_model,
-    ) or checkpoint.requested_fast_mode != selected_fast_mode or
-        checkpoint.requested_ultrafast_mode != selected_ultrafast_mode;
-}
-
 fn recoveryCredentialAuthorityMatches(
     checkpoint: session_codec.RecoveryCheckpoint,
     source: ?types.CredentialSource,
@@ -4313,8 +4298,6 @@ test "potentially sent recovery rejects missing or changed credential authority"
             .credential_source = .stored_key,
             .credential_identity = identity,
         },
-        .requested_fast_mode = false,
-        .fast_mode = false,
         .max_provider_attempts = 3,
         .consumed_provider_attempts = 1,
     };
@@ -4483,8 +4466,6 @@ fn persistRecoveryCheckpoint(
     current_turn_messages: []const ChatMessage,
     assistant_source: []const u8,
     route_model: []const u8,
-    requested_fast_mode: bool,
-    fast_mode: bool,
     consumed_attempts: usize,
     outstanding_reservation: bool,
     cause: types.ModelRecoveryCause,
@@ -4502,8 +4483,6 @@ fn persistRecoveryCheckpoint(
         current_turn_messages,
         assistant_source,
         route_model,
-        requested_fast_mode,
-        fast_mode,
         consumed_attempts,
         outstanding_reservation,
         cause,
@@ -4523,8 +4502,6 @@ fn persistRecoveryCheckpointWithAction(
     current_turn_messages: []const ChatMessage,
     assistant_source: []const u8,
     route_model: []const u8,
-    requested_fast_mode: bool,
-    fast_mode: bool,
     consumed_attempts: usize,
     outstanding_reservation: bool,
     cause: types.ModelRecoveryCause,
@@ -4567,10 +4544,6 @@ fn persistRecoveryCheckpointWithAction(
             else
                 null,
         },
-        .requested_fast_mode = requested_fast_mode,
-        .fast_mode = fast_mode,
-        .requested_ultrafast_mode = job.agent_settings.ultrafast_mode,
-        .ultrafast_mode = job.agent_settings.ultrafast_mode,
         .max_provider_attempts = checkpoint_provider_attempts,
         .consumed_provider_attempts = consumed_attempts,
         .outstanding_reservation = outstanding_reservation,
@@ -4600,8 +4573,6 @@ fn persistFinalReplyCheckpoint(
     current_turn_messages: []const ChatMessage,
     reply: []const u8,
     route_model: []const u8,
-    requested_fast_mode: bool,
-    fast_mode: bool,
     consumed_attempts: usize,
     cause: types.ModelRecoveryCause,
     trace_ctx: TraceContext,
@@ -4614,8 +4585,6 @@ fn persistFinalReplyCheckpoint(
         current_turn_messages,
         reply,
         route_model,
-        requested_fast_mode,
-        fast_mode,
         consumed_attempts,
         false,
         cause,
@@ -4646,8 +4615,6 @@ const CompactionSource = struct {
     job: QueuedPrompt,
     current_turn_messages: []const ChatMessage,
     route_model: []const u8,
-    requested_fast_mode: bool,
-    fast_mode: bool,
     consumed_attempts: usize,
     tool_evidence: resend_strategy.ToolEvidence,
     trace_ctx: TraceContext,
@@ -4676,8 +4643,6 @@ const CompactionSource = struct {
                 .credential_source = job.credential_source,
                 .credential_identity = if (job.credential_source) |source| credential_authority.derive(source) else null,
             },
-            .requested_fast_mode = self.requested_fast_mode,
-            .fast_mode = self.fast_mode,
             .max_provider_attempts = checkpoint_provider_attempts,
             .consumed_provider_attempts = self.consumed_attempts,
             .outstanding_reservation = false,
@@ -5989,7 +5954,6 @@ fn traceRouteFailure(
     step_ctx: TraceContext,
     selected_model: []const u8,
     route_model: []const u8,
-    fast_mode: bool,
     attempt: usize,
     completion: types.ModelCompletion,
     stream_ctx: *const runtime_assistant_stream.StreamChunkContext,
@@ -6005,11 +5969,10 @@ fn traceRouteFailure(
         "agent",
         "route_failure",
         step_ctx,
-        "selected_model={s} route={s} fast_mode={s} attempt={d} http_status=200 finish_reason={s} saw_content={s} saw_tool_start={s} retry={s} detail={s}",
+        "selected_model={s} route={s} attempt={d} http_status=200 finish_reason={s} saw_content={s} saw_tool_start={s} retry={s} detail={s}",
         .{
             selected_model,
             route_model,
-            if (fast_mode) "true" else "false",
             attempt,
             reason,
             if (stream_ctx.saw_visible_text or completionContentBytes(completion) > 0) "true" else "false",
@@ -6115,14 +6078,12 @@ fn requiresResolvedRequestCapabilities(
     has_images: bool,
     vision_policy_needs_capabilities: bool,
     effort: types.ReasoningEffort,
-    fast_mode: bool,
     available: model_capabilities.Capabilities,
 ) bool {
     return has_images or
         available.context_window == null or
         (vision_policy_needs_capabilities and available.image_input_support == .unknown) or
-        (!effort.isDefault() and !model_capabilities.reasoningEffortSupported(available, effort)) or
-        (fast_mode and !available.supports_fast_mode);
+        (!effort.isDefault() and !model_capabilities.reasoningEffortSupported(available, effort));
 }
 
 test "request capabilities resolve before capacity planning and Vision routing" {
@@ -6441,11 +6402,10 @@ fn processQueuedPromptInner(
     const vision_fallback_available = config.provider_capabilities.vision_fallback and
         deps.tool_registry.lookup("vision") != null;
     var request_capabilities = deps.available_model_capabilities(deps.ctx, job.model);
-    if (config.ultrafast_mode or requiresResolvedRequestCapabilities(
+    if (requiresResolvedRequestCapabilities(
         job.images.len > 0 or job.authorized_image_catalog.len > 0,
         vision_fallback_available,
         config.effort,
-        config.fast_mode,
         request_capabilities,
     )) {
         resolve_capabilities: while (true) {
@@ -7860,31 +7820,11 @@ fn processQueuedPromptLoop(
     var pending_image_ids: []const usize = initial_pending_image_ids;
     var configured_first_tool_choice_pending = true;
     var active_presentation_group_id: ?types.ToolPresentationGroupId = null;
-    const selected_fast_mode = config.fast_mode and !config.ultrafast_mode;
-    const selected_ultrafast_mode = job.agent_settings.ultrafast_mode;
-    const selection_changed = if (job.recovery_checkpoint) |checkpoint|
-        recoverySelectionChanged(
-            checkpoint,
-            job.provider,
-            job.model,
-            selected_fast_mode,
-            selected_ultrafast_mode,
-        )
-    else
-        false;
     if (job.recovery_checkpoint) |checkpoint| {
         if (shouldRejectRecoveryAuthority(checkpoint, job.credential_source)) {
             return error.RecoveryCredentialAuthorityChanged;
         }
     }
-    const route_fast_mode = if (selection_changed)
-        selected_fast_mode
-    else if (job.recovery_checkpoint) |checkpoint|
-        checkpoint.fast_mode
-    else
-        selected_fast_mode;
-    var fast_unavailable_notified = false;
-    var ultrafast_unconfirmed_notified = false;
     // Attachment pixel sizes probed during this turn, so each step does not
     // reread every attachment snapshot. Entries live in the turn arena.
     var attachment_dimensions: image_attachments.AttachmentDimensionCache = .empty;
@@ -8120,7 +8060,7 @@ fn processQueuedPromptLoop(
         errdefer request_recovery.endWithError();
         const resumed = recovery_resume;
         recovery_resume = null;
-        if (try request_recovery.start(route_fast_mode, resumed) == null) {
+        if (try request_recovery.start(resumed) == null) {
             // The module asks before resending a resumed request. The turn
             // reaches the log now, with the question's record, so Esc ends
             // it and a relaunch asks again
@@ -8132,8 +8072,6 @@ fn processQueuedPromptLoop(
                 within_turn_suffix.items,
                 "",
                 gateway_model,
-                route_fast_mode,
-                route_fast_mode,
                 0,
                 false,
                 recovery_cause,
@@ -8158,8 +8096,6 @@ fn processQueuedPromptLoop(
             }
 
             gateway_model = job.model;
-            // A resend without Fast keeps it off for the rest of this request.
-            const attempt_fast_mode = route_fast_mode and !request_recovery.send.no_fast;
             const just_rebuilt_request = skip_next_preflight_refresh and active_compaction_handoff != null and context_overflow_recovery != .pending;
             if (skip_next_preflight_refresh and !credential_reload_pending) {
                 skip_next_preflight_refresh = false;
@@ -8374,22 +8310,11 @@ fn processQueuedPromptLoop(
                 try deps.push_text(deps.ctx, .{ .operational = "\n" });
             }
             last_gateway_message_count = gateway_instructions.items.len + request_messages.len;
-            var provider_opts = try model_capabilities.resolveUltrafastProviderOptions(request_capabilities, job.provider, gateway_model, step_effort, attempt_fast_mode, config.ultrafast_mode);
+            var provider_opts = model_capabilities.resolveProviderOptionsForCapabilities(request_capabilities, step_effort);
             provider_opts.prompt_caching = config.provider_capabilities.gateway_prompt_caching;
             provider_opts.provider_order = config.provider_order;
             provider_opts.provider_strict = config.provider_strict;
-            runtime_telemetry.traceGatewayProviderOptions(step_ctx, gateway_model, attempt_fast_mode, step_effort, provider_opts);
-            // Fast drops silently when the catalog cannot confirm support.
-            // Tell the user once per turn, but only when the catalog itself is
-            // known to be down; a reachable catalog that simply lacks fast
-            // metadata for the model stays quiet.
-            if (attempt_fast_mode and !provider_opts.fast and !fast_unavailable_notified and
-                deps.model_catalog_unavailable != null and deps.model_catalog_unavailable.?(deps.ctx))
-            {
-                fast_unavailable_notified = true;
-                try deps.push_text(deps.ctx, .{ .operational = "Fast mode is unavailable for this model right now; continuing at standard speed." });
-                try deps.push_text(deps.ctx, .{ .operational = "\n" });
-            }
+            runtime_telemetry.traceGatewayProviderOptions(step_ctx, gateway_model, step_effort, provider_opts);
             const tool_choice: types.ToolChoice = if (recovery_strategy == .reconcile_tool)
                 .none
             else if (configured_first_tool_choice_pending and vision_mode != .required)
@@ -8536,8 +8461,6 @@ fn processQueuedPromptLoop(
                         .job = job,
                         .current_turn_messages = within_turn_suffix.items,
                         .route_model = gateway_model,
-                        .requested_fast_mode = selected_fast_mode,
-                        .fast_mode = attempt_fast_mode,
                         .consumed_attempts = request_recovery.attempt() - 1,
                         .tool_evidence = preserved_tool_evidence,
                         .trace_ctx = step_ctx,
@@ -8717,8 +8640,6 @@ fn processQueuedPromptLoop(
                     within_turn_suffix.items,
                     stream_ctx.interruption_source_or(""),
                     gateway_model,
-                    selected_fast_mode,
-                    attempt_fast_mode,
                     request_recovery.attempt() - 1,
                     true,
                     recovery_cause,
@@ -8865,8 +8786,6 @@ fn processQueuedPromptLoop(
                     within_turn_suffix.items,
                     stream_ctx.interruption_source_or(""),
                     gateway_model,
-                    selected_fast_mode,
-                    attempt_fast_mode,
                     consumed_attempts,
                     false,
                     failure_cause,
@@ -9022,13 +8941,6 @@ fn processQueuedPromptLoop(
                 }
             }
             if (streamCompletionPtr(&stream_result)) |completion| {
-                if (config.ultrafast_mode) {
-                    debug_trace.eventf("gateway", "ultrafast_served_tier", step_ctx, "requested=ultrafast served={s}", .{if (completion.service_tier) |tier| @tagName(tier) else "unconfirmed"});
-                    if (completion.service_tier != .ultrafast and !ultrafast_unconfirmed_notified) {
-                        ultrafast_unconfirmed_notified = true;
-                        try deps.push_text(deps.ctx, .{ .operational = "Ultrafast was requested, but Gateway did not confirm it was served; this response may have used a standard or lower tier.\n" });
-                    }
-                }
                 agent.observeUsage(completion.usage);
                 if (deps.record_usage) |record| record(deps.ctx, completion.usage) catch |err| {
                     debug_trace.logf("agent", "event=usage_not_saved err={s}", .{@errorName(err)});
@@ -9098,8 +9010,6 @@ fn processQueuedPromptLoop(
                     within_turn_suffix.items,
                     stream_ctx.interruption_source_or(""),
                     gateway_model,
-                    selected_fast_mode,
-                    attempt_fast_mode,
                     request_recovery.attempt(),
                     false,
                     recovery_cause,
@@ -9213,8 +9123,6 @@ fn processQueuedPromptLoop(
                     within_turn_suffix.items,
                     stream_ctx.interruption_source_or(response_completion.content orelse ""),
                     gateway_model,
-                    selected_fast_mode,
-                    attempt_fast_mode,
                     settled_attempts,
                     false,
                     recovery_cause,
@@ -9512,7 +9420,6 @@ fn processQueuedPromptLoop(
                         step_ctx,
                         job.model,
                         gateway_model,
-                        attempt_fast_mode,
                         request_recovery.attempt(),
                         attempt_completion,
                         &stream_ctx,
@@ -10155,8 +10062,6 @@ fn processQueuedPromptLoop(
                     within_turn_suffix.items,
                     persisted_text.history,
                     gateway_model,
-                    selected_fast_mode,
-                    route_fast_mode,
                     request_recovery.attempt(),
                     recovery_cause,
                     step_ctx,
@@ -12944,8 +12849,6 @@ fn processQueuedPromptLoop(
                     within_turn_suffix.items,
                     persisted_text.history,
                     gateway_model,
-                    selected_fast_mode,
-                    route_fast_mode,
                     request_recovery.attempt(),
                     recovery_cause,
                     step_ctx,

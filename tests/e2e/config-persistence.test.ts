@@ -335,7 +335,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
           type: "language",
           tags: ["tool-use"],
           reasoning_options: [{ type: "effort", values: ["high"] }],
-          fast_options: [{ type: "toggle" }],
         }],
       });
       try {
@@ -406,22 +405,13 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
           stderrPath: stderrAPath,
         });
         await session.waitForText("Run /help", TIMEOUT);
-        await session.sendKeys("BTab");
-        await session.waitForText("auto ·", TIMEOUT);
-        await session.pasteText("/model anthropic/claude-opus-4.7 auto normal");
+        await session.pasteText("/model anthropic/claude-opus-4.7 auto");
         const beforeModelCommit = JSON.parse(
           readFileSync(join(home, ".fx", "settings.json"), "utf8"),
         );
         expect(beforeModelCommit).not.toHaveProperty("model");
         await session.sendKeys("Enter");
         await session.waitForText("* Switched to anthropic/claude-opus-4.7", TIMEOUT);
-        await session.sendText("/fast");
-        await session.waitForText("* fast: on", TIMEOUT);
-        await session.sendText("/fast off");
-        await session.waitForText("* fast: off", TIMEOUT);
-        await session.sendText("/fast on");
-        await session.sendText("/fast sometimes");
-        await session.waitForText("usage: /fast [on|off]", TIMEOUT);
         await session.sendText("/statusline context");
         await session.waitForText("* statusline: context:", TIMEOUT);
         await session.sendText("/statusline session");
@@ -437,10 +427,9 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
 
         const stored = JSON.parse(readFileSync(join(home, ".fx", "settings.json"), "utf8"));
         expect(stored.models.gateway).toBe("anthropic/claude-opus-4.7");
-        expect(stored.permission_mode).toBe("auto");
+        // permission wave: BTab no longer cycles modes, so nothing persists one
+        expect(stored).not.toHaveProperty("permission_mode");
         expect(stored.effort).toBe("auto");
-        expect(stored.fast_mode).toBe(true);
-        expect(stored.fast_mode_model_bound).toBe(true);
         expect(stored.startup_scrollback).toBe(false);
         expect(stored.prompt_history).toMatchObject({ enabled: false });
         expect(stored.status_line).toMatchObject({
@@ -455,9 +444,11 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
         ] as const) {
           const override = stored.workspaces[workspaceRoot];
           expect(override).not.toHaveProperty("model");
-          expect(override).not.toHaveProperty("permission_mode");
+          // Nothing writes permission_mode or retired fast keys anymore, so
+          // the legacy workspace values stay untouched and load tolerantly.
+          expect(override.permission_mode).toBe("ask");
           expect(override).not.toHaveProperty("effort");
-          expect(override).not.toHaveProperty("fast_mode");
+          expect(override.fast_mode).toBe(false);
           expect(override).not.toHaveProperty("startup_scrollback");
           expect(override.prompt_history).toEqual({ future: historyFuture });
           expect(override.statusLine).toEqual({ sandbox: false, workspace: false, future: statusFuture });
@@ -468,9 +459,7 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
 
         const migrationSnapshots = [
           "model",
-          "permission_mode",
           "effort",
-          "fast_mode",
           "startup_scrollback",
           "prompt_history_enabled",
           "statusline_context",
@@ -486,10 +475,10 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
           stderrPath: stderrBPath,
         });
         const startup = await session.waitForText(
-          "auto · opus 4.7 · ⚡︎",
+          "full access · opus 4.7",
           TIMEOUT,
         );
-        expect(startup).toContain("auto · opus 4.7 · ⚡︎");
+        expect(startup).toContain("full access · opus 4.7");
         expect(startup).not.toContain("adaptive");
         expect(startup).not.toContain("⚡︎ fast");
         await session.sendText("/settings");
@@ -813,39 +802,22 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
   );
 
   test(
-    "Fast indicator remains stable while model catalog resolves",
+    "intrinsic fast indicator remains stable while model catalog resolves",
     async () => {
       const cases = [
         {
           label: "normal",
           model: "moonshotai/kimi-k3",
-          fastMode: false,
-          modelBound: true,
-          supportsFastMode: true,
           expectedFastIndicator: false,
-        },
-        {
-          label: "toggle",
-          model: "moonshotai/kimi-k3",
-          fastMode: true,
-          modelBound: true,
-          supportsFastMode: true,
-          expectedFastIndicator: true,
         },
         {
           label: "intrinsic",
           model: "moonshotai/kimi-k3-fast",
-          fastMode: false,
-          modelBound: true,
-          supportsFastMode: false,
           expectedFastIndicator: true,
         },
         {
-          label: "legacy-unbound",
+          label: "retired-keys",
           model: "zai/glm-5.3",
-          fastMode: true,
-          modelBound: false,
-          supportsFastMode: false,
           expectedFastIndicator: false,
         },
       ] as const;
@@ -864,9 +836,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
               type: "language",
               released: 1,
               tags: ["reasoning", "tool-use"],
-              pricing: testCase.supportsFastMode
-                ? { fast: { input: "0.1", output: "0.2" } }
-                : undefined,
             }];
           },
         });
@@ -881,8 +850,9 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
             JSON.stringify({
               model: testCase.model,
               permission_mode: "auto",
-              fast_mode: testCase.fastMode,
-              fast_mode_model_bound: testCase.modelBound,
+              // Retired keys must load silently and change nothing.
+              fast_mode: true,
+              fast_mode_model_bound: true,
             }) + "\n",
             { mode: 0o600 },
           );
@@ -898,7 +868,7 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
             stderrPath,
           });
           const modelLabel = testCase.model.split("/").at(-1)!;
-          const before = await session.waitForText(`auto · ${modelLabel}`, TIMEOUT);
+          const before = await session.waitForText(`full access · ${modelLabel}`, TIMEOUT);
           expect(before.includes("⚡︎")).toBe(testCase.expectedFastIndicator);
           releaseCatalog?.();
           releaseCatalog = null;
@@ -921,63 +891,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
       }
     },
     60_000,
-  );
-
-  test(
-    "Fast command rejects an intrinsic Fast alias",
-    async () => {
-      const root = mkdtempSync(join(tmpdir(), "fx-fast-unsupported-"));
-      const gateway = startFakeGateway([], {
-        models: [{
-          id: "anthropic/claude-opus-4.8-fast",
-          type: "language",
-          released: 1,
-          tags: ["reasoning", "tool-use"],
-        }],
-      });
-      try {
-        const home = join(root, "home");
-        const workspace = join(root, "workspace");
-        const stderrPath = join(root, "stderr.log");
-        mkdirSync(join(home, ".fx"), { recursive: true, mode: 0o700 });
-        mkdirSync(workspace);
-        const settingsPath = join(home, ".fx", "settings.json");
-        const initialSettings = JSON.stringify({
-          model: "anthropic/claude-opus-4.8-fast",
-          fast_mode: false,
-        }) + "\n";
-        writeFileSync(settingsPath, initialSettings, { mode: 0o600 });
-
-        session = await TmuxSession.create({
-          cwd: realpathSync(workspace),
-          env: {
-            ...NO_AUTH,
-            AI_GATEWAY_API_KEY: "fake-standard-key",
-            HOME: home,
-            FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
-          },
-          stderrPath,
-        });
-        await session.waitForText("Run /help", TIMEOUT);
-        await session.sendText("/fast");
-        const pane = await session.waitForText(
-          "This model does not come with a fast mode.",
-          TIMEOUT,
-        );
-        expect(pane).toContain("⚡︎");
-        expect(gateway.requests).toHaveLength(0);
-        expect(readFileSync(settingsPath, "utf8")).toBe(initialSettings);
-
-        await session.sendText("/quit");
-        await session.waitForSessionEnd(TIMEOUT);
-        session = null;
-        expect(readFileSync(stderrPath, "utf8")).toBe("");
-      } finally {
-        gateway.stop();
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-    30_000,
   );
 
   test(
@@ -1053,11 +966,11 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
   );
 
   test(
-    "Opus 4.8 Fast pricing drives picker request and persistence",
+    "Opus 4.8 effort picker drives the request and persistence",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "fx-anthropic-capabilities-"));
       const gateway = startFakeGateway(
-        [fakeGatewayFinalText("Opus fast complete")],
+        [fakeGatewayFinalText("Opus effort complete")],
         {
           models: [
             {
@@ -1070,11 +983,8 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
               id: "anthropic/claude-opus-4.8",
               type: "language",
               released: 1,
-              tags: ["fast", "tool-use"],
+              tags: ["tool-use"],
               reasoning_options: [{ type: "effort", values: ["high", "xhigh"] }],
-              pricing: {
-                fast: { input: "0.1", output: "0.2" },
-              },
             },
           ],
         },
@@ -1090,7 +1000,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
         const initialSettings = JSON.stringify({
           model: "anthropic/claude-opus-4.8",
           effort: "high",
-          fast_mode: false,
           credential_source: "fx_login",
         }) + "\n";
         writeFileSync(
@@ -1150,14 +1059,10 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
         for (let i = 0; i < 2; i += 1) await session.sendKeys("Down");
         await session.waitForText("xhigh", TIMEOUT);
         await session.sendKeys("Enter");
-        await session.waitForText("normal", TIMEOUT);
-        await session.sendLiteral("fast");
-        await session.waitForText("/model anthropic/claude-opus-4.8 xhigh fast", TIMEOUT);
-        await session.sendKeys("Enter");
-        const selectedFastStatus = await session.waitForText("opus 4.8 · xhigh · ⚡︎", TIMEOUT);
-        expect(selectedFastStatus).not.toContain("⚡︎ fast");
-        await session.sendText("Use fast.");
-        await session.waitForText("Opus fast complete", TIMEOUT);
+        const selectedStatus = await session.waitForText("opus 4.8 · xhigh", TIMEOUT);
+        expect(selectedStatus).not.toContain("⚡︎");
+        await session.sendText("Use the effort.");
+        await session.waitForText("Opus effort complete", TIMEOUT);
         expect(gateway.requests).toHaveLength(1);
         expect(gateway.requests[0]!.headers.get("ai-language-model-id")).toBe(
           "anthropic/claude-opus-4.8",
@@ -1169,9 +1074,7 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
           "team_fast_test",
         );
         expect(JSON.parse(gateway.requests[0]!.body)).not.toHaveProperty("fast");
-        expect(JSON.parse(gateway.requests[0]!.body)).toMatchObject({
-          providerOptions: { gateway: { speed: "fast" } },
-        });
+        expect(JSON.parse(gateway.requests[0]!.body)).toMatchObject({ reasoning: "xhigh" });
         await session.sendText("/quit");
         await session.waitForSessionEnd(TIMEOUT);
         session = null;
@@ -1180,7 +1083,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
         expect(stored).toMatchObject({
           models: { gateway: "anthropic/claude-opus-4.8" },
           effort: "xhigh",
-          fast_mode: true,
         });
 
         session = await TmuxSession.create({
@@ -1188,8 +1090,8 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
           env: gatewayEnv,
           stderrPath,
         });
-        const restoredFastStatus = await session.waitForText("opus 4.8 · xhigh · ⚡︎", TIMEOUT);
-        expect(restoredFastStatus).not.toContain("⚡︎ fast");
+        const restoredStatus = await session.waitForText("opus 4.8 · xhigh", TIMEOUT);
+        expect(restoredStatus).not.toContain("⚡︎");
         await session.sendText("/quit");
         await session.waitForSessionEnd(TIMEOUT);
         session = null;
@@ -1204,144 +1106,7 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
   );
 
   test(
-    "GPT 5.6 Sol priority pricing drives the Fast request",
-    async () => {
-      const root = mkdtempSync(join(tmpdir(), "fx-openai-capabilities-"));
-      const gateway = startFakeGateway(
-        [
-          fakeGatewayFinalText("GPT 5.6 stale effort filtered"),
-          fakeGatewayFinalText("GPT 5.6 max fast complete"),
-        ],
-        {
-          models: [{
-            id: "openai/gpt-5.6-sol",
-            type: "language",
-            owned_by: "openai",
-            released: 1,
-            tags: ["reasoning", "tool-use"],
-            reasoning_options: [{
-              type: "effort",
-              values: ["future-tier", "max"],
-            }],
-            context_window: 1_050_000,
-            max_tokens: 128_000,
-            pricing: {
-              service_tiers: {
-                priority: { input: "0.1", output: "0.2" },
-              },
-            },
-          }],
-        },
-      );
-      try {
-        const home = join(root, "home");
-        const workspace = join(root, "workspace");
-        const stderrPath = join(root, "stderr.log");
-        mkdirSync(join(home, ".fx"), { recursive: true, mode: 0o700 });
-        mkdirSync(workspace);
-        const workspaceRoot = realpathSync(workspace);
-        const settingsPath = join(home, ".fx", "settings.json");
-        writeFileSync(
-          settingsPath,
-          JSON.stringify({
-            model: "openai/gpt-5.6-sol",
-            effort: "minimal",
-            fast_mode: true,
-          }) + "\n",
-          { mode: 0o600 },
-        );
-        const gatewayEnv = {
-          ...NO_AUTH,
-          AI_GATEWAY_API_KEY: "fake-capability-key",
-          HOME: home,
-          FX_GATEWAY_BASE_URL: gateway.baseUrl,
-          FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-          FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
-        };
-
-        const staleResult = await runFx(
-          ["ask", "--auto", "--json", "--no-save", "Use stale minimal fast."],
-          {
-            cwd: workspaceRoot,
-            env: gatewayEnv,
-            timeoutMs: TIMEOUT,
-          },
-        );
-        expect(staleResult.code).toBe(0);
-        expect(gateway.requests).toHaveLength(1);
-        expect(JSON.parse(gateway.requests[0]!.body)).not.toHaveProperty(
-          "reasoning",
-        );
-        expect(JSON.parse(gateway.requests[0]!.body)).not.toHaveProperty("fast");
-        expect(JSON.parse(gateway.requests[0]!.body)).toMatchObject({
-          providerOptions: { gateway: { speed: "fast" } },
-        });
-        expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toMatchObject({
-          model: "openai/gpt-5.6-sol",
-          effort: "minimal",
-          fast_mode: true,
-        });
-
-        session = await TmuxSession.create({
-          cwd: workspaceRoot,
-          env: gatewayEnv,
-          stderrPath,
-        });
-        await session.waitForText("Run /help", TIMEOUT);
-        await session.sendLiteral("/model sol");
-        await session.waitForText("openai/gpt-5.6-sol", TIMEOUT);
-        await session.sendKeys("Enter");
-        const efforts = await session.waitForText("default", TIMEOUT);
-        expect(efforts).not.toContain("minimal");
-        for (let i = 0; i < 2; i += 1) await session.sendKeys("Down");
-        await session.waitForText("max", TIMEOUT);
-        await session.sendKeys("Enter");
-        await session.waitForText("normal", TIMEOUT);
-        await session.sendLiteral("fast");
-        await session.waitForText("/model openai/gpt-5.6-sol max fast", TIMEOUT);
-        await session.sendKeys("Enter");
-        const selected = await session.waitForText("gpt-5.6-sol · max · ⚡︎", TIMEOUT);
-        expect(selected).not.toContain("⚡︎ fast");
-        await session.waitForComposer(TIMEOUT);
-
-        const stored = JSON.parse(
-          readFileSync(settingsPath, "utf8"),
-        );
-        expect(stored).toMatchObject({
-          models: { gateway: "openai/gpt-5.6-sol" },
-          effort: "max",
-          fast_mode: true,
-        });
-
-        await session.sendText("Use max fast.");
-        await session.waitForText("GPT 5.6 max fast complete", TIMEOUT);
-        expect(gateway.requests).toHaveLength(2);
-        expect(gateway.requests[1]!.headers.get("ai-language-model-id")).toBe(
-          "openai/gpt-5.6-sol",
-        );
-        expect(gateway.requests[1]!.headers.get("authorization")).toBe(
-          "Bearer fake-capability-key",
-        );
-        expect(JSON.parse(gateway.requests[1]!.body)).toMatchObject({
-          reasoning: "xhigh",
-          providerOptions: { gateway: { speed: "fast" } },
-        });
-        expect(JSON.parse(gateway.requests[1]!.body)).not.toHaveProperty("fast");
-
-        await session.sendText("/quit");
-        await session.waitForSessionEnd(TIMEOUT);
-        session = null;
-        expect(readFileSync(stderrPath, "utf8")).toBe("");
-      } finally {
-        gateway.stop();
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-    60_000,
-  );
-
-  test(
-    "Fable 5 xhigh picker selection persists without fast mode",
+    "Fable 5 xhigh picker selection persists",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "fx-fable-capabilities-"));
       const gateway = startFakeGateway([], {
@@ -1391,8 +1156,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
           models: { gateway: "anthropic/claude-fable-5" },
           effort: "xhigh",
         });
-        expect(stored.fast_mode).toBe(false);
-        expect(stored.fast_mode_model_bound).toBe(true);
         expect(readFileSync(stderrPath, "utf8")).toBe("");
       } finally {
         gateway.stop();
@@ -1454,8 +1217,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
         const stored = JSON.parse(readFileSync(join(home, ".fx", "settings.json"), "utf8"));
         expect(stored.models.gateway).toBe("xai/grok-build-1");
         expect(stored).not.toHaveProperty("effort");
-        expect(stored.fast_mode).toBe(false);
-        expect(stored.fast_mode_model_bound).toBe(true);
 
         const scrollback = await session.captureFullScrollbackEscapes();
         expect(scrollback).toContain("grok-build-1");
@@ -1534,8 +1295,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
 
         let stored = JSON.parse(readFileSync(join(home, ".fx", "settings.json"), "utf8"));
         expect(stored.models.gateway).toBe("provider/new-reasoning-model");
-        expect(stored.fast_mode).toBe(false);
-        expect(stored.fast_mode_model_bound).toBe(true);
 
         await session.sendText("Use portable auto.");
         await session.waitForText("portable auto complete", TIMEOUT);
@@ -1598,8 +1357,6 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
           models: { gateway: "provider/new-reasoning-model" },
           effort: "future-tier",
         });
-        expect(stored.fast_mode).toBe(false);
-        expect(stored.fast_mode_model_bound).toBe(true);
         expect(readFileSync(stderrPath, "utf8")).toBe("");
       } finally {
         gateway.stop();
@@ -2687,6 +2444,7 @@ describe.skipIf(!tmuxAvailable())("config persistence", () => {
         ]);
         try {
           session = await TmuxSession.create({
+            cmd: `${FX_BIN} --profile main`,
             cwd: workspaceRoot,
             env: {
               HOME: home,

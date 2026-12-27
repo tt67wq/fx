@@ -47,7 +47,6 @@ pub const ModelMetadata = struct {
     max_output_tokens: ?u32 = null,
     supports_tool_use: ?bool = null,
     supports_vision: ?bool = null,
-    supports_fast_mode: ?bool = null,
     supports_explicit_caching: ?bool = null,
     supports_implicit_caching: ?bool = null,
     /// Non-empty implies reasoning support; downstream merge derives the
@@ -259,7 +258,7 @@ fn parse_metadata(alloc: Allocator, value: std.json.Value) ParseError![]const Mo
             "max_output_tokens",
             "supports_tool_use",
             "supports_vision",
-            "supports_fast_mode",
+            "supports_fast_mode", // legacy: accepted, ignored
             "supports_explicit_caching",
             "supports_implicit_caching",
             "reasoning_efforts",
@@ -269,7 +268,6 @@ fn parse_metadata(alloc: Allocator, value: std.json.Value) ParseError![]const Mo
         if (context != null and output != null and output.? >= context.?) return error.InvalidModelMetadata;
         const tools = try optional_bool(metadata.object.get("supports_tool_use"));
         const vision = try optional_bool(metadata.object.get("supports_vision"));
-        const fast_mode = try optional_bool(metadata.object.get("supports_fast_mode"));
         const explicit_caching = try optional_bool(metadata.object.get("supports_explicit_caching"));
         const implicit_caching = try optional_bool(metadata.object.get("supports_implicit_caching"));
         const efforts = try parse_efforts(alloc, metadata.object.get("reasoning_efforts"));
@@ -283,7 +281,6 @@ fn parse_metadata(alloc: Allocator, value: std.json.Value) ParseError![]const Mo
             .max_output_tokens = output,
             .supports_tool_use = tools,
             .supports_vision = vision,
-            .supports_fast_mode = fast_mode,
             .supports_explicit_caching = explicit_caching,
             .supports_implicit_caching = implicit_caching,
             .reasoning_efforts = efforts,
@@ -475,7 +472,6 @@ test "configured provider owns definitions and preserves unknown metadata" {
     try std.testing.expectEqual(@as(?u32, 1024), metadata.max_output_tokens);
     try std.testing.expectEqual(@as(?bool, true), metadata.supports_tool_use);
     try std.testing.expectEqual(@as(?bool, false), metadata.supports_vision);
-    try std.testing.expectEqual(@as(?bool, true), metadata.supports_fast_mode);
     try std.testing.expectEqual(@as(?bool, true), metadata.supports_explicit_caching);
     try std.testing.expectEqual(@as(?bool, false), metadata.supports_implicit_caching);
     try std.testing.expectEqual(@as(usize, 2), metadata.reasoning_efforts.len);
@@ -484,7 +480,7 @@ test "configured provider owns definitions and preserves unknown metadata" {
     const unknown = router.model("unknown").?;
     try std.testing.expect(unknown.context_window == null and unknown.max_output_tokens == null);
     try std.testing.expect(unknown.supports_tool_use == null and unknown.supports_vision == null);
-    try std.testing.expect(unknown.supports_fast_mode == null and unknown.supports_explicit_caching == null);
+    try std.testing.expect(unknown.supports_explicit_caching == null);
     try std.testing.expect(unknown.supports_implicit_caching == null);
     try std.testing.expect(unknown.reasoning_efforts.len == 0);
     try std.testing.expect(router.model("missing") == null);

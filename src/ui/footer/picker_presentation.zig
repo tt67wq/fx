@@ -771,7 +771,6 @@ pub fn composePickerStatusRowWithProvider(
             else
                 "no matching models",
             .effort => "no matching effort",
-            .fast => "no matching mode",
         },
         .provider_stage => switch (provider_stage) {
             .provider => "no matching providers",
@@ -2014,11 +2013,11 @@ test "compose model picker rows render raw catalog model ids" {
 }
 
 test "compose model picker status row aligns to active token" {
-    var row = try composePickerStatusRow(std.testing.allocator, .model_stage, .fast, false, false, 23, 48);
+    var row = try composePickerStatusRow(std.testing.allocator, .model_stage, .effort, false, false, 23, 48);
     defer row.deinit(std.testing.allocator);
 
     try std.testing.expect(std.mem.find(u8, row.items, "\x1b[23G") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "no matching mode") != null);
+    try std.testing.expect(std.mem.find(u8, row.items, "no matching effort") != null);
 }
 
 test "auth onboarding composes the welcome copy and setup choices" {

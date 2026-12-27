@@ -19,10 +19,6 @@ pub const Flag = enum {
     provider,
     model,
     effort,
-    fast,
-    no_fast,
-    ultrafast,
-    no_ultrafast,
     provider_order,
     provider_strict,
     no_provider_strict,
@@ -40,8 +36,6 @@ pub const Overrides = struct {
     /// Owned.
     model: ?[]u8 = null,
     effort: ?types.ReasoningEffort = null,
-    fast: ?bool = null,
-    ultrafast: ?bool = null,
     /// Owned, as are its slugs.
     provider_order: ?[][]const u8 = null,
     provider_strict: ?bool = null,
@@ -73,18 +67,6 @@ pub const Overrides = struct {
                 self.model = owned;
             },
             .effort => self.effort = types.ReasoningEffort.parse(value) orelse return error.InvalidAgentRunValue,
-            // Fast and Ultra are separate service tiers, so asking for one
-            // turns the other off.
-            .fast => {
-                self.fast = true;
-                self.ultrafast = false;
-            },
-            .no_fast => self.fast = false,
-            .ultrafast => {
-                self.ultrafast = true;
-                self.fast = false;
-            },
-            .no_ultrafast => self.ultrafast = false,
             .provider_order => {
                 const order = switch (config_runtime.parseProviderOrderList(alloc, value)) {
                     .ok => |maybe| maybe orelse return error.InvalidAgentRunValue,
@@ -104,7 +86,7 @@ fn freeOrder(alloc: Allocator, order: [][]const u8) void {
     if (order.len > 0) alloc.free(order);
 }
 
-test "agent-run flags keep the last value and keep Fast and Ultra apart" {
+test "agent-run flags keep the last value" {
     const alloc = std.testing.allocator;
     var overrides: Overrides = .{};
     defer overrides.deinit(alloc);
@@ -115,9 +97,6 @@ test "agent-run flags keep the last value and keep Fast and Ultra apart" {
     try overrides.apply(alloc, .model, " first ");
     try overrides.apply(alloc, .model, "second");
     try std.testing.expectEqualStrings("second", overrides.model.?);
-    try overrides.apply(alloc, .ultrafast, "");
-    try overrides.apply(alloc, .fast, "");
-    try std.testing.expect(overrides.fast.? and !overrides.ultrafast.?);
     try overrides.apply(alloc, .provider_order, "a,b");
     try overrides.apply(alloc, .provider_order, "c");
     try std.testing.expectEqual(@as(usize, 1), overrides.provider_order.?.len);
@@ -135,8 +114,8 @@ test "agent-run flags keep the last value and keep Fast and Ultra apart" {
 }
 
 test "command flag ids map onto the shared flags by name" {
-    const Local = enum { model, create, no_fast };
+    const Local = enum { model, create, no_provider_strict };
     try std.testing.expectEqual(Flag.model, fromId(Local.model).?);
-    try std.testing.expectEqual(Flag.no_fast, fromId(Local.no_fast).?);
+    try std.testing.expectEqual(Flag.no_provider_strict, fromId(Local.no_provider_strict).?);
     try std.testing.expect(fromId(Local.create) == null);
 }

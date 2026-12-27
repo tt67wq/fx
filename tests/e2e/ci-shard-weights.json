@@ -240,10 +240,6 @@
     "weight": 42
   },
   {
-    "file": "ultrafast-fake-gateway.test.ts",
-    "weight": 8
-  },
-  {
     "file": "vision-route-fake-gateway.test.ts",
     "weight": 20
   },

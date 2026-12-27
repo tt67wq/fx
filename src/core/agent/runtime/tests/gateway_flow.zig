@@ -729,8 +729,7 @@ test "processQueuedPrompt gates text-only images through the real Vision runtime
     defer vision_runtime.deinit();
     hooks.execute_delegate = vision_runtime.delegate();
     var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
+    const config = fixture.config();
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
     job.prompt = @constCast("Describe the attached image.");
@@ -1801,7 +1800,6 @@ test "processQueuedPrompt preserves configured first choice for first unrestrict
     hooks.execute_delegate = vision_runtime.delegate();
     var fixture = PromptFixture{};
     var config = fixture.config();
-    config.fast_mode = true;
     config.first_call_tool_choice = .none;
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
@@ -1911,8 +1909,7 @@ test "processQueuedPrompt rereads historical authorized image through optional V
     defer vision_runtime.deinit();
     hooks.execute_delegate = vision_runtime.delegate();
     var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
+    const config = fixture.config();
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
     job.prompt = @constCast("Use the prior image and read a file.");
@@ -2000,8 +1997,7 @@ test "processQueuedPrompt keeps required Vision gate cancellation neutral" {
     hooks.tool_registry = .{ .tools = test_support.vision_agent_test_tools[0..] };
     defer hooks.deinit();
     var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
+    const config = fixture.config();
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
     job.prompt = @constCast("Describe the attached image.");
@@ -2047,8 +2043,7 @@ test "processQueuedPrompt reports exact Vision outage tip and permits normal rec
     defer vision_runtime.deinit();
     hooks.execute_delegate = vision_runtime.delegate();
     var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
+    const config = fixture.config();
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
     job.prompt = @constCast("Describe the attached image.");
@@ -2102,8 +2097,7 @@ test "processQueuedPrompt classifies empty successful Vision provider response a
     defer vision_runtime.deinit();
     hooks.execute_delegate = vision_runtime.delegate();
     var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
+    const config = fixture.config();
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
     job.prompt = @constCast("Describe the attached image.");
@@ -2507,8 +2501,7 @@ test "processQueuedPrompt keeps one Vision permission decision across an interna
     defer vision_runtime.deinit();
     hooks.execute_delegate = vision_runtime.delegate();
     var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
+    const config = fixture.config();
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
     job.prompt = @constCast("Describe the attached image.");
@@ -2923,7 +2916,6 @@ test "processQueuedPrompt traces selected live controls without request payloads
         .model = "openai/gpt-5.6-sol",
         .capabilities = model_capabilities.resolveCapabilities("openai/gpt-5.6-sol", .{
             .reasoning_efforts = .fromSlice(&efforts),
-            .supports_fast_mode = true,
         }),
     }};
     var hooks = FakeAgentRuntimeDeps.init(alloc);
@@ -2931,7 +2923,6 @@ test "processQueuedPrompt traces selected live controls without request payloads
     defer hooks.deinit();
     var fixture = PromptFixture{};
     var config = fixture.config();
-    config.fast_mode = true;
     config.effort = types.ReasoningEffort.literal("max");
     var job = fixture.job();
     job.model = @constCast("openai/gpt-5.6-sol");
@@ -2944,10 +2935,8 @@ test "processQueuedPrompt traces selected live controls without request payloads
 
     try std.testing.expect(std.mem.find(u8, trace, "event=provider_options") != null);
     try std.testing.expect(std.mem.find(u8, trace, "model=openai/gpt-5.6-sol") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "fast_mode=true") != null);
     try std.testing.expect(std.mem.find(u8, trace, "effort=max") != null);
     try std.testing.expect(std.mem.find(u8, trace, "reasoning=selected") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "fast=selected") != null);
     try std.testing.expect(std.mem.find(u8, trace, "\"reasoning\"") == null);
     try std.testing.expect(std.mem.find(u8, trace, "api-key") == null);
     try std.testing.expect(std.mem.find(u8, trace, "user prompt") == null);
@@ -2970,7 +2959,6 @@ test "processQueuedPrompt omits Fast without catalog support" {
     defer hooks.deinit();
     var fixture = PromptFixture{};
     var config = fixture.config();
-    config.fast_mode = true;
     config.effort = types.ReasoningEffort.literal("high");
 
     try runFakePrompt(&gateway, &hooks, config, fixture.job());
@@ -4588,7 +4576,6 @@ test "processQueuedPrompt traces why stale controls are omitted" {
     var fixture = PromptFixture{};
     var config = fixture.config();
     config.effort = types.ReasoningEffort.literal("stale-tier");
-    config.fast_mode = true;
     var job = fixture.job();
     job.model = @constCast("provider/no-live-controls");
 
@@ -4601,77 +4588,6 @@ test "processQueuedPrompt traces why stale controls are omitted" {
     const trace = try readTraceFile(alloc, trace_path, 65536);
     defer alloc.free(trace);
     try std.testing.expect(std.mem.find(u8, trace, "reasoning=unsupported_or_missing") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "fast=unsupported_or_missing") != null);
-
-    // A reachable catalog that simply lacks fast metadata stays quiet; the
-    // notice is reserved for a catalog that failed outright.
-    var fast_notice_count: usize = 0;
-    for (hooks.texts.items) |text| {
-        if (std.mem.find(u8, text, "Fast mode is unavailable") != null) fast_notice_count += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 0), fast_notice_count);
-}
-
-test "processQueuedPrompt notifies once when fast mode drops on a failed catalog" {
-    const alloc = std.testing.allocator;
-    const completions = [_]FakeCompletion{.{ .content = "Done" }};
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    hooks.catalog_unavailable = true;
-    defer hooks.deinit();
-    var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
-    var job = fixture.job();
-    job.model = @constCast("provider/no-live-controls");
-
-    try runFakePrompt(&gateway, &hooks, config, job);
-
-    var fast_notice_count: usize = 0;
-    for (hooks.texts.items) |text| {
-        if (std.mem.find(u8, text, "Fast mode is unavailable") != null) fast_notice_count += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 1), fast_notice_count);
-}
-
-test "processQueuedPrompt emits the fast-unavailable notice once across a multi-step turn" {
-    const alloc = std.testing.allocator;
-    const calls = [_]ToolCall{toolCall("call_read", "read_file", "{\"path\":\"note.txt\"}")};
-    const completions = [_]FakeCompletion{
-        .{ .tool_calls = &calls, .finish_reason = .tool_calls },
-        .{ .content = "Done" },
-    };
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    hooks.catalog_unavailable = true;
-    defer hooks.deinit();
-    const ReadExecution = struct {
-        fn execute(_: *anyopaque, _: ToolExecutionRequest) !ToolExecutionResult {
-            return .{ .model_output = "note contents" };
-        }
-    };
-    var override_context: u8 = 0;
-    hooks.tool_execution_override = ToolExecutionOverride{
-        .context = &override_context,
-        .execute_fn = ReadExecution.execute,
-    };
-    var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
-    var job = fixture.job();
-    job.model = @constCast("provider/no-live-controls");
-    job.permission_mode = .auto;
-
-    try runFakePrompt(&gateway, &hooks, config, job);
-
-    try std.testing.expectEqual(@as(usize, 2), gateway.request_models.items.len);
-    var fast_notice_count: usize = 0;
-    for (hooks.texts.items) |text| {
-        if (std.mem.find(u8, text, "Fast mode is unavailable") != null) fast_notice_count += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 1), fast_notice_count);
 }
 
 test "processQueuedPrompt persists interruption when capability resolution returns cancellation" {
@@ -4728,21 +4644,24 @@ test "processQueuedPrompt does not dispatch when cancellation follows capability
     try std.testing.expectEqual(types.TurnPresentationOutcome.interrupted, hooks.finalized_outcome.?);
 }
 
-test "processQueuedPrompt keeps exact model identity and emits Gateway Fast" {
+test "processQueuedPrompt keeps exact model identity" {
     const alloc = std.testing.allocator;
     const completions = [_]FakeCompletion{.{ .content = "Done" }};
     var gateway = FakeGateway.init(alloc, &completions);
     defer gateway.deinit();
+    const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("high")};
     const capability_overrides = [_]ModelCapabilityOverride{.{
         .model = "zai/glm-5.2",
-        .capabilities = model_capabilities.resolveCapabilities("zai/glm-5.2", .{ .supports_fast_mode = true }),
+        .capabilities = model_capabilities.resolveCapabilities("zai/glm-5.2", .{
+            .reasoning_efforts = .fromSlice(&efforts),
+        }),
     }};
     var hooks = FakeAgentRuntimeDeps.init(alloc);
     hooks.capability_overrides = &capability_overrides;
     defer hooks.deinit();
     var fixture = PromptFixture{};
     var config = fixture.config();
-    config.fast_mode = true;
+    config.effort = types.ReasoningEffort.literal("high");
     var job = fixture.job();
     job.model = @constCast("zai/glm-5.2");
 
@@ -4752,7 +4671,7 @@ test "processQueuedPrompt keeps exact model identity and emits Gateway Fast" {
     try std.testing.expectEqualStrings("zai/glm-5.2", gateway.request_models.items[0]);
     try std.testing.expectEqual(@as(usize, 1), hooks.capability_queries.items.len);
     try expectRootFieldAbsent(&gateway, 0, "fast");
-    try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}");
+    try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}");
 }
 
 test "processQueuedPrompt keeps directly selected fast model identity for portable lookup" {
@@ -4796,14 +4715,12 @@ test "processQueuedPrompt filters stale controls against each queued model" {
             .model = "anthropic/claude-opus-4.8",
             .capabilities = model_capabilities.resolveCapabilities("anthropic/claude-opus-4.8", .{
                 .reasoning_efforts = .fromSlice(&efforts),
-                .supports_fast_mode = true,
             }),
         }};
         var hooks = FakeAgentRuntimeDeps.init(alloc);
         hooks.capability_overrides = &overrides;
         defer hooks.deinit();
         var config = fixture.config();
-        config.fast_mode = true;
         config.effort = types.ReasoningEffort.literal("xhigh");
         var job = fixture.job();
         job.model = @constCast("anthropic/claude-opus-4.8");
@@ -4812,7 +4729,7 @@ test "processQueuedPrompt filters stale controls against each queued model" {
 
         try expectBodyContains(&gateway, 0, "\"reasoning\":\"xhigh\"");
         try expectRootFieldAbsent(&gateway, 0, "fast");
-        try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}");
+        try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}");
     }
 
     {
@@ -4822,7 +4739,6 @@ test "processQueuedPrompt filters stale controls against each queued model" {
         var hooks = FakeAgentRuntimeDeps.init(alloc);
         defer hooks.deinit();
         var config = fixture.config();
-        config.fast_mode = true;
         config.effort = types.ReasoningEffort.literal("xhigh");
         var job = fixture.job();
         job.model = @constCast("anthropic/claude-sonnet-4.6");
@@ -4835,56 +4751,12 @@ test "processQueuedPrompt filters stale controls against each queued model" {
     }
 }
 
-test "processQueuedPrompt filters captured Fast by model capability" {
-    const alloc = std.testing.allocator;
-    var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
-    config.effort = types.ReasoningEffort.literal("high");
-
-    {
-        const completions = [_]FakeCompletion{.{ .content = "Done" }};
-        var gateway = FakeGateway.init(alloc, &completions);
-        defer gateway.deinit();
-        var hooks = FakeAgentRuntimeDeps.init(alloc);
-        defer hooks.deinit();
-        var job = fixture.job();
-        job.model = @constCast("openai/gpt-4o");
-
-        try runFakePrompt(&gateway, &hooks, config, job);
-
-        try std.testing.expectEqual(@as(usize, 1), gateway.request_bodies.items.len);
-        try expectRootFieldAbsent(&gateway, 0, "fast");
-        try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}");
-    }
-
-    {
-        const completions = [_]FakeCompletion{.{ .content = "Done" }};
-        var gateway = FakeGateway.init(alloc, &completions);
-        defer gateway.deinit();
-        const overrides = [_]ModelCapabilityOverride{.{
-            .model = "anthropic/claude-opus-4.6",
-            .capabilities = model_capabilities.resolveCapabilities("anthropic/claude-opus-4.6", .{ .supports_fast_mode = true }),
-        }};
-        var hooks = FakeAgentRuntimeDeps.init(alloc);
-        hooks.capability_overrides = &overrides;
-        defer hooks.deinit();
-
-        try runFakePrompt(&gateway, &hooks, config, fixture.job());
-
-        try std.testing.expectEqual(@as(usize, 1), gateway.request_bodies.items.len);
-        try expectRootFieldAbsent(&gateway, 0, "fast");
-        try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}");
-    }
-}
-
 test "processQueuedPrompt provider payload follows queued model sync boundaries" {
     const alloc = std.testing.allocator;
     var fixture = PromptFixture{};
     var worker = worker_runtime.WorkerRuntime{};
     defer worker.deinit(alloc);
     worker.agent_turn_settings = .{
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     };
 
@@ -4892,7 +4764,7 @@ test "processQueuedPrompt provider payload follows queued model sync boundaries"
     try worker.syncQueuedPromptModel(alloc, "openai/gpt-4o");
     const unsupported_job = (try worker.waitAndTakeNextPrompt(alloc)).?;
     defer worker_runtime.freeQueuedPrompt(alloc, unsupported_job);
-    try std.testing.expect(unsupported_job.agent_settings.fast_mode);
+    try std.testing.expect(unsupported_job.agent_settings.effort.eql(types.ReasoningEffort.literal("high")));
 
     {
         const completions = [_]FakeCompletion{.{ .content = "Done" }};
@@ -4901,7 +4773,6 @@ test "processQueuedPrompt provider payload follows queued model sync boundaries"
         var hooks = FakeAgentRuntimeDeps.init(alloc);
         defer hooks.deinit();
         var config = fixture.config();
-        config.fast_mode = unsupported_job.agent_settings.fast_mode;
         config.effort = unsupported_job.agent_settings.effort;
 
         try runFakePrompt(&gateway, &hooks, config, unsupported_job);
@@ -4916,7 +4787,7 @@ test "processQueuedPrompt provider payload follows queued model sync boundaries"
     try worker.syncQueuedPromptModel(alloc, "anthropic/claude-opus-4.6");
     const supported_job = (try worker.waitAndTakeNextPrompt(alloc)).?;
     defer worker_runtime.freeQueuedPrompt(alloc, supported_job);
-    try std.testing.expect(supported_job.agent_settings.fast_mode);
+    try std.testing.expect(supported_job.agent_settings.effort.eql(types.ReasoningEffort.literal("high")));
 
     {
         const completions = [_]FakeCompletion{.{ .content = "Done" }};
@@ -4927,14 +4798,12 @@ test "processQueuedPrompt provider payload follows queued model sync boundaries"
             .model = "anthropic/claude-opus-4.6",
             .capabilities = model_capabilities.resolveCapabilities("anthropic/claude-opus-4.6", .{
                 .reasoning_efforts = .fromSlice(&efforts),
-                .supports_fast_mode = true,
             }),
         }};
         var hooks = FakeAgentRuntimeDeps.init(alloc);
         hooks.capability_overrides = &overrides;
         defer hooks.deinit();
         var config = fixture.config();
-        config.fast_mode = supported_job.agent_settings.fast_mode;
         config.effort = supported_job.agent_settings.effort;
 
         try runFakePrompt(&gateway, &hooks, config, supported_job);
@@ -4942,7 +4811,7 @@ test "processQueuedPrompt provider payload follows queued model sync boundaries"
         try std.testing.expectEqual(@as(usize, 1), gateway.request_bodies.items.len);
         try expectBodyContains(&gateway, 0, "\"reasoning\":\"high\"");
         try expectRootFieldAbsent(&gateway, 0, "fast");
-        try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}");
+        try expectBodyContains(&gateway, 0, "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}");
     }
 }
 
@@ -6831,183 +6700,6 @@ test "processQueuedPrompt cancellation during network backoff clears retry statu
     try std.testing.expectEqual(@as(usize, 1), hooks.route_recovery_clear_count);
 }
 
-test "processQueuedPrompt drops provider option fast after three provider errors in a row" {
-    const alloc = std.testing.allocator;
-    // A bare `finish: error`, as `src/gateway/client.zig` reports it: no
-    // error event explained it.
-    const unexplained = unclearProviderError(.unexplained_error_finish, null);
-    const completions = [_]FakeCompletion{ unexplained, unexplained, unexplained, .{ .content = "Recovered" } };
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    const overrides = [_]ModelCapabilityOverride{.{
-        .model = "anthropic/claude-opus-4.6",
-        .capabilities = model_capabilities.resolveCapabilities("anthropic/claude-opus-4.6", .{ .supports_fast_mode = true }),
-    }};
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    hooks.capability_overrides = &overrides;
-    defer hooks.deinit();
-    var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
-
-    try runFakePrompt(&gateway, &hooks, config, fixture.job());
-
-    // Fast survives the first two failures; after the third the module asks
-    // for `no_fast`, and the resend goes out at standard speed.
-    try std.testing.expectEqual(@as(usize, 4), gateway.request_models.items.len);
-    for (0..3) |index| {
-        try expectBodyContains(&gateway, index, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}");
-    }
-    try expectRootFieldAbsent(&gateway, 0, "fast");
-    try expectBodyContains(&gateway, 3, "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}");
-    try expectAnyModuleStatus(&hooks, .retrying, "Gateway error · retrying without Fast · attempt 4");
-    try expectRecovered(&hooks, 4);
-    try std.testing.expectEqual(types.TurnPresentationOutcome.completed, hooks.finalized_outcome.?);
-}
-
-const fast_body = "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}";
-const standard_body = "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}";
-
-/// Runs `completions` with Fast on for a model that supports it.
-fn runFastPrompt(gateway: *FakeGateway, hooks: *FakeAgentRuntimeDeps) !void {
-    const overrides = [_]ModelCapabilityOverride{.{
-        .model = "anthropic/claude-opus-4.6",
-        .capabilities = model_capabilities.resolveCapabilities("anthropic/claude-opus-4.6", .{ .supports_fast_mode = true }),
-    }};
-    hooks.capability_overrides = &overrides;
-    var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
-    try runFakePrompt(gateway, hooks, config, fixture.job());
-}
-
-test "processQueuedPrompt recovers without Fast before an unexplained error finish can stop it" {
-    const alloc = std.testing.allocator;
-    const unexplained = unclearProviderError(.unexplained_error_finish, null);
-    const completions = [_]FakeCompletion{ unexplained, unexplained, unexplained, .{ .content = "Recovered" } };
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    defer hooks.deinit();
-
-    try runFastPrompt(&gateway, &hooks);
-
-    // Three sends with Fast fail; the module drops Fast, so fx does not stop
-    // the request, and the fourth send succeeds without Fast.
-    try std.testing.expectEqual(@as(usize, 4), gateway.request_models.items.len);
-    for (0..3) |index| try expectBodyContains(&gateway, index, fast_body);
-    try expectBodyContains(&gateway, 3, standard_body);
-    try expectRecovered(&hooks, 4);
-}
-
-test "processQueuedPrompt keeps retrying an unexplained error finish without Fast" {
-    const alloc = std.testing.allocator;
-    const unexplained = unclearProviderError(.unexplained_error_finish, null);
-    const completions = [_]FakeCompletion{
-        unexplained,                 unexplained, unexplained, unexplained, unexplained, unexplained,
-        .{ .content = "Recovered" },
-    };
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    defer hooks.deinit();
-
-    try runFastPrompt(&gateway, &hooks);
-
-    // Three sends with Fast, then every later one without it.
-    try std.testing.expectEqual(@as(usize, 7), gateway.request_models.items.len);
-    for (0..3) |index| try expectBodyContains(&gateway, index, fast_body);
-    for (3..7) |index| try expectBodyContains(&gateway, index, standard_body);
-    try expectRecovered(&hooks, 7);
-}
-
-test "processQueuedPrompt drops Fast during mixed unclear failures and keeps retrying" {
-    const alloc = std.testing.allocator;
-    const uncoded = unclearProviderError(.uncoded_error, "provider_error: wafer route unavailable");
-    const completions = [_]FakeCompletion{
-        .{ .omit_finish = true },
-        uncoded,
-        uncoded,
-        uncoded,
-        uncoded,
-        uncoded,
-        uncoded,
-        .{ .content = "Recovered" },
-    };
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    defer hooks.deinit();
-
-    try runFastPrompt(&gateway, &hooks);
-
-    // The missing finish is not a gateway error, so the run toward dropping
-    // Fast starts with the first uncoded one: four sends with Fast, then every
-    // later one without it.
-    try std.testing.expectEqual(@as(usize, 8), gateway.request_models.items.len);
-    for (0..4) |index| try expectBodyContains(&gateway, index, fast_body);
-    for (4..8) |index| try expectBodyContains(&gateway, index, standard_body);
-    try expectRecovered(&hooks, 8);
-}
-
-test "processQueuedPrompt preserves fast mode after a streamed rate limit" {
-    const alloc = std.testing.allocator;
-    const completions = [_]FakeCompletion{
-        .{ .finish_reason = .provider_error, .provider_failure_cause = .rate_limited, .provider_failure_detail = "rate_limit_exceeded: retry later" },
-        .{ .content = "Recovered" },
-    };
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    const overrides = [_]ModelCapabilityOverride{.{
-        .model = "fixture/model",
-        .capabilities = model_capabilities.resolveCapabilities("fixture/model", .{ .supports_fast_mode = true }),
-    }};
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    hooks.capability_overrides = &overrides;
-    defer hooks.deinit();
-    var fixture = PromptFixture{};
-    var job = fixture.job();
-    job.model = @constCast("fixture/model");
-    var config = fixture.config();
-    config.fast_mode = true;
-
-    try runFakePrompt(&gateway, &hooks, config, job);
-
-    try std.testing.expectEqual(@as(usize, 2), gateway.request_models.items.len);
-    for (0..2) |index| try expectBodyContains(&gateway, index, "\"speed\":\"fast\"");
-    try expectModuleStatus(&hooks, 0, .waiting, "Rate limited · next try in ");
-}
-
-test "processQueuedPrompt keeps provider option fast after one HTTP failure" {
-    const alloc = std.testing.allocator;
-    const completions = [_]FakeCompletion{
-        .{ .status = .service_unavailable },
-        .{ .content = "Recovered" },
-    };
-    var gateway = FakeGateway.init(alloc, &completions);
-    defer gateway.deinit();
-    const overrides = [_]ModelCapabilityOverride{.{
-        .model = "anthropic/claude-opus-4.6",
-        .capabilities = model_capabilities.resolveCapabilities("anthropic/claude-opus-4.6", .{ .supports_fast_mode = true }),
-    }};
-    var hooks = FakeAgentRuntimeDeps.init(alloc);
-    hooks.capability_overrides = &overrides;
-    defer hooks.deinit();
-    var fixture = PromptFixture{};
-    var config = fixture.config();
-    config.fast_mode = true;
-
-    try runFakePrompt(&gateway, &hooks, config, fixture.job());
-
-    // One 503 is not a reason to give up Fast.
-    try std.testing.expectEqual(@as(usize, 2), gateway.request_models.items.len);
-    for (0..2) |index| {
-        try expectBodyContains(&gateway, index, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}");
-    }
-    try expectModuleStatus(&hooks, 0, .waiting, "Gateway error · next try in ");
-    try expectRecovered(&hooks, 2);
-}
-
 test "processQueuedPrompt retries directly selected intrinsic fast model without rewriting its ID" {
     const alloc = std.testing.allocator;
     const completions = [_]FakeCompletion{
@@ -7606,8 +7298,6 @@ test "processQueuedPrompt preserves the fallback route until selection changes a
             .credential_source = .fx_login,
             .credential_identity = @import("../../../auth/credential_authority.zig").derive(.fx_login),
         },
-        .requested_fast_mode = true,
-        .fast_mode = false,
         .max_provider_attempts = 10,
         .consumed_provider_attempts = 3,
     };
@@ -7619,8 +7309,7 @@ test "processQueuedPrompt preserves the fallback route until selection changes a
         var hooks = FakeAgentRuntimeDeps.init(alloc);
         hooks.enable_recovery_checkpoint = true;
         defer hooks.deinit();
-        var config = fixture.config();
-        config.fast_mode = true;
+        const config = fixture.config();
         var job = fixture.job();
         job.model = @constCast("zai/glm-5.2");
         job.credential_source = .fx_login;
@@ -7636,8 +7325,6 @@ test "processQueuedPrompt preserves the fallback route until selection changes a
         try std.testing.expect(reserved.max_provider_attempts > std.math.maxInt(u16));
         try std.testing.expectEqual(@as(usize, 0), reserved.consumed_provider_attempts);
         try std.testing.expectEqualStrings("partial", reserved.assistant_source);
-        try std.testing.expect(reserved.requested_fast_mode);
-        try std.testing.expect(!reserved.fast_mode);
     }
 
     {
@@ -7647,8 +7334,7 @@ test "processQueuedPrompt preserves the fallback route until selection changes a
         var hooks = FakeAgentRuntimeDeps.init(alloc);
         hooks.enable_recovery_checkpoint = true;
         defer hooks.deinit();
-        var config = fixture.config();
-        config.fast_mode = false;
+        const config = fixture.config();
         var job = fixture.job();
         job.model = @constCast("zai/glm-5.2");
         job.credential_source = .fx_login;
@@ -7660,8 +7346,6 @@ test "processQueuedPrompt preserves the fallback route until selection changes a
         const reserved = hooks.recovery_checkpoints.items[0];
         try std.testing.expect(reserved.max_provider_attempts > std.math.maxInt(u16));
         try std.testing.expectEqual(@as(usize, 0), reserved.consumed_provider_attempts);
-        try std.testing.expect(!reserved.requested_fast_mode);
-        try std.testing.expect(!reserved.fast_mode);
     }
 }
 
@@ -7679,8 +7363,6 @@ test "processQueuedPrompt fails closed without stable credential authority" {
             .model = @constCast("zai/glm-5.2"),
             .credential_source = .ai_gateway_api_key,
         },
-        .requested_fast_mode = false,
-        .fast_mode = false,
         .max_provider_attempts = 10,
         .consumed_provider_attempts = 3,
     };
@@ -8944,7 +8626,7 @@ test "processQueuedPrompt waits for the user when a request is still too long af
     try std.testing.expectEqual(types.TurnPresentationOutcome.interrupted, hooks.finalized_outcome.?);
 }
 
-test "processQueuedPrompt dropping Fast retries the same exact model" {
+test "processQueuedPrompt retries provider errors on the same exact model" {
     const alloc = std.testing.allocator;
     const final_chunks = [_][]const u8{"Recovered without Fast"};
     const completions = [_]FakeCompletion{
@@ -8962,7 +8644,6 @@ test "processQueuedPrompt dropping Fast retries the same exact model" {
             "zai/glm-5.2",
             .{
                 .reasoning_efforts = .fromSlice(&efforts),
-                .supports_fast_mode = true,
             },
         ),
     }};
@@ -8971,7 +8652,6 @@ test "processQueuedPrompt dropping Fast retries the same exact model" {
     defer hooks.deinit();
     var fixture = PromptFixture{};
     var config = fixture.config();
-    config.fast_mode = true;
     config.effort = types.ReasoningEffort.literal("high");
     config.gateway_retry_count = 1;
     var job = fixture.job();
@@ -8983,14 +8663,14 @@ test "processQueuedPrompt dropping Fast retries the same exact model" {
     for (gateway.request_models.items) |model| {
         try std.testing.expectEqualStrings("zai/glm-5.2", model);
     }
-    try expectBodyContains(&gateway, 2, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\",\"caching\":\"auto\"}}");
+    for (0..4) |index| {
+        try expectBodyContains(&gateway, index, "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}");
+    }
     try expectRootFieldAbsent(&gateway, 0, "fast");
-    try expectBodyContains(&gateway, 3, "\"providerOptions\":{\"gateway\":{\"caching\":\"auto\"}}");
     try std.testing.expectEqual(@as(usize, 1), hooks.capability_queries.items.len);
     try std.testing.expectEqualStrings("zai/glm-5.2", hooks.capability_queries.items[0]);
     try std.testing.expectEqual(@as(usize, 1), countText(&hooks, "Recovered without Fast"));
     try std.testing.expectEqual(@as(usize, 0), hooks.system_notices.items.len);
-    try expectAnyModuleStatus(&hooks, .retrying, "Gateway error · retrying without Fast · attempt 4");
     try expectRecovered(&hooks, 4);
 }
 

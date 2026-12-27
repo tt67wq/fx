@@ -163,7 +163,6 @@ fn postCommitResolutionError(
             .invalid_context_limits => return error.InvalidSettingsFormat,
             .invalid_additional_directories => return error.InvalidSettingsFormat,
             .invalid_skill_symlink_authorities,
-            .invalid_ultrafast_mode_override,
             => return error.InvalidSettingsFormat,
             .ignored_project_user_only_setting,
             .legacy_workspace_preferences,
@@ -188,8 +187,6 @@ fn appendShadowedUserSources(
     try appendShadowedUserSource(writer, "model", patch.model_preference != null, model_source, &wrote_header);
     try appendShadowedUserSource(writer, "permission_mode", patch.permission_mode != null, sources.permission_mode, &wrote_header);
     try appendShadowedUserSource(writer, "effort", patch.effort != null, sources.effort, &wrote_header);
-    try appendShadowedUserSource(writer, "fast_mode", patch.fast_mode != null, sources.fast_mode, &wrote_header);
-    try appendShadowedUserSource(writer, "ultrafast_mode", patch.ultrafast_mode != null, sources.ultrafast_mode, &wrote_header);
     try appendShadowedUserSource(writer, "startup_scrollback", patch.startup_scrollback != null, sources.startup_scrollback, &wrote_header);
     try appendShadowedUserSource(writer, "prompt_history", patch.prompt_history_enabled != null, sources.prompt_history_enabled, &wrote_header);
     if (patch.statusline_item) |item| {
@@ -336,7 +333,6 @@ pub fn Commands(comptime App: type) type {
                 .history_turns = agent.session.historyLen(),
                 .session_permission_grants = permissions.liveSessionGrantCount(app_permission_runtime.Runtime(App).grantsOf(app, agent)),
                 .agent_step_limit = app.agent_step_limit,
-                .ultrafast_requested = agent.worker.agent_turn_settings.ultrafast_mode,
             };
             var arena = std.heap.ArenaAllocator.init(app.alloc);
             errdefer arena.deinit();
@@ -800,190 +796,6 @@ pub fn Commands(comptime App: type) type {
             try app.writeDomainNotice(.{ .topic = "allowlist", .tone = .neutral, .body = msg }, true);
         }
 
-        pub fn toggleFast(app: *App, agent: *AppAgent) !void {
-            try toggleFastForModel(app, agent, provider_runtime.modelOf(app, agent), true);
-        }
-
-        /// `/fast` toggles; `/fast on` and `/fast off` set the mode and are
-        /// idempotent. Turning it on still checks that the model supports it.
-        pub fn handleFast(app: *App, agent: *AppAgent, rest: []const u8) !void {
-            const command = std.mem.trim(u8, rest, " \t");
-            if (command.len == 0) return toggleFast(app, agent);
-            if (std.ascii.eqlIgnoreCase(command, "on")) {
-                if (app.fast_mode) return applyFastMode(app, agent, true, true, true);
-                return toggleFast(app, agent);
-            }
-            if (std.ascii.eqlIgnoreCase(command, "off")) {
-                return applyFastMode(app, agent, false, true, true);
-            }
-            try app.writeDomainNotice(.{
-                .topic = "",
-                .tone = .@"error",
-                .body = "usage: /fast [on|off]",
-            }, true);
-        }
-
-        pub fn handleUltrafast(app: *App, agent: *AppAgent, rest: []const u8) !void {
-            const command = std.mem.trim(u8, rest, " \t");
-            if (command.len == 0 or std.ascii.eqlIgnoreCase(command, "status")) {
-                try writeUltrafastStatus(app, agent);
-                return;
-            }
-            if (std.ascii.eqlIgnoreCase(command, "on")) {
-                try applyUltrafastMode(app, agent, true, true, true);
-                return;
-            }
-            if (std.ascii.eqlIgnoreCase(command, "off")) {
-                try applyUltrafastMode(app, agent, false, true, true);
-                return;
-            }
-            try app.writeDomainNotice(.{
-                .topic = "",
-                .tone = .@"error",
-                .body = "usage: /ultrafast [on|off|status]",
-            }, true);
-        }
-
-        fn writeUltrafastStatus(app: *App, agent: *AppAgent) !void {
-            try app.writeDomainNotice(.{
-                .topic = "ultrafast",
-                .tone = .neutral,
-                .body = if (agent.worker.agent_turn_settings.ultrafast_mode) "requested: on" else "requested: off",
-            }, true);
-        }
-
-        fn toggleFastForModel(app: *App, agent: *AppAgent, model: []const u8, announce: bool) !void {
-            if (app.fast_mode) {
-                try applyFastMode(app, agent, false, announce, true);
-                return;
-            }
-            if (!model_capabilities.resolveForApp(App, app, model).supports_fast_mode) {
-                if (announce) {
-                    try app.writeDomainNotice(.{
-                        .topic = "fast",
-                        .tone = .neutral,
-                        .body = "This model does not come with a fast mode.",
-                    }, true);
-                }
-                app.shell.render_requests.request(.footer);
-                return;
-            }
-
-            try applyFastMode(app, agent, !app.fast_mode, announce, true);
-        }
-
-        fn applyFastMode(app: *App, agent: *AppAgent, enabled: bool, announce: bool, persist: bool) !void {
-            const previous = app.fast_mode;
-            const previous_ultrafast = agent.worker.agent_turn_settings.ultrafast_mode;
-            app.fast_mode = enabled;
-            if (enabled) {
-                agent.worker.agent_turn_settings.ultrafast_mode = false;
-                if (comptime agents.hasAgentField(App, "session_persistence")) {
-                    agent.session_persistence.process_ultrafast_override = false;
-                }
-            }
-            agent.worker.syncQueuedPromptFastMode(app.fast_mode);
-            if (previous_ultrafast != agent.worker.agent_turn_settings.ultrafast_mode) {
-                agent.worker.syncQueuedPromptUltrafastMode(agent.worker.agent_turn_settings.ultrafast_mode);
-            }
-            debug_trace.logf(
-                "session",
-                "fast mode changed old={s} new={s} ultrafast_old={s} ultrafast_new={s} model={s} supports_fast={s}",
-                .{
-                    if (previous) "true" else "false",
-                    if (app.fast_mode) "true" else "false",
-                    if (previous_ultrafast) "true" else "false",
-                    if (agent.worker.agent_turn_settings.ultrafast_mode) "true" else "false",
-                    provider_runtime.modelOf(app, agent),
-                    if (model_capabilities.resolveForApp(App, app, provider_runtime.modelOf(app, agent)).supports_fast_mode) "true" else "false",
-                },
-            );
-
-            if (persist) {
-                try persistPreferenceTargets(
-                    app,
-                    agent,
-                    .{
-                        .provider = provider_runtime.providerOf(app, agent),
-                        .model = provider_runtime.modelOf(app, agent),
-                        .fast_mode = app.fast_mode,
-                        .ultrafast_mode = agent.worker.agent_turn_settings.ultrafast_mode,
-                    },
-                    "fast",
-                    !announce,
-                );
-            }
-
-            if (announce) {
-                const label = if (app.fast_mode) "on" else "off";
-                try app.writeDomainNotice(.{ .topic = "fast", .tone = .neutral, .body = label }, true);
-                if (comptime @hasDecl(App, "playInteractionSound")) app.playInteractionSound();
-            }
-            app.shell.render_requests.request(.footer);
-        }
-
-        fn applyUltrafastMode(app: *App, agent: *AppAgent, enabled: bool, announce: bool, persist: bool) !void {
-            const capabilities = model_capabilities.resolveForApp(App, app, provider_runtime.modelOf(app, agent));
-            if (enabled and !capabilities.supports_ultrafast_mode) {
-                if (announce) {
-                    try app.writeDomainNotice(.{
-                        .topic = "ultrafast",
-                        .tone = .warning,
-                        .body = "Ultra mode is unavailable for this model and may increase cost.",
-                    }, true);
-                }
-                app.shell.render_requests.request(.footer);
-                return;
-            }
-
-            const previous_ultrafast = agent.worker.agent_turn_settings.ultrafast_mode;
-            const previous_fast = app.fast_mode;
-            agent.worker.agent_turn_settings.ultrafast_mode = enabled;
-            if (comptime agents.hasAgentField(App, "session_persistence")) {
-                agent.session_persistence.process_ultrafast_override = enabled;
-            }
-            if (enabled) app.fast_mode = false;
-            agent.worker.syncQueuedPromptUltrafastMode(agent.worker.agent_turn_settings.ultrafast_mode);
-            if (previous_fast != app.fast_mode) agent.worker.syncQueuedPromptFastMode(app.fast_mode);
-            debug_trace.logf(
-                "session",
-                "ultrafast mode changed old={s} new={s} fast_old={s} fast_new={s} model={s} supports_ultrafast={s}",
-                .{
-                    if (previous_ultrafast) "true" else "false",
-                    if (agent.worker.agent_turn_settings.ultrafast_mode) "true" else "false",
-                    if (previous_fast) "true" else "false",
-                    if (app.fast_mode) "true" else "false",
-                    provider_runtime.modelOf(app, agent),
-                    if (capabilities.supports_ultrafast_mode) "true" else "false",
-                },
-            );
-
-            if (persist) {
-                try persistPreferenceTargets(
-                    app,
-                    agent,
-                    .{
-                        .provider = provider_runtime.providerOf(app, agent),
-                        .model = provider_runtime.modelOf(app, agent),
-                        .fast_mode = app.fast_mode,
-                        .ultrafast_mode = agent.worker.agent_turn_settings.ultrafast_mode,
-                    },
-                    "ultrafast",
-                    !announce,
-                );
-            }
-
-            if (announce) {
-                try app.writeDomainNotice(.{
-                    .topic = "ultrafast",
-                    .tone = .neutral,
-                    .body = if (agent.worker.agent_turn_settings.ultrafast_mode) "requested on" else "requested off",
-                }, true);
-                if (comptime @hasDecl(App, "playInteractionSound")) app.playInteractionSound();
-            }
-            app.shell.render_requests.request(.footer);
-        }
-
         fn applyEffort(app: *App, agent: *AppAgent, effort: types.ReasoningEffort, announce: bool, persist: bool) !void {
             agent.effort = effort;
             agent.worker.syncQueuedPromptEffort(agent.effort);
@@ -1077,8 +889,6 @@ pub fn Commands(comptime App: type) type {
             agent: *AppAgent,
             model: []const u8,
             effort: types.ReasoningEffort,
-            fast_mode: bool,
-            ultrafast_mode: bool,
         ) !void {
             try setResolvedModelRuntime(app, agent, model);
             var patch = app_session_runtime.SessionPreferencePatch{
@@ -1090,16 +900,6 @@ pub fn Commands(comptime App: type) type {
                 try applyEffort(app, agent, effort, false, false);
                 patch.effort = effort;
             }
-            const selected_ultrafast_mode = capabilities.supports_ultrafast_mode and ultrafast_mode;
-            const selected_fast_mode = capabilities.supports_fast_mode and fast_mode and !selected_ultrafast_mode;
-            if (selected_fast_mode != app.fast_mode) {
-                try applyFastMode(app, agent, selected_fast_mode, false, false);
-            }
-            if (selected_ultrafast_mode != agent.worker.agent_turn_settings.ultrafast_mode) {
-                try applyUltrafastMode(app, agent, selected_ultrafast_mode, false, false);
-            }
-            patch.fast_mode = app.fast_mode;
-            patch.ultrafast_mode = agent.worker.agent_turn_settings.ultrafast_mode;
             try announceModelSelection(app, agent);
             try persistPreferenceTargets(app, agent, patch, "model picker", false);
         }
@@ -1346,14 +1146,7 @@ pub fn Commands(comptime App: type) type {
         }
 
         fn setResolvedModel(app: *App, agent: *AppAgent, resolved: []const u8, announce: bool) !void {
-            const model_changed = !std.mem.eql(u8, provider_runtime.modelOf(app, agent), resolved);
             try setResolvedModelRuntime(app, agent, resolved);
-            if (model_changed and app.fast_mode) {
-                try applyFastMode(app, agent, false, false, false);
-            }
-            if (model_changed and agent.worker.agent_turn_settings.ultrafast_mode) {
-                try applyUltrafastMode(app, agent, false, false, false);
-            }
             if (announce) try announceModelSelection(app, agent);
             try persistPreferenceTargets(
                 app,
@@ -1361,8 +1154,6 @@ pub fn Commands(comptime App: type) type {
                 .{
                     .provider = provider_runtime.providerOf(app, agent),
                     .model = resolved,
-                    .fast_mode = app.fast_mode,
-                    .ultrafast_mode = agent.worker.agent_turn_settings.ultrafast_mode,
                 },
                 "model",
                 !announce,
@@ -1449,9 +1240,7 @@ pub fn Commands(comptime App: type) type {
             const selected = provider_runtime.modelOf(app, agent);
             const active_response = if (comptime agents.hasAgentField(App, "stream")) agent.stream.active else false;
             const prefix: []const u8 = if (active_response) "Next turn will use " else "Switched to ";
-            const speed: []const u8 = if (agent.worker.agent_turn_settings.ultrafast_mode)
-                "ultrafast"
-            else if (app.fast_mode or model_capabilities.resolveForApp(App, app, selected).intrinsic_fast)
+            const speed: []const u8 = if (model_capabilities.resolveForApp(App, app, selected).intrinsic_fast)
                 "fast"
             else
                 "normal";
@@ -1915,13 +1704,6 @@ const FakeWorker = struct {
     synced_state_mode: ?types.PermissionMode = null,
     synced_model: ?[]u8 = null,
     synced_model_alloc: ?std.mem.Allocator = null,
-    synced_fast_mode: ?bool = null,
-    fast_sync_count: usize = 0,
-    agent_turn_settings: struct {
-        ultrafast_mode: bool = false,
-    } = .{},
-    synced_ultrafast_mode: ?bool = null,
-    ultrafast_sync_count: usize = 0,
     synced_effort: ?types.ReasoningEffort = null,
     effort_sync_count: usize = 0,
 
@@ -1948,16 +1730,6 @@ const FakeWorker = struct {
         }
         self.synced_model = try alloc.dupe(u8, model);
         self.synced_model_alloc = alloc;
-    }
-
-    fn syncQueuedPromptFastMode(self: *FakeWorker, enabled: bool) void {
-        self.synced_fast_mode = enabled;
-        self.fast_sync_count += 1;
-    }
-
-    fn syncQueuedPromptUltrafastMode(self: *FakeWorker, enabled: bool) void {
-        self.synced_ultrafast_mode = enabled;
-        self.ultrafast_sync_count += 1;
     }
 
     fn syncQueuedPromptEffort(self: *FakeWorker, effort: types.ReasoningEffort) void {
@@ -2015,7 +1787,6 @@ const FakeApp = struct {
     } = .{},
     transcript: std.ArrayList(u8) = .empty,
     agent_step_limit: usize = 24,
-    fast_mode: bool = false,
     main_agent: struct {
         effort: types.ReasoningEffort = .auto,
         session: FakeSession = .{},
@@ -2031,8 +1802,6 @@ const FakeApp = struct {
     last_preference_model: std.ArrayList(u8) = .empty,
     last_preference_provider: ?model_provider.ProviderId = null,
     last_preference_effort: ?types.ReasoningEffort = null,
-    last_preference_fast_mode: ?bool = null,
-    last_preference_ultrafast_mode: ?bool = null,
     preference_settings_error: ?anyerror = null,
     preference_session_error: ?anyerror = null,
     preference_failure_cleanup: config_runtime.LegacyCleanup = .{},
@@ -2145,12 +1914,10 @@ const FakeApp = struct {
         self: *FakeApp,
         model: []const u8,
         efforts: []const types.ReasoningEffort,
-        supports_fast_mode: bool,
     ) void {
         self.gateway_metadata_model = model;
         self.gateway_metadata = .{
             .reasoning_efforts = .fromSlice(efforts),
-            .supports_fast_mode = supports_fast_mode,
         };
     }
 
@@ -2186,8 +1953,6 @@ const FakeApp = struct {
                 return .{ .settings_error = error.OutOfMemory };
         }
         self.last_preference_effort = patch.effort;
-        self.last_preference_fast_mode = patch.fast_mode;
-        self.last_preference_ultrafast_mode = patch.ultrafast_mode;
         if (self.preference_settings_error == null) {
             const attempt = config_runtime.attemptUserPreferences(
                 self.alloc,
@@ -3074,104 +2839,17 @@ test "session_commands handleAllowlist recognizes tools from the active registry
     try std.testing.expect(parseAllowlistTarget(.{}, "tool memory") == null);
 }
 
-test "session_commands rejects invalid ultrafast payloads without changing the requested state" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "openai/gpt-4o");
-    defer app.deinit();
-
-    try Commands(FakeApp).handleUltrafast(&app, (&app).agent(), "status on");
-
-    try std.testing.expect(!app.agent().worker.agent_turn_settings.ultrafast_mode);
-    try expectTranscriptContains(&app, "usage: /ultrafast [on|off|status]");
-}
-
-test "session_commands toggleFast reports unsupported model and redraws footer" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "openai/gpt-4o");
-    defer app.deinit();
-
-    try Commands(FakeApp).toggleFast(&app, (&app).agent());
-
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-    try std.testing.expect(app.agent().worker.synced_fast_mode == null);
-    try std.testing.expectEqual(@as(usize, 0), app.agent().worker.fast_sync_count);
-    try expectTranscriptContains(&app, "* fast: This model does not come with a fast mode.");
-}
-
-test "session_commands toggleFast disables stale fast mode for unsupported model" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "home");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
-    defer std.testing.allocator.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
-    defer std.testing.allocator.free(workspace_root);
-
-    const home = try SessionCommandTestHome.install(std.testing.allocator, home_root);
-    defer home.deinit();
-    var fast_outcome = try config_runtime.setUserPreferences(
-        std.testing.allocator,
-        .{ .fast_mode = true },
-    );
-    defer fast_outcome.deinit(std.testing.allocator);
-
-    var app = try FakeApp.init(std.testing.allocator, workspace_root, "openai/gpt-4o");
-    defer app.deinit();
-    app.fast_mode = true;
-    app.agent().worker.synced_fast_mode = true;
-
-    try Commands(FakeApp).toggleFast(&app, (&app).agent());
-
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expectEqual(@as(?bool, false), app.agent().worker.synced_fast_mode);
-    try std.testing.expectEqual(@as(usize, 1), app.agent().worker.fast_sync_count);
-
-    var settings = try config_runtime.loadMergedSettings(std.testing.allocator, workspace_root);
-    defer settings.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(?bool, false), settings.fast_mode);
-}
-
-test "session_commands toggleFast syncs queued fast mode for supported models" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.createDirPath(io_mod.getIo(), "home");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
-    defer std.testing.allocator.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
-    defer std.testing.allocator.free(workspace_root);
-
-    const home = try SessionCommandTestHome.install(std.testing.allocator, home_root);
-    defer home.deinit();
-
-    var app = try FakeApp.init(std.testing.allocator, workspace_root, "anthropic/claude-opus-4.6");
-    defer app.deinit();
-    app.setGatewayControls("anthropic/claude-opus-4.6", &.{}, true);
-
-    try Commands(FakeApp).toggleFast(&app, (&app).agent());
-
-    try std.testing.expect(app.fast_mode);
-    try std.testing.expectEqual(@as(?bool, true), app.agent().worker.synced_fast_mode);
-    try std.testing.expectEqual(@as(usize, 1), app.agent().worker.fast_sync_count);
-    try expectTranscriptContains(&app, "* fast: on");
-}
-
 test "session_commands selectModelFromPicker skips effort changes for models without reasoning support" {
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc, "/tmp/workspace", "anthropic/claude-opus-4.6");
     defer app.deinit();
     app.agent().effort = types.ReasoningEffort.literal("high");
 
-    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "openai/gpt-4o", types.ReasoningEffort.literal("low"), true, false);
+    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "openai/gpt-4o", types.ReasoningEffort.literal("low"));
 
     try std.testing.expectEqualStrings("openai/gpt-4o", app.selected_model.items);
     try std.testing.expectEqualStrings("openai/gpt-4o", app.agent().worker.synced_model.?);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), app.agent().effort);
-    try std.testing.expect(!app.fast_mode);
 }
 
 test "session_commands model picker accepts the current selected model slice" {
@@ -3179,15 +2857,13 @@ test "session_commands model picker accepts the current selected model slice" {
     var app = try FakeApp.init(alloc, "/tmp/workspace", "anthropic/claude-opus-4.6");
     defer app.deinit();
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("high")};
-    app.setGatewayControls("anthropic/claude-opus-4.6", &efforts, true);
+    app.setGatewayControls("anthropic/claude-opus-4.6", &efforts);
 
     try Commands(FakeApp).selectModelFromPicker(
         &app,
         (&app).agent(),
         app.selected_model.items,
         types.ReasoningEffort.literal("high"),
-        false,
-        false,
     );
 
     try std.testing.expectEqualStrings("anthropic/claude-opus-4.6", app.selected_model.items);
@@ -3206,45 +2882,19 @@ test "session_commands selectModelFromPicker persists portable Gateway reasoning
     defer app.deinit();
     app.agent().effort = types.ReasoningEffort.literal("high");
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("low")};
-    app.setGatewayControls("provider/new-reasoning-model", &efforts, false);
+    app.setGatewayControls("provider/new-reasoning-model", &efforts);
 
-    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "provider/new-reasoning-model", types.ReasoningEffort.literal("low"), true, false);
+    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "provider/new-reasoning-model", types.ReasoningEffort.literal("low"));
 
     try std.testing.expectEqualStrings("provider/new-reasoning-model", app.selected_model.items);
     try std.testing.expectEqualStrings("provider/new-reasoning-model", app.agent().worker.synced_model.?);
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), app.agent().effort);
-    try std.testing.expect(!app.fast_mode);
     try std.testing.expectEqual(@as(?types.ReasoningEffort, types.ReasoningEffort.literal("low")), app.agent().worker.synced_effort);
     try std.testing.expectEqual(@as(usize, 1), app.agent().worker.effort_sync_count);
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), app.last_preference_effort.?);
-    try std.testing.expectEqual(false, app.last_preference_fast_mode.?);
 }
 
-test "session_commands model selection clears fast mode when the selected model has no fast control" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "anthropic/claude-opus-4.6");
-    defer app.deinit();
-    app.fast_mode = true;
-    app.agent().worker.synced_fast_mode = true;
-    const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("max")};
-    app.setGatewayControls("zai/glm-5.3", &efforts, false);
-
-    try Commands(FakeApp).selectModelFromPicker(
-        &app,
-        (&app).agent(),
-        "zai/glm-5.3",
-        types.ReasoningEffort.literal("max"),
-        true,
-        false,
-    );
-
-    try std.testing.expectEqualStrings("zai/glm-5.3", app.selected_model.items);
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expectEqual(@as(?bool, false), app.agent().worker.synced_fast_mode);
-    try std.testing.expectEqual(false, app.last_preference_fast_mode.?);
-}
-
-test "session_commands selectModelFromPicker syncs queued fast mode and effort for supported models" {
+test "session_commands selectModelFromPicker syncs queued effort for supported models" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -3261,14 +2911,10 @@ test "session_commands selectModelFromPicker syncs queued fast mode and effort f
     var app = try FakeApp.init(std.testing.allocator, workspace_root, "anthropic/claude-opus-4.6");
     defer app.deinit();
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("high")};
-    app.setGatewayControls("anthropic/claude-opus-4.6", &efforts, true);
+    app.setGatewayControls("anthropic/claude-opus-4.6", &efforts);
 
-    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "anthropic/claude-opus-4.6", types.ReasoningEffort.literal("high"), true, false);
-
-    try std.testing.expect(app.fast_mode);
+    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "anthropic/claude-opus-4.6", types.ReasoningEffort.literal("high"));
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), app.agent().effort);
-    try std.testing.expectEqual(@as(?bool, true), app.agent().worker.synced_fast_mode);
-    try std.testing.expectEqual(@as(usize, 1), app.agent().worker.fast_sync_count);
     try std.testing.expectEqual(@as(?types.ReasoningEffort, types.ReasoningEffort.literal("high")), app.agent().worker.synced_effort);
     try std.testing.expectEqual(@as(usize, 1), app.agent().worker.effort_sync_count);
 }
@@ -3278,25 +2924,21 @@ test "session_commands model picker follows mock catalog controls independent of
     var app = try FakeApp.init(alloc, "/tmp/workspace", "provider/model");
     defer app.deinit();
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("future-tier")};
-    app.setGatewayControls("provider/model", &efforts, true);
+    app.setGatewayControls("provider/model", &efforts);
 
-    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "provider/model", types.ReasoningEffort.literal("future-tier"), true, false);
-
-    try std.testing.expect(app.fast_mode);
+    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "provider/model", types.ReasoningEffort.literal("future-tier"));
     try std.testing.expectEqualStrings("future-tier", app.agent().effort.label());
-    try std.testing.expectEqual(@as(?bool, true), app.agent().worker.synced_fast_mode);
     try std.testing.expectEqualStrings("future-tier", app.agent().worker.synced_effort.?.label());
 }
 
-test "model switch notice reports the final chosen effort and Ultrafast speed" {
+test "model switch notice reports the final chosen effort and intrinsic speed" {
     const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc, "/tmp/workspace", "openai/gpt-6-astra");
+    var app = try FakeApp.init(alloc, "/tmp/workspace", "openai/gpt-6-astra-fast");
     defer app.deinit();
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("xhigh")};
-    app.setGatewayControls("openai/gpt-6-astra", &efforts, true);
-    app.gateway_metadata.supports_ultrafast_mode = true;
-    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "openai/gpt-6-astra", types.ReasoningEffort.literal("xhigh"), false, true);
-    try expectTranscriptContains(&app, "Switched to openai/gpt-6-astra (effort: xhigh, speed: ultrafast)");
+    app.setGatewayControls("openai/gpt-6-astra-fast", &efforts);
+    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "openai/gpt-6-astra-fast", types.ReasoningEffort.literal("xhigh"));
+    try expectTranscriptContains(&app, "Switched to openai/gpt-6-astra-fast (effort: xhigh, speed: fast)");
     try std.testing.expect(std.mem.find(u8, app.text(), "effort: default") == null);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, app.text(), "Switched to "));
     try std.testing.expectEqual(@as(usize, 1), app.preference_commit_count);
@@ -3306,11 +2948,9 @@ test "plain model switch notice does not report the previous model's speed" {
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc, "/tmp/workspace", "openai/gpt-4o");
     defer app.deinit();
-    app.agent().worker.agent_turn_settings.ultrafast_mode = true;
     app.fail_fetch = true;
     try Commands(FakeApp).handleModel(&app, (&app).agent(), "openai/gpt-6-astra");
     try expectTranscriptContains(&app, "Switched to openai/gpt-6-astra (effort: default, speed: normal)");
-    try std.testing.expect(!app.agent().worker.agent_turn_settings.ultrafast_mode);
 }
 
 test "session_commands model picker emits one combined preference transaction" {
@@ -3323,15 +2963,13 @@ test "session_commands model picker emits one combined preference transaction" {
     defer app.deinit();
     app.selected_provider = model_provider.parse("local").?;
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("high")};
-    app.setGatewayControls("anthropic/claude-opus-4.7", &efforts, true);
+    app.setGatewayControls("anthropic/claude-opus-4.7", &efforts);
 
     try Commands(FakeApp).selectModelFromPicker(
         &app,
         (&app).agent(),
         "anthropic/claude-opus-4.7",
         types.ReasoningEffort.literal("high"),
-        true,
-        false,
     );
 
     try std.testing.expectEqual(@as(usize, 1), app.preference_commit_count);
@@ -3344,7 +2982,6 @@ test "session_commands model picker emits one combined preference transaction" {
         types.ReasoningEffort.literal("high"),
         app.last_preference_effort.?,
     );
-    try std.testing.expectEqual(true, app.last_preference_fast_mode.?);
 }
 
 test "session_commands user save notice uses one post-commit load after legacy cleanup" {
@@ -3557,7 +3194,7 @@ test "session_commands no-op model still attempts its durable targets" {
     );
 }
 
-test "session_commands model controls remain catalog validated and clear unsupported fast state" {
+test "session_commands model controls remain catalog validated" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -3573,40 +3210,27 @@ test "session_commands model controls remain catalog validated and clear unsuppo
 
     var app = try FakeApp.init(std.testing.allocator, workspace_root, "anthropic/claude-opus-4.6");
     defer app.deinit();
-    app.fast_mode = true;
-    app.agent().worker.synced_fast_mode = true;
 
-    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "openai/gpt-4o", types.ReasoningEffort.literal("low"), false, false);
-
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expectEqual(@as(usize, 1), app.agent().worker.fast_sync_count);
-    try std.testing.expectEqual(@as(?bool, false), app.agent().worker.synced_fast_mode);
+    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "openai/gpt-4o", types.ReasoningEffort.literal("low"));
     const unsupported_options = model_capabilities.resolveProviderOptionsForCapabilities(
         app.resolvedModelCapabilities(app.selected_model.items),
         app.agent().effort,
-        app.agent().worker.synced_fast_mode.?,
     );
     try std.testing.expect(unsupported_options.reasoning == null);
-    try std.testing.expect(!unsupported_options.fast);
 
     const efforts = [_]types.ReasoningEffort{types.ReasoningEffort.literal("high")};
     app.gateway_metadata_model = "anthropic/claude-opus-4.6";
     app.gateway_metadata = .{
         .reasoning_efforts = .fromSlice(&efforts),
-        .supports_fast_mode = true,
     };
 
-    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "anthropic/claude-opus-4.6", types.ReasoningEffort.literal("high"), true, false);
+    try Commands(FakeApp).selectModelFromPicker(&app, (&app).agent(), "anthropic/claude-opus-4.6", types.ReasoningEffort.literal("high"));
 
-    try std.testing.expectEqual(@as(?bool, true), app.agent().worker.synced_fast_mode);
-    try std.testing.expectEqual(@as(usize, 2), app.agent().worker.fast_sync_count);
     const supported_options = model_capabilities.resolveProviderOptionsForCapabilities(
         app.resolvedModelCapabilities(app.selected_model.items),
         app.agent().effort,
-        app.agent().worker.synced_fast_mode.?,
     );
     try std.testing.expectEqualStrings("high", supported_options.reasoning.?.label());
-    try std.testing.expect(supported_options.fast);
 }
 
 test "session_commands fuzzyModelScore returns high score for exact substring" {

@@ -56,9 +56,6 @@ pub const Settings = struct {
     context_limits: context_limits.Overrides = .{},
     first_call_tool_choice: ?types.ToolChoice = null,
     context: ?bool = null,
-    fast_mode: ?bool = null,
-    ultrafast_mode: ?bool = null,
-    fast_mode_model_bound: ?bool = null,
     /// Owned gateway provider slugs in preference order; null leaves routing
     /// to the gateway. Freed in deinit.
     provider_order: ?[][]const u8 = null,
@@ -156,9 +153,6 @@ pub const ConfigSources = struct {
     provider: ConfigSource = .compiled_default,
     permission_mode: ConfigSource = .compiled_default,
     effort: ConfigSource = .compiled_default,
-    fast_mode: ConfigSource = .compiled_default,
-    ultrafast_mode: ConfigSource = .compiled_default,
-    fast_mode_model_bound: ConfigSource = .compiled_default,
     slash_menu_categories: ConfigSource = .compiled_default,
     collapse_tool_calls: ConfigSource = .compiled_default,
     show_thinking: ConfigSource = .compiled_default,
@@ -263,7 +257,6 @@ pub const ConfigDiagnosticCause = enum {
     invalid_context_limits,
     invalid_additional_directories,
     invalid_skill_symlink_authorities,
-    invalid_ultrafast_mode_override,
 };
 
 pub const ConfigDiagnostic = struct {
@@ -313,9 +306,6 @@ pub fn writeDiagnosticMetadata(writer: *std.Io.Writer, diagnostic: ConfigDiagnos
             .{max_skill_symlink_authorities},
         );
     }
-    if (diagnostic.cause == .invalid_ultrafast_mode_override) {
-        try writer.writeAll("; FX_ULTRAFAST must be a boolean value");
-    }
 }
 
 /// Upper bound on profile `skill_symlink_authorities` entries.
@@ -326,8 +316,6 @@ pub const DetailedSettings = struct {
     diagnostics: []ConfigDiagnostic = &.{},
     model_source: ?ModelSource = null,
     sources: ConfigSources = .{},
-    /// Process-only override; null leaves the profile preference in effect.
-    ultrafast_mode_env_override: ?bool = null,
     permission_sources: PermissionSourceViews = .{},
     prompt_history_store_allowed: bool = true,
     additional_directories: ?[][]u8 = null,
@@ -664,21 +652,12 @@ fn loadMergedSettingsDetailedWithOptionalHome(
         };
     }
     try applyEnvSettingOverrides(alloc, &settings);
-    const ultrafast_mode_env_override = ultrafastModeEnvOverride() catch |err| blk: {
-        try diagnostics.append(alloc, .{
-            .layer = .user,
-            .cause = .invalid_ultrafast_mode_override,
-        });
-        debug_trace.logf("config", "invalid FX_ULTRAFAST value err={s}", .{@errorName(err)});
-        break :blk null;
-    };
 
     return .{
         .settings = settings,
         .diagnostics = try diagnostics.toOwnedSlice(alloc),
         .model_source = sources.models.get(model_provider.NameKey.fromProvider(settings.provider orelse .gateway)),
         .sources = sources,
-        .ultrafast_mode_env_override = ultrafast_mode_env_override,
         .permission_sources = permission_sources,
         .prompt_history_store_allowed = prompt_history_store_allowed,
         .additional_directories = additional_directories,
@@ -726,16 +705,6 @@ fn parseProviderOrderListInner(alloc: Allocator, raw: []const u8) !?[][]const u8
     }
     if (slugs.items.len == 0) return null;
     return try slugs.toOwnedSlice(alloc);
-}
-
-pub const UltrafastModeEnvError = error{InvalidUltrafastMode};
-
-/// Reads the process-only paid lane override using the repository's standard
-/// environment-boolean vocabulary. A malformed value cannot widen cost.
-pub fn ultrafastModeEnvOverride() UltrafastModeEnvError!?bool {
-    const raw = io_mod.getenv("FX_ULTRAFAST") orelse return null;
-    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
-    return parseEnvBool(trimmed) orelse error.InvalidUltrafastMode;
 }
 
 /// The env-var booleans: `1`, `true`, `on`, or `yes`, and `0`, `false`, `off`,
@@ -799,9 +768,6 @@ fn hasLegacyWorkspacePreferences(root: std.json.Value) bool {
         inline for (&.{
             "model",
             "effort",
-            "fast_mode",
-            "ultrafast_mode",
-            "fast_mode_model_bound",
             "slash_menu_categories",
             "collapse_tool_calls",
             "startup_scrollback",
@@ -890,9 +856,6 @@ fn updateConfigSources(sources: *ConfigSources, settings: Settings, source: Conf
     if (settings.provider != null) sources.provider = source;
     if (settings.permission_mode != null) sources.permission_mode = source;
     if (settings.effort != null) sources.effort = source;
-    if (settings.fast_mode != null) sources.fast_mode = source;
-    if (settings.ultrafast_mode != null) sources.ultrafast_mode = source;
-    if (settings.fast_mode_model_bound != null) sources.fast_mode_model_bound = source;
     if (settings.slash_menu_categories != null) sources.slash_menu_categories = source;
     if (settings.collapse_tool_calls != null) sources.collapse_tool_calls = source;
     if (settings.show_thinking != null) sources.show_thinking = source;
@@ -1778,23 +1741,6 @@ fn parseProfileOnlyFields(
         }
     }
 
-    if (root.object.get("fast_mode")) |fast_mode_value| {
-        const value = fast_mode_value;
-        if (value != .bool) return error.InvalidFastModeType;
-        settings.fast_mode = value.bool;
-    }
-
-    if (root.object.get("ultrafast_mode")) |ultrafast_mode_value| {
-        const value = ultrafast_mode_value;
-        if (value != .bool) return error.InvalidUltrafastModeType;
-        settings.ultrafast_mode = value.bool;
-    }
-
-    if (root.object.get("fast_mode_model_bound")) |bound_value| {
-        if (bound_value != .bool) return error.InvalidFastModeBindingType;
-        settings.fast_mode_model_bound = bound_value.bool;
-    }
-
     if (root.object.get("slash_menu_categories")) |slash_menu_categories_value| {
         const value = slash_menu_categories_value;
         if (value != .bool) return error.InvalidSlashMenuCategoriesType;
@@ -2074,9 +2020,6 @@ fn mergeSettings(target: *Settings, incoming: *Settings, alloc: Allocator) !void
     target.context_limits.merge(incoming.context_limits);
     if (incoming.first_call_tool_choice) |value| target.first_call_tool_choice = value;
     if (incoming.context) |value| target.context = value;
-    if (incoming.fast_mode) |value| target.fast_mode = value;
-    if (incoming.ultrafast_mode) |value| target.ultrafast_mode = value;
-    if (incoming.fast_mode_model_bound) |value| target.fast_mode_model_bound = value;
     if (incoming.provider_order) |value| {
         if (target.provider_order) |old| {
             for (old) |slug| alloc.free(@constCast(slug));
@@ -3220,25 +3163,25 @@ test "an FX_* override beats a setting override for one run" {
 
 test "setting overrides sit above the files, nest dotted keys, and keep the last value" {
     const alloc = std.testing.allocator;
-    var settings = try parseSettingsJson(alloc, "{\"fast_mode\":false,\"effort\":\"low\",\"theme\":\"dark\",\"statusLine\":{\"session\":true}}");
+    var settings = try parseSettingsJson(alloc, "{\"show_thinking\":false,\"effort\":\"low\",\"theme\":\"dark\",\"statusLine\":{\"session\":true}}");
     defer settings.deinit(alloc);
 
     try applySettingOverrides(alloc, &settings, &.{
-        .{ .key = "fast_mode", .value = .{ .bool = true } },
+        .{ .key = "show_thinking", .value = .{ .bool = true } },
         .{ .key = "effort", .value = .{ .string = "medium" } },
         .{ .key = "effort", .value = .{ .string = "high" } },
         .{ .key = "statusLine.context", .value = .{ .bool = true } },
         .{ .key = "statusLine.workspace", .value = .{ .bool = true } },
         .{ .key = "theme", .value = .{ .string = "light" } },
     });
-    try std.testing.expect(settings.fast_mode.?);
+    try std.testing.expect(settings.show_thinking.?);
     try std.testing.expectEqualStrings("high", settings.effort.?.label());
     try std.testing.expect(settings.statusline_context.? and settings.statusline_workspace.?);
     try std.testing.expect(settings.statusline_session.?);
     try std.testing.expectEqualStrings("light", settings.theme.?);
 
     try applySettingOverrides(alloc, &settings, &.{});
-    try std.testing.expect(settings.fast_mode.?);
+    try std.testing.expect(settings.show_thinking.?);
 }
 
 test "obsolete web_fetch worker model setting is ignored" {
@@ -3902,7 +3845,7 @@ test "user fast mode preference writes bool and preserves unrelated keys" {
 
     var outcome = try setUserPreferences(
         std.testing.allocator,
-        .{ .fast_mode = true },
+        .{ .show_thinking = true },
     );
     defer outcome.deinit(std.testing.allocator);
 
@@ -3910,14 +3853,14 @@ test "user fast mode preference writes bool and preserves unrelated keys" {
     defer settings.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("my-model", settings.models.get(.gateway).?);
     try std.testing.expectEqual(types.PermissionMode.yolo, settings.permission_mode.?);
-    try std.testing.expectEqual(true, settings.fast_mode.?);
+    try std.testing.expectEqual(true, settings.show_thinking.?);
 
     const bytes = try readSettingsBytesForTest(std.testing.allocator, home_root);
     defer std.testing.allocator.free(bytes);
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
     defer parsed.deinit();
-    try std.testing.expectEqual(true, parsed.value.object.get("fast_mode").?.bool);
-    try std.testing.expect((try workspaceOverrideObject(&parsed.value, workspace_root)).get("fast_mode") == null);
+    try std.testing.expectEqual(true, parsed.value.object.get("show_thinking").?.bool);
+    try std.testing.expect((try workspaceOverrideObject(&parsed.value, workspace_root)).get("show_thinking") == null);
 }
 
 test "user startup scrollback preference writes bool and preserves unrelated keys" {
@@ -3969,12 +3912,12 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"model\":\"profile/model\",\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"statusLine\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"review_model\":\"profile/review\",\"auto_upgrade\":false,\"update_channel\":\"dev\",\"fast_mode\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\",\"startup_scrollback\":false,\"prompt_suggestions\":{\"model\":\"profile/cheap\"}}\n",
+        "{\"model\":\"profile/model\",\"permission_mode\":\"auto\",\"permission\":{\"bash\":{\"profile *\":\"allow\"}},\"prompt_history\":{\"enabled\":true},\"statusLine\":{\"sandbox\":true,\"context\":false},\"first_call_tool_choice\":\"none\",\"review_model\":\"profile/review\",\"auto_upgrade\":false,\"update_channel\":\"dev\",\"show_thinking\":false,\"input_appearance\":\"tint\",\"maxxing_mode\":\"minimal\",\"slash_menu_categories\":false,\"effort\":\"high\",\"output_level\":\"quiet\",\"startup_scrollback\":false,\"prompt_suggestions\":{\"model\":\"profile/cheap\"}}\n",
     );
     try writeFixtureFile(
         tmp.dir,
         "workspace/.fx.json",
-        "{\"model\":\"project/model\",\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"statusLine\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"review_model\":\"project/review\",\"auto_upgrade\":true,\"update_channel\":\"stable\",\"fast_mode\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"startup_scrollback\":true,\"prompt_suggestions\":{\"model\":\"project/cheap\"},\"max_agent_steps\":17}\n",
+        "{\"model\":\"project/model\",\"permission_mode\":\"ask\",\"permission\":\"deny\",\"prompt_history\":{\"enabled\":false},\"statusLine\":{\"sandbox\":false,\"context\":true},\"skill_match_fuzzy\":true,\"first_call_tool_choice\":\"auto\",\"review_model\":\"project/review\",\"auto_upgrade\":true,\"update_channel\":\"stable\",\"show_thinking\":true,\"input_appearance\":\"lines\",\"maxxing_mode\":\"normal\",\"slash_menu_categories\":true,\"effort\":\"low\",\"output_level\":\"normal\",\"startup_scrollback\":true,\"prompt_suggestions\":{\"model\":\"project/cheap\"},\"max_agent_steps\":17}\n",
     );
 
     const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
@@ -3995,7 +3938,7 @@ test "project profile-only settings are ignored and diagnosed by key" {
     try std.testing.expectEqualStrings("profile/cheap", result.settings.prompt_suggestion_model.?);
     try std.testing.expectEqual(false, result.settings.auto_upgrade.?);
     try std.testing.expectEqual(update_target.Channel.dev, result.settings.update_channel.?);
-    try std.testing.expectEqual(false, result.settings.fast_mode.?);
+    try std.testing.expectEqual(false, result.settings.show_thinking.?);
     try std.testing.expectEqual(false, result.settings.slash_menu_categories.?);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), result.settings.effort.?);
     try std.testing.expectEqual(false, result.settings.startup_scrollback.?);
@@ -4014,7 +3957,7 @@ test "project profile-only settings are ignored and diagnosed by key" {
         "review_model",
         "auto_upgrade",
         "update_channel",
-        "fast_mode",
+        "show_thinking",
         "slash_menu_categories",
         "effort",
         "startup_scrollback",
@@ -4053,12 +3996,12 @@ test "malformed project profile-only settings are ignored before value parsing" 
     try writeFixtureFile(
         tmp.dir,
         "home/.fx/settings.json",
-        "{\"model\":\"profile/model\",\"permission_mode\":\"ask\",\"fast_mode\":false}\n",
+        "{\"model\":\"profile/model\",\"permission_mode\":\"ask\",\"show_thinking\":false}\n",
     );
     try writeFixtureFile(
         tmp.dir,
         "workspace/.fx.json",
-        "{\"model\":123,\"permission_mode\":\"danger\",\"permission\":{\"bash\":true},\"statusLine\":7,\"fast_mode\":\"yes\",\"max_agent_steps\":12}\n",
+        "{\"model\":123,\"permission_mode\":\"danger\",\"permission\":{\"bash\":true},\"statusLine\":7,\"show_thinking\":\"yes\",\"max_agent_steps\":12}\n",
     );
 
     const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
@@ -4070,10 +4013,10 @@ test "malformed project profile-only settings are ignored before value parsing" 
     defer result.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("profile/model", result.settings.models.get(.gateway).?);
     try std.testing.expectEqual(types.PermissionMode.yolo, result.settings.permission_mode.?);
-    try std.testing.expectEqual(false, result.settings.fast_mode.?);
+    try std.testing.expectEqual(false, result.settings.show_thinking.?);
     try std.testing.expectEqual(@as(usize, 12), result.settings.max_agent_steps.?);
     try std.testing.expectEqual(@as(usize, 5), result.diagnostics.len);
-    inline for (&.{ "model", "permission_mode", "permission", "statusLine", "fast_mode" }) |key| {
+    inline for (&.{ "model", "permission_mode", "permission", "statusLine", "show_thinking" }) |key| {
         try expectIgnoredProjectKey(result.diagnostics, key);
     }
 
@@ -4365,7 +4308,7 @@ test "detailed settings expose target sources and permission views" {
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"model\":\"user/model\",\"permission_mode\":\"ask\",\"fast_mode\":true,\"input_appearance\":\"tint\",\"startup_scrollback\":false," ++
+        "{{\"model\":\"user/model\",\"permission_mode\":\"ask\",\"show_thinking\":true,\"input_appearance\":\"tint\",\"startup_scrollback\":false," ++
             "\"prompt_history\":{{\"enabled\":false}},\"statusLine\":{{\"sandbox\":true,\"context\":false,\"session\":true}}," ++
             "\"permission\":{{\"bash\":{{\"user *\":\"allow\"}}}},\"workspaces\":{{\"{s}\":{{" ++
             "\"model\":\"workspace/model\",\"permission_mode\":\"auto\",\"input_appearance\":\"lines\",\"sandbox\":\"none\",\"permission\":{{\"bash\":{{\"local *\":\"allow\"}}}}" ++
@@ -4386,7 +4329,7 @@ test "detailed settings expose target sources and permission views" {
     try std.testing.expectEqual(ConfigSource.user_workspace, result.sources.models.get(model_provider.NameKey.fromProvider(.gateway)));
     try std.testing.expectEqual(ConfigSource.user_workspace, result.sources.permission_mode);
     try std.testing.expectEqual(ConfigSource.compiled_default, result.sources.effort);
-    try std.testing.expectEqual(ConfigSource.user_global, result.sources.fast_mode);
+    try std.testing.expectEqual(ConfigSource.user_global, result.sources.show_thinking);
     try std.testing.expectEqual(ConfigSource.user_global, result.sources.startup_scrollback);
     try std.testing.expectEqual(ConfigSource.user_global, result.sources.prompt_history_enabled);
     try std.testing.expectEqual(ConfigSource.user_global, result.sources.statusline_context);
@@ -4982,46 +4925,6 @@ test "modelNotSelectedMessage names the provider and both ways to recover" {
     try std.testing.expect(std.mem.find(u8, configured, "\"models\" in ~/.fx/settings.json") != null);
     try std.testing.expect(std.mem.find(u8, configured, "--model or FX_MODEL") != null);
     try std.testing.expect(modelNotSelectedMessage(error.OutOfMemory) == null);
-}
-
-test "FX_ULTRAFAST overrides the profile and diagnoses malformed values" {
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const home_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "home");
-    defer std.testing.allocator.free(home_root);
-    const workspace_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "workspace");
-    defer std.testing.allocator.free(workspace_root);
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"ultrafast_mode\":true}\n");
-
-    const home = try TestHome.install(std.testing.allocator, home_root);
-    defer home.deinit();
-    try home.map.put("FX_ULTRAFAST", "true");
-    var enabled = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
-    defer enabled.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(?bool, true), enabled.ultrafast_mode_env_override);
-
-    try home.map.put("FX_ULTRAFAST", "1");
-    var numeric_enabled = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
-    defer numeric_enabled.deinit(std.testing.allocator);
-    try std.testing.expectEqual(@as(?bool, true), numeric_enabled.ultrafast_mode_env_override);
-
-    try home.map.put("FX_ULTRAFAST", "0");
-    var disabled = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
-    defer disabled.deinit(std.testing.allocator);
-    try std.testing.expect(disabled.settings.ultrafast_mode.?);
-    try std.testing.expectEqual(@as(?bool, false), disabled.ultrafast_mode_env_override);
-
-    try home.map.put("FX_ULTRAFAST", "paid");
-    var malformed = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
-    defer malformed.deinit(std.testing.allocator);
-    try std.testing.expect(malformed.ultrafast_mode_env_override == null);
-    var diagnosed = false;
-    for (malformed.diagnostics) |diagnostic| {
-        if (diagnostic.cause == .invalid_ultrafast_mode_override) diagnosed = true;
-    }
-    try std.testing.expect(diagnosed);
 }
 
 /// Whether `parseSettingsValueForLayer` accepts `json` as a whole file.

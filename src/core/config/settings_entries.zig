@@ -210,14 +210,14 @@ fn parseForTest(text: []const u8) !std.json.Parsed(std.json.Value) {
 test "entries follow precedence and flatten nested values" {
     const alloc = std.testing.allocator;
     var profile = try parseForTest(
-        \\{"fast_mode":true,"maxxing_mode":1,"fast_mdoe":2,"model":"a/b",
+        \\{"show_thinking":true,"maxxing_mode":1,"show_thikning":2,"model":"a/b",
         \\ "statusLine":{"context":true,"contxt":false},
         \\ "models":{"codex":"gpt"},"provider_order":["x","y"],
-        \\ "workspaces":{"/w":{"fast_mode":false,"effort":"high"},"/other":{"effort":"low"}}}
+        \\ "workspaces":{"/w":{"show_thinking":false,"effort":"high"},"/other":{"effort":"low"}}}
     );
     defer profile.deinit();
     var project = try parseForTest(
-        \\{"max_agent_steps":5,"model":"ignored/in-project","fast_mdoe":1}
+        \\{"max_agent_steps":5,"model":"ignored/in-project","show_thikning":1}
     );
     defer project.deinit();
 
@@ -226,12 +226,12 @@ test "entries follow precedence and flatten nested values" {
 
     const expected = [_]struct { key: []const u8, origin: Origin }{
         .{ .key = "max_agent_steps", .origin = .project },
-        .{ .key = "fast_mode", .origin = .global },
+        .{ .key = "show_thinking", .origin = .global },
         .{ .key = "model", .origin = .global },
         .{ .key = "status_line.context", .origin = .global },
         .{ .key = "models.codex", .origin = .global },
         .{ .key = "provider_order", .origin = .global },
-        .{ .key = "fast_mode", .origin = .workspace },
+        .{ .key = "show_thinking", .origin = .workspace },
         .{ .key = "effort", .origin = .workspace },
     };
     try std.testing.expectEqual(expected.len, entries.items.len);
@@ -267,7 +267,7 @@ test "an older name shows under the current one, which wins any value both set" 
 test "scopes pick the profile's own settings or this workspace's override" {
     const alloc = std.testing.allocator;
     var profile = try parseForTest(
-        \\{"fast_mode":true,"workspaces":{"/w":{"effort":"high"}}}
+        \\{"show_thinking":true,"workspaces":{"/w":{"effort":"high"}}}
     );
     defer profile.deinit();
     var project = try parseForTest(
@@ -279,7 +279,7 @@ test "scopes pick the profile's own settings or this workspace's override" {
     var global = try collect(alloc, files, .global);
     defer global.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), global.items.len);
-    try std.testing.expectEqualStrings("fast_mode", global.items[0].key);
+    try std.testing.expectEqualStrings("show_thinking", global.items[0].key);
 
     var workspace = try collect(alloc, files, .workspace);
     defer workspace.deinit(alloc);
@@ -294,19 +294,19 @@ test "scopes pick the profile's own settings or this workspace's override" {
 test "lookup keeps the entry fx uses for each key under the name" {
     const alloc = std.testing.allocator;
     var profile = try parseForTest(
-        \\{"fast_mode":true,"statusLine":{"context":true,"session":true},
+        \\{"show_thinking":true,"statusLine":{"context":true,"session":true},
         \\ "provider":"codex","provider_order":["x"],
-        \\ "workspaces":{"/w":{"fast_mode":false,"status_line":{"context":false}}}}
+        \\ "workspaces":{"/w":{"show_thinking":false,"status_line":{"context":false}}}}
     );
     defer profile.deinit();
     var entries = try collect(alloc, .{ .profile = profile.value, .workspace_root = "/w" }, .all);
     defer entries.deinit(alloc);
 
-    const fast = try lookup(alloc, entries.items, "fast_mode");
-    defer alloc.free(fast);
-    try std.testing.expectEqual(@as(usize, 1), fast.len);
-    try std.testing.expectEqual(Origin.workspace, fast[0].origin);
-    try std.testing.expect(!fast[0].value.bool);
+    const thinking = try lookup(alloc, entries.items, "show_thinking");
+    defer alloc.free(thinking);
+    try std.testing.expectEqual(@as(usize, 1), thinking.len);
+    try std.testing.expectEqual(Origin.workspace, thinking[0].origin);
+    try std.testing.expect(!thinking[0].value.bool);
 
     const status = try lookup(alloc, entries.items, "status_line");
     defer alloc.free(status);
@@ -328,7 +328,7 @@ test "lookup keeps the entry fx uses for each key under the name" {
 
 test "collect frees its keys when it runs out of memory" {
     var profile = try parseForTest(
-        \\{"fast_mode":true,"statusLine":{"context":true},"models":{"codex":"gpt"},
+        \\{"show_thinking":true,"statusLine":{"context":true},"models":{"codex":"gpt"},
         \\ "workspaces":{"/w":{"effort":"high"}}}
     );
     defer profile.deinit();

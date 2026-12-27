@@ -56,8 +56,6 @@ pub const Start = struct {
     /// A record saved by a previous fx process; null starts a new request,
     /// or resumes one that had no request in flight.
     resume_from: ?Record = null,
-    /// The request uses the Fast route, so dropping Fast is a real option.
-    fast: bool = false,
     /// The request resumes from an interruption more than a day ago, or
     /// dated in the future, with or without a record. fx reads the wall
     /// clock, which the module never does.
@@ -104,7 +102,6 @@ pub const Plan = struct {
 /// How to send. `.{}` is a normal request.
 pub const Send = packed struct {
     compact_first: bool = false,
-    no_fast: bool = false,
 };
 
 pub const Finish = enum { succeeded, cancelled };
@@ -172,7 +169,6 @@ pub const State = struct {
     started_ms: u64 = 0,
     wait_until_ms: u64 = 0,
     // The rest is never saved.
-    fast: bool = false,
     flowing: bool = false,
     /// When the latest resend went out.
     sent_ms: u64 = 0,
@@ -186,7 +182,8 @@ const Phase = enum(u8) { idle = 0, sending = 1, waiting = 2, need_user = 3 };
 /// Saved in the record, so every bit is part of the format.
 const Flags = packed struct(u8) {
     clean_exit: bool = false,
-    no_fast: bool = false,
+    /// Kept at bit 1 so records saved by older fx processes decode unchanged.
+    retired_no_fast: bool = false,
     compacted: bool = false,
     unused: u5 = 0,
 };
@@ -235,7 +232,6 @@ fn onStart(state: *State, start: Start, now_ms: u64) Plan {
         .attempt = 1,
         .seed = seedFrom(now_ms),
         .started_ms = now_ms,
-        .fast = start.fast,
     };
     if (start.stale) return askUser(state, .stale, now_ms);
     return .{ .save = encode(state, now_ms), .send = .{} };
@@ -249,7 +245,6 @@ fn onStart(state: *State, start: Start, now_ms: u64) Plan {
 /// OldAsks).
 fn resumeFrom(state: *State, saved: State, start: Start, now_ms: u64) Plan {
     state.* = saved;
-    state.fast = start.fast;
     state.started_ms = now_ms;
     const abrupt = saved.phase == .sending and !saved.flags.clean_exit;
     state.flags.clean_exit = false;
@@ -354,7 +349,6 @@ fn sendNow(state: *State, now_ms: u64, extra: Send) Plan {
     state.attempt +|= 1;
     const send: Send = .{
         .compact_first = extra.compact_first,
-        .no_fast = state.flags.no_fast,
     };
     return .{
         .save = encode(state, now_ms),
@@ -434,10 +428,7 @@ fn noteStreak(state: *State, kind: Failure.Kind) void {
 fn escalate(state: *State, kind: Failure.Kind) void {
     if (state.streak < escalate_after) return;
     switch (kind) {
-        .server => if (state.fast) {
-            state.flags.no_fast = true;
-        },
-        .offline, .dropped, .rate_limited, .too_long, .rejected, .sign_in, .quota, .content_filter => {},
+        .server, .offline, .dropped, .rate_limited, .too_long, .rejected, .sign_in, .quota, .content_filter => {},
     }
 }
 
@@ -493,10 +484,7 @@ fn retryingStatus(state: *const State) Status {
         .resuming => textOf("Resuming the interrupted request · attempt {d}", .{state.attempt}),
         .after_sign_in => textOf("Signed in · retrying · attempt {d}", .{state.attempt}),
         .after_user => textOf("Retrying · attempt {d}", .{state.attempt}),
-        .after_failure => if (state.cause == .server and state.flags.no_fast)
-            textOf("Gateway error · retrying without Fast · attempt {d}", .{state.attempt})
-        else
-            textOf("{s} · retrying · attempt {d}", .{ reasonText(state), state.attempt }),
+        .after_failure => textOf("{s} · retrying · attempt {d}", .{ reasonText(state), state.attempt }),
     };
     return .{ .kind = .retrying, .text = text };
 }
@@ -677,8 +665,8 @@ fn optionalFromByte(comptime E: type, byte: u8) error{Invalid}!?E {
 
 const testing = std.testing;
 
-fn startNew(state: *State, now_ms: u64, fast: bool) Plan {
-    return step(state, .{ .start = .{ .fast = fast } }, now_ms);
+fn startNew(state: *State, now_ms: u64) Plan {
+    return step(state, .{ .start = .{} }, now_ms);
 }
 
 fn fail(state: *State, kind: Failure.Kind, now_ms: u64) Plan {
@@ -711,7 +699,7 @@ fn startsWith(text: []const u8, prefix: []const u8) bool {
 
 test "a dropped connection waits, retries, and clears at the first byte" {
     var state: State = .{};
-    const started = startNew(&state, 10_000, false);
+    const started = startNew(&state, 10_000);
     try testing.expect(started.save != null);
     try testing.expectEqual(Send{}, started.send.?);
     try testing.expect(started.status == null);
@@ -739,7 +727,7 @@ test "a dropped connection waits, retries, and clears at the first byte" {
 
 test "the countdown updates once a second while waiting" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     const failed = step(&state, .{ .failed = .{ .kind = .rate_limited, .retry_after_ms = 5_000 } }, 1_000);
     try testing.expectEqualStrings("Rate limited · next try in 5s · attempt 1", failed.status.?.text.slice());
     // The same second shows the same text, so there is nothing to redraw.
@@ -750,7 +738,7 @@ test "the countdown updates once a second while waiting" {
 
 test "a resend hands the line back to the thinking row after two seconds" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     _ = fail(&state, .dropped, 1_000);
     const retry = tickUntilSend(&state, 1_000);
     try testing.expectEqual(Status.Kind.retrying, retry.plan.status.?.kind);
@@ -768,7 +756,7 @@ test "a resend hands the line back to the thinking row after two seconds" {
 
 test "a quick refusal goes from the retry status straight to its countdown" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     _ = step(&state, .{ .failed = .{ .kind = .rate_limited, .retry_after_ms = 2_000 } }, 1_000);
     const retry = tickUntilSend(&state, 1_000);
     try testing.expectEqual(Plan{}, step(&state, .tick, retry.at_ms + 1_000));
@@ -779,7 +767,7 @@ test "a quick refusal goes from the retry status straight to its countdown" {
 
 test "a resend that fails after the hand-off shows its countdown again" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     _ = fail(&state, .dropped, 1_000);
     const retry = tickUntilSend(&state, 1_000);
     _ = step(&state, .tick, retry.at_ms + handoff_ms);
@@ -792,7 +780,7 @@ test "a resend that fails after the hand-off shows its countdown again" {
 
 test "a healthy request shows nothing" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     try testing.expectEqual(Plan{}, step(&state, .tick, 1_000));
     try testing.expectEqual(Plan{}, step(&state, .responding, 1_200));
     const done = step(&state, .succeeded, 2_000);
@@ -801,7 +789,7 @@ test "a healthy request shows nothing" {
 
 test "backoff grows to the 30 second cap and never past it" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     var now_ms: u64 = 0;
     for (0..12) |round| {
         // Alternate kinds so neither escalates; both share the backoff.
@@ -821,7 +809,7 @@ test "backoff grows to the 30 second cap and never past it" {
 
 test "rate limits wait as long as the server asks, capped at the ceiling" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     _ = step(&state, .{ .failed = .{ .kind = .rate_limited, .retry_after_ms = 20_000 } }, 5_000);
     try testing.expectEqual(@as(u64, 25_000), state.wait_until_ms);
     try testing.expect(step(&state, .tick, 24_999).send == null);
@@ -841,7 +829,7 @@ test "rate limits wait as long as the server asks, capped at the ceiling" {
 
 test "offline retries every few seconds and never escalates" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     var now_ms: u64 = 0;
     const expected = [_]u64{ 1_000, 2_000, 5_000, 5_000, 5_000 };
     for (expected) |wait_ms| {
@@ -856,7 +844,7 @@ test "offline retries every few seconds and never escalates" {
 
 test "repeated drops keep retrying the same way" {
     var state: State = .{};
-    _ = startNew(&state, 0, true);
+    _ = startNew(&state, 0);
     var now_ms: u64 = 0;
     var last: Plan = .{};
     for (0..5) |_| {
@@ -871,7 +859,7 @@ test "repeated drops keep retrying the same way" {
 
 test "a server's Retry-After sets the wait, capped at the ceiling" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     _ = step(&state, .{ .failed = .{ .kind = .server, .retry_after_ms = 3_000 } }, 1_000);
     try testing.expectEqual(@as(u64, 4_000), state.wait_until_ms);
     _ = tickUntilSend(&state, 1_000);
@@ -879,31 +867,24 @@ test "a server's Retry-After sets the wait, capped at the ceiling" {
     try testing.expectEqual(@as(u64, 40_000), state.wait_until_ms);
 }
 
-test "three gateway errors drop Fast only when Fast is on" {
-    for ([_]bool{ true, false }) |fast| {
-        var state: State = .{};
-        _ = startNew(&state, 0, fast);
-        var now_ms: u64 = 0;
-        var last: Plan = .{};
-        for (0..3) |_| {
-            _ = fail(&state, .server, now_ms);
-            const retry = tickUntilSend(&state, now_ms);
-            last = retry.plan;
-            now_ms = retry.at_ms;
-        }
-        try testing.expectEqual(fast, last.send.?.no_fast);
-        const text = last.status.?.text.slice();
-        if (fast) {
-            try testing.expect(startsWith(text, "Gateway error · retrying without Fast · attempt 4"));
-        } else {
-            try testing.expect(startsWith(text, "Gateway error · retrying · attempt 4"));
-        }
+test "three gateway errors retry with a plain send" {
+    var state: State = .{};
+    _ = startNew(&state, 0);
+    var now_ms: u64 = 0;
+    var last: Plan = .{};
+    for (0..3) |_| {
+        _ = fail(&state, .server, now_ms);
+        const retry = tickUntilSend(&state, now_ms);
+        last = retry.plan;
+        now_ms = retry.at_ms;
     }
+    try testing.expectEqual(Send{}, last.send.?);
+    try testing.expect(startsWith(last.status.?.text.slice(), "Gateway error · retrying · attempt 4"));
 }
 
 test "too long compacts once at once, then waits for the user" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     const compact = fail(&state, .too_long, 1_000);
     try testing.expect(compact.save != null);
     try testing.expectEqual(Send{ .compact_first = true }, compact.send.?);
@@ -917,7 +898,7 @@ test "too long compacts once at once, then waits for the user" {
 
 test "out of credits waits for the user and continues after Enter" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     const ask = fail(&state, .quota, 3_000);
     try testing.expectEqual(Status.Need.quota, ask.status.?.need.?);
     try testing.expectEqualStrings("Out of credits", ask.status.?.text.slice());
@@ -931,7 +912,7 @@ test "out of credits waits for the user and continues after Enter" {
 
 test "sign-in waits, then names the retry" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     const ask = fail(&state, .sign_in, 1_000);
     try testing.expectEqualStrings("Sign-in expired · opening /login", ask.status.?.text.slice());
     try testing.expectEqual(@as(u8, 0), ask.status.?.short.len);
@@ -943,7 +924,7 @@ test "Esc ends the request from every active phase" {
     const setups = [_]Failure.Kind{ .dropped, .quota, .offline };
     for (setups) |kind| {
         var state: State = .{};
-        _ = startNew(&state, 0, false);
+        _ = startNew(&state, 0);
         _ = fail(&state, kind, 1_000);
         const cancelled = step(&state, .user_cancel, 2_000);
         try testing.expectEqual(Finish.cancelled, cancelled.finish.?);
@@ -973,7 +954,7 @@ test "events that don't apply are ignored" {
 
 test "a closed window resumes without a question" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     _ = fail(&state, .dropped, 1_000);
     _ = tickUntilSend(&state, 1_000);
     for (0..3) |_| {
@@ -989,7 +970,7 @@ test "a closed window resumes without a question" {
 
 test "a record more than a day old asks before resending" {
     var state: State = .{};
-    const record = startNew(&state, 0, false).save.?;
+    const record = startNew(&state, 0).save.?;
     state = .{};
     const asked = step(&state, .{ .start = .{ .resume_from = record, .stale = true } }, 50);
     try testing.expect(asked.send == null);
@@ -1021,7 +1002,7 @@ test "a day-old resume with no record asks too" {
 
 test "a relaunch during a wait resends at once" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     // The longest wait there is, so the relaunch lands inside it.
     const record = step(&state, .{ .failed = .{ .kind = .rate_limited, .retry_after_ms = 30_000 } }, 1_000).save.?;
     state = .{};
@@ -1032,7 +1013,7 @@ test "a relaunch during a wait resends at once" {
 
 test "two abrupt deaths with a send in flight ask once" {
     var state: State = .{};
-    var record = startNew(&state, 0, false).save.?;
+    var record = startNew(&state, 0).save.?;
 
     state = .{};
     const first = step(&state, .{ .start = .{ .resume_from = record } }, 50);
@@ -1052,7 +1033,7 @@ test "two abrupt deaths with a send in flight ask once" {
 
 test "a death while waiting is not a crash loop" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     var record = fail(&state, .dropped, 1_000).save.?;
     for (0..3) |_| {
         state = .{};
@@ -1064,7 +1045,7 @@ test "a death while waiting is not a crash loop" {
 
 test "a request waiting for the user resumes waiting" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     const record = fail(&state, .content_filter, 1_000).save.?;
     state = .{};
     const resumed = step(&state, .{ .start = .{ .resume_from = record } }, 10);
@@ -1074,7 +1055,7 @@ test "a request waiting for the user resumes waiting" {
 
 test "request time survives a relaunch" {
     var state: State = .{};
-    _ = startNew(&state, 0, false);
+    _ = startNew(&state, 0);
     const record = fail(&state, .server, 70_000).save.?;
     state = .{};
     // A reboot starts the clock over; the record carries durations only.
@@ -1085,7 +1066,7 @@ test "request time survives a relaunch" {
 
 test "records round-trip and damaged records start fresh" {
     var state: State = .{};
-    _ = startNew(&state, 123_456, true);
+    _ = startNew(&state, 123_456);
     _ = fail(&state, .server, 130_000);
     const record = encode(&state, 130_000);
     const restored = decode(record).?;
@@ -1112,7 +1093,7 @@ test "records round-trip and damaged records start fresh" {
 
 test "a record from an unknown version starts fresh" {
     var state: State = .{};
-    var record = startNew(&state, 0, false).save.?;
+    var record = startNew(&state, 0).save.?;
     record[0] = record_version + 1;
     std.mem.writeInt(u32, record[28..32], std.hash.Crc32.hash(record[0..28]), .little);
     try testing.expect(decode(record) == null);
@@ -1132,7 +1113,7 @@ test "every status fits, and every short form fits 46 columns" {
         .phase = .waiting,
         .attempt = std.math.maxInt(u16),
         .cause = .server,
-        .flags = .{ .no_fast = true },
+        .flags = .{ .retired_no_fast = true },
         .carried_ms = std.math.maxInt(u32),
         .wait_until_ms = std.math.maxInt(u64),
     };
@@ -1152,7 +1133,7 @@ test "durations read 12s, 1m 12s, and 1h 02m" {
 
 test "the same events at the same times produce the same plans" {
     const events = [_]struct { event: Event, at_ms: u64 }{
-        .{ .event = .{ .start = .{ .fast = true } }, .at_ms = 77_123 },
+        .{ .event = .{ .start = .{} }, .at_ms = 77_123 },
         .{ .event = .{ .failed = .{ .kind = .server } }, .at_ms = 78_000 },
         .{ .event = .tick, .at_ms = 79_000 },
         .{ .event = .tick, .at_ms = 80_000 },
@@ -1176,7 +1157,6 @@ test "the same events at the same times produce the same plans" {
 const SimHost = struct {
     state: State = .{},
     now_ms: u64,
-    fast: bool,
     saved: ?Record = null,
     outstanding: bool = false,
     flowing: bool = false,
@@ -1292,7 +1272,7 @@ const SimHost = struct {
         host.sent_ms = null;
         host.now_ms += 5_000;
         const record = host.saved orelse return;
-        try host.deliver(.{ .start = .{ .resume_from = record, .fast = host.fast } });
+        try host.deliver(.{ .start = .{ .resume_from = record } });
         const asked_crash_loop = host.status == .need_user and host.need == .crash_loop;
         try testing.expectEqual(host.inflight_deaths >= crash_loop_after, asked_crash_loop);
     }
@@ -1316,9 +1296,8 @@ fn simulate(seed: u64) !void {
     const random = prng.random();
     var host: SimHost = .{
         .now_ms = random.intRangeAtMost(u64, 0, 1 << 40),
-        .fast = random.boolean(),
     };
-    try host.deliver(.{ .start = .{ .fast = host.fast } });
+    try host.deliver(.{ .start = .{} });
 
     // Chaos: faults, deaths, junk, sleeps, and the user.
     var events: usize = 0;

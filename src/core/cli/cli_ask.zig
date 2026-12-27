@@ -517,8 +517,6 @@ const RunOptions = struct {
     /// `--config key=value` values, applied as the top settings layer.
     settings_overrides: []const config_runtime.SettingOverride = &.{},
     effort_override: ?types.ReasoningEffort = null,
-    fast_override: ?bool = null,
-    ultrafast_override: ?bool = null,
     provider_order_override: ?[]const []const u8 = null,
     provider_strict_override: ?bool = null,
     deps: RunDeps,
@@ -605,7 +603,6 @@ const AskContext = struct {
     auto_compact_percent: u8 = compactor.default_percent,
     auto_compact_tokens: ?usize = null,
     context_limits: config_runtime.context_limits.Values = .{},
-    fast_mode: bool = false,
     /// Resolved experimental.codemode_derived_surface gate, cached after the
     /// first read so one ask run merges profile settings at most once.
     codemode_derived_surface_gate: ?bool = null,
@@ -613,10 +610,6 @@ const AskContext = struct {
     codemode_python_gate: ?[]const u8 = null,
     codemode_python_resolved: bool = false,
     codemode_engine_gate: ?tool_runtime.CodemodeEngine = null,
-    /// Profile preference used only when creating a new durable session.
-    /// Process and CLI overrides remain per-run and never rewrite this value.
-    persisted_ultrafast_mode: bool = false,
-    ultrafast_mode: bool = false,
     effort: types.ReasoningEffort = .auto,
     /// Borrowed gateway provider routing for this run; startup state owns the
     /// backing memory.
@@ -940,8 +933,6 @@ const AskContext = struct {
             .provider = self.provider,
             .model = @constCast(self.seed_model),
             .effort = self.effort,
-            .fast_mode = self.fast_mode,
-            .ultrafast_mode = self.persisted_ultrafast_mode,
         };
         // Converting a v1 session can be slow; stderr says why (D61).
         store.notice = .{ .context = self, .emit = conversionNotice };
@@ -983,8 +974,6 @@ const AskContext = struct {
                 self.provider = preferences.provider;
                 self.model = preferences.model;
                 self.effort = preferences.effort;
-                self.fast_mode = preferences.fast_mode;
-                self.ultrafast_mode = preferences.ultrafast_mode;
             }
         }
         self.session.configureWebFetchArtifactBlobs(self.alloc, try v2.childCapability(), v2.id());
@@ -1057,8 +1046,6 @@ const AskContext = struct {
             .gateway_chat_url = self.cfg.gateway_chat_url,
             .gateway_models_path = self.cfg.gateway_models_path,
             .agent_step_limit = self.agent_step_limit,
-            .fast_mode = self.fast_mode,
-            .ultrafast_mode = self.ultrafast_mode,
             .effort = self.effort,
             .provider_order = if (self.provider == .gateway) self.provider_order else &.{},
             .provider_strict = self.provider == .gateway and self.provider_strict,
@@ -1337,8 +1324,6 @@ fn runWithDeps(alloc: Allocator, args: []const [:0]const u8, cfg: Config, deps: 
         .provider_override = options.agent.provider,
         .model_override = options.agent.model,
         .effort_override = options.agent.effort,
-        .fast_override = options.agent.fast,
-        .ultrafast_override = options.agent.ultrafast,
         .provider_order_override = options.agent.provider_order,
         .provider_strict_override = options.agent.provider_strict,
         .settings_overrides = options.settings_overrides.items,
@@ -1471,8 +1456,6 @@ fn runPromptWithRunFlags(
         .provider_override = agent.provider,
         .model_override = agent.model,
         .effort_override = agent.effort,
-        .fast_override = agent.fast,
-        .ultrafast_override = agent.ultrafast,
         .provider_order_override = agent.provider_order,
         .provider_strict_override = agent.provider_strict,
         .deps = .{
@@ -1616,9 +1599,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     ctx.auto_compact_tokens = startup.auto_compact_tokens;
     ctx.context_limits = startup.context_limits;
     ctx.context_limits.applyCommandLine(cfg.context_limit_overrides);
-    ctx.fast_mode = startup.fast_mode;
-    ctx.persisted_ultrafast_mode = startup.configured_ultrafast_mode;
-    ctx.ultrafast_mode = startup.ultrafast_mode;
     ctx.provider_order = startup.provider_order;
     ctx.provider_strict = startup.provider_strict;
     ctx.effort = toCoreReasoningEffort(startup.effort);
@@ -1656,10 +1636,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
             owned_resumed_model = try alloc.dupe(u8, ctx.model);
             ctx.model = owned_resumed_model.?;
         }
-        // Environment precedence survives resume without rewriting the saved
-        // profile preference. CLI flags below remain the final per-run layer.
-        if (startup.ultrafast_process_override) |ultrafast| ctx.ultrafast_mode = ultrafast;
-        ctx.session.setConversationLanguageFromUserMessage(owned_prompt);
     }
 
     // Ask flags are per-run overrides: they win over startup and resumed
@@ -1669,25 +1645,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     }
     if (options.effort_override) |effort| {
         ctx.effort = effort;
-    }
-    if (options.fast_override) |fast| {
-        ctx.fast_mode = fast;
-        if (fast) ctx.ultrafast_mode = false;
-    } else if (options.model_override != null and ctx.requested_resume == null and
-        startup.fast_mode_source == .compiled_default)
-    {
-        // Default fast mode applies to the compiled default model only; an
-        // explicit model override drops it unless --fast restores it.
-        ctx.fast_mode = false;
-    }
-    if (options.ultrafast_override) |ultrafast| {
-        ctx.ultrafast_mode = ultrafast;
-        if (ultrafast) ctx.fast_mode = false;
-    } else if (options.model_override != null and ctx.requested_resume == null and
-        startup.ultrafast_mode_source == .compiled_default)
-    {
-        // Ultra mode must never follow an explicit model override by default.
-        ctx.ultrafast_mode = false;
     }
     if (options.provider_order_override) |order| {
         ctx.provider_order = order;
@@ -1855,8 +1812,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
         .auto_compact_percent = startup.auto_compact_percent,
         .auto_compact_tokens = startup.auto_compact_tokens,
         .cancel_flag = ctx.cancelFlag(),
-        .fast_mode = ctx.fast_mode,
-        .ultrafast_mode = ctx.ultrafast_mode,
         .effort = ctx.effort,
         .provider_order = if (ctx.provider == .gateway) ctx.provider_order else &.{},
         .provider_strict = ctx.provider == .gateway and ctx.provider_strict,
@@ -3432,10 +3387,6 @@ const AskFlag = enum {
     provider,
     model,
     effort,
-    fast,
-    no_fast,
-    ultrafast,
-    no_ultrafast,
     provider_order,
     provider_strict,
     no_provider_strict,
@@ -3490,7 +3441,7 @@ fn parseAskOptions(alloc: Allocator, args: []const [:0]const u8, stdin: StdinSou
             continue;
         }
         switch (id) {
-            .permission_mode, .ask, .auto, .full_access, .yolo, .provider, .model, .effort, .fast, .no_fast, .ultrafast, .no_ultrafast, .provider_order, .provider_strict, .no_provider_strict => unreachable,
+            .permission_mode, .ask, .auto, .full_access, .yolo, .provider, .model, .effort, .provider_order, .provider_strict, .no_provider_strict => unreachable,
             .image => try opts.image_paths.append(alloc, try alloc.dupe(u8, value)),
             .system => {
                 const owned_prompt = try alloc.dupe(u8, value);
@@ -4872,32 +4823,25 @@ test "parse options preserves full access aliases after the delimiter as prompt 
     }
 }
 
-test "parse options preserves model effort and fast overrides" {
+test "parse options preserves model and effort overrides" {
     const alloc = std.testing.allocator;
     var options = try parseOptionsWithStdin(alloc, &.{
         "--model",
         "provider/override-model",
         "--effort",
         "high",
-        "--fast",
         "hello",
     }, .tty);
     defer options.deinit(alloc);
 
     try std.testing.expectEqualStrings("provider/override-model", options.agent.model.?);
     try std.testing.expect(options.agent.effort.?.eql(types.ReasoningEffort.literal("high")));
-    try std.testing.expectEqual(@as(?bool, true), options.agent.fast);
     try std.testing.expectEqualStrings("hello", options.prompt);
-
-    var off = try parseOptionsWithStdin(alloc, &.{ "--no-fast", "hello" }, .tty);
-    defer off.deinit(alloc);
-    try std.testing.expectEqual(@as(?bool, false), off.agent.fast);
 
     var defaulted = try parseOptionsWithStdin(alloc, &.{"hello"}, .tty);
     defer defaulted.deinit(alloc);
     try std.testing.expectEqual(@as(?[]u8, null), defaulted.agent.model);
     try std.testing.expectEqual(@as(?types.ReasoningEffort, null), defaulted.agent.effort);
-    try std.testing.expectEqual(@as(?bool, null), defaulted.agent.fast);
 
     var last_model = try parseOptionsWithStdin(alloc, &.{ "--model", "first/model", "--model", "second/model", "hello" }, .tty);
     defer last_model.deinit(alloc);
@@ -4955,27 +4899,17 @@ test "parse options accepts provider routing flags and rejects malformed values"
     try std.testing.expectEqual(@as(?bool, false), last_strict.agent.provider_strict);
 }
 
-test "parse options rejects invalid model and effort values and keeps the last fast flag" {
+test "parse options rejects invalid model and effort values" {
     const alloc = std.testing.allocator;
     try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{"--model"}, .tty));
     try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--model", "  ", "hello" }, .tty));
     try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{"--effort"}, .tty));
     try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--effort", "not an effort", "hello" }, .tty));
-    try std.testing.expectError(error.InvalidAskArgs, parseOptionsWithStdin(alloc, &.{ "--fast=yes", "hello" }, .tty));
 
-    var fast_off = try parseOptionsWithStdin(alloc, &.{ "--fast", "--no-fast", "hello" }, .tty);
-    defer fast_off.deinit(alloc);
-    try std.testing.expectEqual(@as(?bool, false), fast_off.agent.fast);
-    var fast_on = try parseOptionsWithStdin(alloc, &.{ "--no-fast", "--fast", "--model=a/b", "hello" }, .tty);
-    defer fast_on.deinit(alloc);
-    try std.testing.expectEqual(@as(?bool, true), fast_on.agent.fast);
-    try std.testing.expectEqualStrings("a/b", fast_on.agent.model.?);
-
-    var literal = try parseOptionsWithStdin(alloc, &.{ "--", "--model", "--fast" }, .tty);
+    var literal = try parseOptionsWithStdin(alloc, &.{ "--", "--model", "--effort" }, .tty);
     defer literal.deinit(alloc);
     try std.testing.expectEqual(@as(?[]u8, null), literal.agent.model);
-    try std.testing.expectEqual(@as(?bool, null), literal.agent.fast);
-    try std.testing.expectEqualStrings("--model --fast", literal.prompt);
+    try std.testing.expectEqualStrings("--model --effort", literal.prompt);
 }
 
 test "runWithDeps reports a missing image before startup after cleaning prior attachments" {

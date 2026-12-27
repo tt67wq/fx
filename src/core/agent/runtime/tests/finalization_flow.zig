@@ -1717,7 +1717,7 @@ test "common Stop interruption keeps only completed calls from a partially attem
     defer store.deinit(alloc);
     var model = "test-model".*;
     const saved = try session_adapter.Session.create(alloc, &store, fixture.workspace_root, .ask, .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .model = &model, .effort = .auto },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     });

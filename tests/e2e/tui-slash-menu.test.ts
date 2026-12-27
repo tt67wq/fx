@@ -2324,7 +2324,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
             released: 400,
             tags: ["reasoning", "tool-use", "vision", "file-input", "web-search"],
             reasoning_options: [{ type: "effort", values: ["high", "xhigh"] }],
-            fast_options: [{ type: "toggle" }],
             context_window: 1_000_000,
             max_tokens: 32_000,
           },
@@ -2515,7 +2514,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
             released: 200,
             tags: ["reasoning", "tool-use"],
             reasoning_options: [{ type: "effort", values: ["high", "xhigh"] }],
-            fast_options: [{ type: "toggle" }],
             context_window: 1_000_000,
             max_tokens: 32_000,
           },
@@ -2570,7 +2568,7 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
         5_000,
       );
 
-      // A model without effort or Fast options applies on Enter and returns
+      // A model without effort options applies on Enter and returns
       // the draft.
       await session.sendKeys("C-p");
       await waitForModelsMenu(session, 2);
@@ -2588,7 +2586,7 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       const settings = JSON.parse(readFileSync(fixture.settingsPath, "utf8")) as { models?: { gateway?: string } };
       expect(settings.models?.gateway).toBe(selectedModel);
 
-      // A model with effort and Fast options continues into the same inline
+      // A model with effort options continues into the same inline
       // stages /model offers, and the draft returns once the model applies.
       await session.sendKeys("C-p");
       await waitForModelsMenu(session, 2);
@@ -2610,12 +2608,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       expect(composerContains(pane, "hello drXaft")).toBe(false);
       await session.sendLiteralText("xhigh");
       await session.sendKeys("Enter");
-      await session.waitForPane(
-        (current) => composerContains(current, `/model ${currentModel} xhigh`) && current.includes("normal"),
-        5_000,
-      );
-      await session.sendLiteralText("normal");
-      await session.sendKeys("Enter");
       await session.waitForText(`* Switched to ${currentModel}`, 5_000);
       await session.waitForPane((current) => composerContains(current, "hello drXaft"), 5_000);
       pane = await session.capturePane();
@@ -2624,11 +2616,9 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       const staged = JSON.parse(readFileSync(fixture.settingsPath, "utf8")) as {
         models?: { gateway?: string };
         effort?: string;
-        fast_mode?: boolean;
       };
       expect(staged.models?.gateway).toBe(currentModel);
       expect(staged.effort).toBe("xhigh");
-      expect(staged.fast_mode).toBe(false);
       expect(session.isAlive()).toBe(true);
       expect(readFileSync(fixture.stderrPath, "utf8")).toBe("");
 
@@ -2821,7 +2811,7 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
     async () => {
       const fixture = createModelsMenuFixture();
       const currentModel = "anthropic/claude-opus-4.8";
-      const fastOnlyModel = "provider/fast-only-model";
+      const plainModel = "provider/plain-model";
       const held = heldFakeGatewayFinalText();
       gateway = startFakeGateway([held.response], {
         models: [
@@ -2831,16 +2821,14 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
             released: 100,
             tags: ["reasoning", "tool-use"],
             reasoning_options: [{ type: "effort", values: ["high", "xhigh"] }],
-            fast_options: [{ type: "toggle" }],
             context_window: 1_000_000,
             max_tokens: 32_000,
           },
           {
-            id: fastOnlyModel,
+            id: plainModel,
             type: "language",
             released: 90,
             tags: ["tool-use"],
-            fast_options: [{ type: "toggle" }],
             context_window: 128_000,
           },
         ],
@@ -2881,21 +2869,11 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
           5_000,
         );
         await session.sendKeys("Enter");
-        await session.waitForPane(
-          (pane) => pane.includes("normal") && pane.includes("fast"),
-          5_000,
-        );
-        await session.sendKeys("Enter");
         await session.waitForText(`Next turn will use ${currentModel}`, 5_000);
 
-        await session.sendLiteralText(`/model ${fastOnlyModel}`);
+        await session.sendLiteralText(`/model ${plainModel}`);
         await session.sendKeys("Enter");
-        await session.waitForPane(
-          (pane) => pane.includes("normal") && pane.includes("fast"),
-          5_000,
-        );
-        await session.sendKeys("Enter");
-        await session.waitForText(`Next turn will use ${fastOnlyModel}`, 5_000);
+        await session.waitForText(`Next turn will use ${plainModel}`, 5_000);
 
         expect(gateway.requests).toHaveLength(1);
         held.release("IN_FLIGHT_MODEL_PICKER_COMPLETE");

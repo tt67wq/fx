@@ -173,7 +173,7 @@ fn validate_request(request: stream_provider.RequestData) Error!void {
     if (options.reasoning) |effort| {
         if (effort.isDefault()) return error.UnsupportedProviderOption;
     }
-    if (options.fast or options.prompt_caching) return error.UnsupportedProviderOption;
+    if (options.prompt_caching) return error.UnsupportedProviderOption;
     if (options.provider_order.len != 0) return error.UnsupportedProviderOption;
     if (request.response_format != null) return error.UnsupportedResponseFormat;
     // The vision tool runs through a separate provider request; inline image
@@ -2033,8 +2033,6 @@ test "chat completions rejects unsupported requests and ambiguous selection" {
     const alloc = std.testing.allocator;
     var request = test_request();
     request.provider_options.reasoning = .auto;
-    try std.testing.expectError(error.UnsupportedProviderOption, build_request(alloc, request, .{}));
-    request.provider_options = .{ .fast = true };
     try std.testing.expectError(error.UnsupportedProviderOption, build_request(alloc, request, .{}));
     request.provider_options = .{ .prompt_caching = true };
     try std.testing.expectError(error.UnsupportedProviderOption, build_request(alloc, request, .{}));

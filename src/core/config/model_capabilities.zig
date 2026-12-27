@@ -9,8 +9,6 @@ pub const CacheMarkers = enum { none, anthropic, openai };
 
 pub const ResolvedProviderOptions = struct {
     reasoning: ?types.ReasoningEffort = null,
-    fast: bool = false,
-    ultrafast: bool = false,
     parallel_tool_calls: ?bool = null,
     prompt_caching: bool = false,
     /// Marker syntax for flagged messages; written only with
@@ -54,8 +52,6 @@ pub const ImageInputSupport = image_route.Support;
 pub const GatewayMetadata = struct {
     supports_reasoning: bool = false,
     reasoning_efforts: ReasoningEffortOptions = .{},
-    supports_fast_mode: bool = false,
-    supports_ultrafast_mode: bool = false,
     supports_tool_use: bool = false,
     supports_vision: bool = false,
     supports_file_input: bool = false,
@@ -69,8 +65,6 @@ pub const GatewayMetadata = struct {
 pub const Capabilities = struct {
     supports_reasoning: bool = false,
     reasoning_efforts: ReasoningEffortOptions = .{},
-    supports_fast_mode: bool = false,
-    supports_ultrafast_mode: bool = false,
     intrinsic_fast: bool = false,
     supports_tool_use: bool = false,
     supports_vision: bool = false,
@@ -104,8 +98,6 @@ pub fn mergeCapabilities(capabilities_value: Capabilities, gateway_metadata: ?Ga
     if (gateway_metadata) |metadata| {
         capabilities.supports_reasoning = metadata.supports_reasoning or metadata.reasoning_efforts.len > 0;
         capabilities.reasoning_efforts = metadata.reasoning_efforts;
-        capabilities.supports_fast_mode = metadata.supports_fast_mode;
-        capabilities.supports_ultrafast_mode = metadata.supports_ultrafast_mode;
         capabilities.supports_tool_use = metadata.supports_tool_use;
         capabilities.supports_vision = metadata.supports_vision;
         capabilities.supports_file_input = metadata.supports_file_input;
@@ -268,7 +260,6 @@ pub fn reasoningEffortOptionCount(capabilities: Capabilities) usize {
 pub fn resolveProviderOptionsForCapabilities(
     capabilities: Capabilities,
     effort: types.ReasoningEffort,
-    fast_mode: bool,
 ) ResolvedProviderOptions {
     var resolved: ResolvedProviderOptions = .{
         .parallel_tool_calls = capabilities.parallel_tool_calls,
@@ -276,52 +267,7 @@ pub fn resolveProviderOptionsForCapabilities(
     if (!effort.isDefault() and reasoningEffortSupported(capabilities, effort)) {
         resolved.reasoning = effort;
     }
-    resolved.fast = fast_mode and capabilities.supports_fast_mode;
     return resolved;
-}
-
-/// Ultrafast is an explicit, catalog-verified OpenAI Gateway opt-in. Unlike Fast,
-/// unsupported or unknown capabilities must not silently downgrade before sending.
-/// Fast itself is a gateway service tier with no wire form on other protocols, so a
-/// non-gateway request keeps standard speed instead of failing at the adapter.
-pub fn resolveUltrafastProviderOptions(
-    capabilities: Capabilities,
-    provider: model_provider.ProviderId,
-    model: []const u8,
-    effort: types.ReasoningEffort,
-    fast_mode: bool,
-    ultrafast_mode: bool,
-) error{UltrafastUnavailable}!ResolvedProviderOptions {
-    var options = resolveProviderOptionsForCapabilities(capabilities, effort, fast_mode);
-    if (provider != .gateway) options.fast = false;
-    if (!ultrafast_mode) return options;
-    if (provider != .gateway or !std.mem.startsWith(u8, model, "openai/") or !capabilities.supports_ultrafast_mode) {
-        return error.UltrafastUnavailable;
-    }
-    options.fast = false;
-    options.ultrafast = true;
-    return options;
-}
-
-test "Ultrafast requires explicit opt-in and verified OpenAI Gateway capability" {
-    const caps = Capabilities{ .supports_fast_mode = true, .supports_ultrafast_mode = true };
-    const normal = try resolveUltrafastProviderOptions(caps, .gateway, "openai/gpt-6-astra", .auto, true, false);
-    try std.testing.expect(normal.fast and !normal.ultrafast);
-    const ultra = try resolveUltrafastProviderOptions(caps, .gateway, "openai/gpt-6-astra", .auto, true, true);
-    try std.testing.expect(ultra.ultrafast and !ultra.fast);
-    try std.testing.expectError(error.UltrafastUnavailable, resolveUltrafastProviderOptions(.{}, .gateway, "openai/gpt-6-astra", .auto, false, true));
-    try std.testing.expectError(error.UltrafastUnavailable, resolveUltrafastProviderOptions(caps, model_provider.parse("local").?, "openai/gpt-6-astra", .auto, false, true));
-    try std.testing.expectError(error.UltrafastUnavailable, resolveUltrafastProviderOptions(caps, .gateway, "anthropic/model", .auto, false, true));
-}
-
-test "non-gateway requests keep standard speed because fast has no wire form there" {
-    const caps = Capabilities{ .supports_fast_mode = true };
-    const local = model_provider.parse("local").?;
-    const options = try resolveUltrafastProviderOptions(caps, local, "local-model", .auto, true, false);
-    try std.testing.expect(!options.fast);
-    try std.testing.expectError(error.UltrafastUnavailable, resolveUltrafastProviderOptions(caps, local, "local-model", .auto, true, true));
-    const gateway = try resolveUltrafastProviderOptions(caps, .gateway, "openai/gpt-6-astra", .auto, true, false);
-    try std.testing.expect(gateway.fast);
 }
 
 test "capabilities infer intrinsic fast identity but not controls from model IDs" {
@@ -335,7 +281,6 @@ test "capabilities infer intrinsic fast identity but not controls from model IDs
     for (models) |model| {
         const capabilities = capabilitiesForModel(model.id);
         try std.testing.expectEqual(@as(usize, 0), capabilities.reasoning_efforts.len);
-        try std.testing.expect(!capabilities.supports_fast_mode);
         try std.testing.expectEqual(model.intrinsic_fast, capabilities.intrinsic_fast);
     }
 }
@@ -359,7 +304,6 @@ test "mergeCapabilities preserves provider controls and supplied fallback policy
     };
     const capabilities = mergeCapabilities(.{ .intrinsic_fast = true }, .{
         .reasoning_efforts = .fromSlice(&efforts),
-        .supports_fast_mode = true,
         .supports_tool_use = true,
         .supports_vision = true,
         .supports_file_input = true,
@@ -374,7 +318,6 @@ test "mergeCapabilities preserves provider controls and supplied fallback policy
     try std.testing.expect(capabilities.intrinsic_fast);
     try std.testing.expectEqual(@as(usize, 2), capabilities.reasoning_efforts.len);
     try std.testing.expectEqualStrings("future-tier", capabilities.reasoning_efforts.values[0].label());
-    try std.testing.expect(capabilities.supports_fast_mode);
     try std.testing.expect(capabilities.supports_tool_use);
     try std.testing.expect(capabilities.supports_vision);
     try std.testing.expect(capabilities.supports_file_input);
@@ -428,22 +371,19 @@ test "request controls form a total fail-closed state machine" {
     const cases = [_]struct {
         capabilities: Capabilities,
         effort: types.ReasoningEffort,
-        fast_mode: bool,
         expected_effort: ?[]const u8,
-        expected_fast: bool,
     }{
-        .{ .capabilities = .{}, .effort = .auto, .fast_mode = false, .expected_effort = null, .expected_fast = false },
-        .{ .capabilities = .{}, .effort = selected, .fast_mode = true, .expected_effort = null, .expected_fast = false },
-        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = .auto, .fast_mode = false, .expected_effort = null, .expected_fast = false },
-        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = selected, .fast_mode = false, .expected_effort = "future-tier", .expected_fast = false },
-        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = stale, .fast_mode = false, .expected_effort = null, .expected_fast = false },
-        .{ .capabilities = .{ .supports_fast_mode = true }, .effort = .auto, .fast_mode = true, .expected_effort = null, .expected_fast = true },
-        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts), .supports_fast_mode = true }, .effort = selected, .fast_mode = true, .expected_effort = "future-tier", .expected_fast = true },
+        .{ .capabilities = .{}, .effort = .auto, .expected_effort = null },
+        .{ .capabilities = .{}, .effort = selected, .expected_effort = null },
+        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = .auto, .expected_effort = null },
+        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = selected, .expected_effort = "future-tier" },
+        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = stale, .expected_effort = null },
+        .{ .capabilities = .{}, .effort = .auto, .expected_effort = null },
+        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = selected, .expected_effort = "future-tier" },
     };
 
     for (cases) |case| {
-        const resolved = resolveProviderOptionsForCapabilities(case.capabilities, case.effort, case.fast_mode);
-        try std.testing.expectEqual(case.expected_fast, resolved.fast);
+        const resolved = resolveProviderOptionsForCapabilities(case.capabilities, case.effort);
         if (case.expected_effort) |expected| {
             try std.testing.expectEqualStrings(expected, resolved.reasoning.?.label());
         } else {
@@ -460,24 +400,22 @@ test "request controls remain safe across repeated state transitions" {
     const states = [_]struct {
         capabilities: Capabilities,
         effort: types.ReasoningEffort,
-        fast_mode: bool,
     }{
-        .{ .capabilities = .{}, .effort = .auto, .fast_mode = false },
-        .{ .capabilities = .{}, .effort = types.ReasoningEffort.literal("future-tier"), .fast_mode = true },
-        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = types.ReasoningEffort.literal("future-tier"), .fast_mode = true },
-        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts), .supports_fast_mode = true }, .effort = types.ReasoningEffort.literal("high"), .fast_mode = true },
-        .{ .capabilities = .{ .supports_fast_mode = true }, .effort = types.ReasoningEffort.literal("stale"), .fast_mode = false },
+        .{ .capabilities = .{}, .effort = .auto },
+        .{ .capabilities = .{}, .effort = types.ReasoningEffort.literal("future-tier") },
+        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = types.ReasoningEffort.literal("future-tier") },
+        .{ .capabilities = .{ .reasoning_efforts = .fromSlice(&declared_efforts) }, .effort = types.ReasoningEffort.literal("high") },
+        .{ .capabilities = .{}, .effort = types.ReasoningEffort.literal("stale") },
     };
 
     var transition: usize = 0;
     while (transition < 1_000) : (transition += 1) {
         const state = states[transition % states.len];
-        const resolved = resolveProviderOptionsForCapabilities(state.capabilities, state.effort, state.fast_mode);
+        const resolved = resolveProviderOptionsForCapabilities(state.capabilities, state.effort);
         if (resolved.reasoning) |effort| {
             try std.testing.expect(reasoningEffortSupported(state.capabilities, effort));
             try std.testing.expect(effort.eql(state.effort));
         }
-        try std.testing.expect(!resolved.fast or (state.fast_mode and state.capabilities.supports_fast_mode));
     }
 }
 

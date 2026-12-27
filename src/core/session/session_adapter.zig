@@ -5550,8 +5550,6 @@ fn encodePreferences(alloc: Allocator, preferences: session_codec.DurableSession
         provider: model_provider.ProviderId,
         model: []const u8,
         effort: []const u8,
-        fast_mode: bool,
-        ultrafast_mode: ?bool,
         instructions: ?[]const u8,
     };
     var out: std.Io.Writer.Allocating = .init(alloc);
@@ -5560,8 +5558,6 @@ fn encodePreferences(alloc: Allocator, preferences: session_codec.DurableSession
         .provider = preferences.provider,
         .model = preferences.model,
         .effort = preferences.effort.label(),
-        .fast_mode = preferences.fast_mode,
-        .ultrafast_mode = if (preferences.ultrafast_mode) true else null,
         .instructions = instructions,
     }, .{ .emit_null_optional_fields = false }, &out.writer);
     return out.toOwnedSlice();
@@ -5627,22 +5623,19 @@ test "preferences round trip through v1's decoder" {
     var model = "vendor/model-1".*;
     const efforts = [_]types.ReasoningEffort{ .auto, types.ReasoningEffort.parse("high").? };
     for (efforts) |effort| {
-        const raw = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = effort, .fast_mode = true, .ultrafast_mode = true }, null);
+        const raw = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = effort }, null);
         try testing.expect((try decodeInstructions(testing.allocator, raw)) == null);
         var decoded = try decodePreferences(testing.allocator, raw);
         defer decoded.deinit(testing.allocator);
         try testing.expectEqualStrings("vendor/model-1", decoded.model);
         try testing.expectEqualStrings(effort.label(), decoded.effort.label());
-        try testing.expect(decoded.fast_mode);
-        try testing.expect(decoded.ultrafast_mode);
         try testing.expectEqual(model_provider.ProviderId.gateway, decoded.provider);
     }
 
-    const off = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = .auto, .fast_mode = false }, null);
-    try testing.expectEqualStrings("{\"provider\":\"gateway\",\"model\":\"vendor/model-1\",\"effort\":\"auto\",\"fast_mode\":false}", off);
+    const off = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = .auto }, null);
+    try testing.expectEqualStrings("{\"provider\":\"gateway\",\"model\":\"vendor/model-1\",\"effort\":\"auto\"}", off);
     var decoded_off = try decodePreferences(testing.allocator, off);
     defer decoded_off.deinit(testing.allocator);
-    try testing.expect(!decoded_off.ultrafast_mode);
 }
 
 /// A HOME in a temp folder with an adapter store over it.
@@ -5762,7 +5755,7 @@ test "the store refuses a sessions folder that is a file or a symlink, and opens
 
 fn testSeed(model: []u8) Seed {
     return .{
-        .preferences = .{ .model = model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .model = model, .effort = .auto },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     };
@@ -5890,7 +5883,7 @@ test "a child's prefs keep its instructions, and v1's decoder still reads the re
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var model = "vendor/model-1".*;
-    const raw = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = .auto, .fast_mode = false }, "Answer in one line.");
+    const raw = try encodePreferences(arena.allocator(), .{ .model = &model, .effort = .auto }, "Answer in one line.");
     const instructions = (try decodeInstructions(testing.allocator, raw)).?;
     defer testing.allocator.free(instructions);
     try testing.expectEqualStrings("Answer in one line.", instructions);
@@ -5989,7 +5982,7 @@ test "the manager guards child lines, and a child without a log reopens under it
     try testing.expectEqualStrings("", child.childInstructions());
 }
 
-test "v2 child ultrafast preferences survive instruction changes and resume" {
+test "v2 child effort preferences survive instruction changes and resume" {
     var t: TestHome = undefined;
     try t.init();
     defer t.deinit();
@@ -6001,14 +5994,14 @@ test "v2 child ultrafast preferences survive instruction changes and resume" {
     const child_id = "1786460757753-ultra";
     try parent.appendChildLines(&.{.{ .spawned = .{ .child = child_id, .work_id = "w1" } }});
     var seed = childSeed(&model, "Be brief.");
-    seed.preferences.ultrafast_mode = true;
+    seed.preferences.effort = types.ReasoningEffort.literal("high");
     {
         const child = try Session.openChild(alloc, &t.store, parent.id(), child_id, "/w", seed);
         defer child.close();
         try child.commitTurn(assistantTurn("task", "done"), types.ConversationLanguage.default());
         var preferences = try child.currentPreferences(alloc);
         defer preferences.deinit(alloc);
-        try testing.expect(preferences.ultrafast_mode);
+        try testing.expectEqual(types.ReasoningEffort.literal("high"), preferences.effort);
     }
     seed.instructions = "Be thorough.";
     {
@@ -6016,8 +6009,8 @@ test "v2 child ultrafast preferences survive instruction changes and resume" {
         defer child.close();
         var preferences = try child.currentPreferences(alloc);
         defer preferences.deinit(alloc);
-        try testing.expect(preferences.ultrafast_mode);
-        preferences.ultrafast_mode = false;
+        try testing.expectEqual(types.ReasoningEffort.literal("high"), preferences.effort);
+        preferences.effort = .auto;
         try child.setPreferences(preferences);
         try testing.expectEqualStrings("Be thorough.", child.childInstructions());
     }
@@ -6026,11 +6019,12 @@ test "v2 child ultrafast preferences survive instruction changes and resume" {
     defer child.close();
     var preferences = try child.currentPreferences(alloc);
     defer preferences.deinit(alloc);
-    try testing.expect(!preferences.ultrafast_mode);
+    try testing.expectEqual(types.ReasoningEffort.auto, preferences.effort);
     try testing.expectEqualStrings("Answer in one line.", child.childInstructions());
     var state = try child.handle.state(alloc);
     defer state.deinit(alloc);
     try testing.expect(std.mem.find(u8, state.prefs.?, "\"ultrafast_mode\"") == null);
+    try testing.expect(std.mem.find(u8, state.prefs.?, "\"fast_mode\"") == null);
 }
 
 test "a copy of a parent's children frees every part when memory runs out" {
@@ -9082,8 +9076,6 @@ fn writeRecovery(v1: *V1Home, id: []const u8, seq: u64, user: []const u8, partia
         .cause = .response_interrupted,
         .action = .continuing_response,
         .authority = .{ .provider = .gateway, .model = @constCast("v1/model") },
-        .requested_fast_mode = false,
-        .fast_mode = false,
         .max_provider_attempts = 3,
         .consumed_provider_attempts = 1,
     };

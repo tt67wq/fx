@@ -32,12 +32,7 @@ pub const Seed = struct {
     model_source: config_runtime.ModelSource = .compiled_default,
     selected_model: []u8 = &.{},
     effort: types.ReasoningEffort = .auto,
-    fast_mode: bool = false,
-    fast_mode_model_bound: bool = false,
-    configured_ultrafast_mode: bool = false,
-    ultrafast_process_override: ?bool = null,
     effort_process_override: ?types.ReasoningEffort = null,
-    fast_process_override: ?bool = null,
     provider_process_override: ?model_provider.ProviderId = null,
     permission_mode: types.PermissionMode = .yolo,
     turn_settings: worker_runtime.AgentTurnSettings = .{},
@@ -65,12 +60,7 @@ pub const Seed = struct {
         model_source: config_runtime.ModelSource,
         selected_model: []const u8,
         effort: types.ReasoningEffort,
-        fast_mode: bool,
-        fast_mode_model_bound: bool,
-        configured_ultrafast_mode: bool,
-        ultrafast_process_override: ?bool,
         effort_process_override: ?types.ReasoningEffort,
-        fast_process_override: ?bool,
         provider_process_override: ?model_provider.ProviderId,
     ) !void {
         const configured = try alloc.dupe(u8, configured_model);
@@ -83,12 +73,7 @@ pub const Seed = struct {
         self.provider = provider;
         self.model_source = model_source;
         self.effort = effort;
-        self.fast_mode = fast_mode;
-        self.fast_mode_model_bound = fast_mode_model_bound;
-        self.configured_ultrafast_mode = configured_ultrafast_mode;
-        self.ultrafast_process_override = ultrafast_process_override;
         self.effort_process_override = effort_process_override;
-        self.fast_process_override = fast_process_override;
         self.provider_process_override = provider_process_override;
     }
 
@@ -262,20 +247,12 @@ pub fn Runtime(comptime App: type) type {
                 seed.model_source,
                 seed.selected_model,
                 seed.effort,
-                seed.fast_mode,
-                seed.fast_mode_model_bound,
-                seed.configured_ultrafast_mode,
-                seed.ultrafast_process_override,
                 seed.effort_process_override,
-                seed.fast_process_override,
                 seed.provider_process_override,
             );
             agent.worker.agent_turn_settings = seed.turn_settings;
             agent.worker.agent_turn_settings.provider_order = &.{};
             try agent.worker.setProviderRouting(std.heap.c_allocator, constNames(seed.provider_order), seed.provider_strict);
-            // Its screen starts in its worker's fast mode, so a change made on
-            // it reaches the worker.
-            child.screen.fast_mode = agent.worker.agent_turn_settings.fast_mode;
             // `--effort` wins over the profile's, as it does for the first.
             agent.effort = if (seed.effort_process_override) |effort|
                 effort
@@ -316,8 +293,9 @@ pub fn Runtime(comptime App: type) type {
 
         /// Keeps the host record in step with the open instances' saved
         /// sessions: a file listing them and their profiles while two or
-        /// more are saved, or one runs in a profile other than `main`, so
-        /// resuming it brings that profile back; none otherwise. An instance
+        /// more are saved, or one runs in a profile other than the default
+        /// launch profile, so resuming it brings that profile back; none
+        /// otherwise. An instance
         /// that holds no turn yet has nothing to resume, so it joins the
         /// record when its first turn saves its session. Runs on the main
         /// loop and touches the disk only when the list changes, so a
@@ -361,7 +339,7 @@ pub fn Runtime(comptime App: type) type {
             const id = SessionRuntime.savedSessionId(agent) orelse return;
             const profile = profileName(agent);
             same.* = same.* and matchesWritten(state, count.*, id, profile);
-            profiled.* = profiled.* or !std.mem.eql(u8, profile, profiles.main_name);
+            profiled.* = profiled.* or !std.mem.eql(u8, profile, profiles.codemode_only_name);
             count.* += 1;
         }
 

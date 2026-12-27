@@ -20,8 +20,6 @@ pub const DurableSessionPreferences = struct {
     provider: model_provider.ProviderId = .gateway,
     model: []u8,
     effort: types.ReasoningEffort,
-    fast_mode: bool,
-    ultrafast_mode: bool = false,
 
     pub fn deinit(self: *DurableSessionPreferences, alloc: Allocator) void {
         alloc.free(self.model);
@@ -33,8 +31,6 @@ pub const DurableSessionPreferences = struct {
             .provider = self.provider,
             .model = try alloc.dupe(u8, self.model),
             .effort = self.effort,
-            .fast_mode = self.fast_mode,
-            .ultrafast_mode = self.ultrafast_mode,
         };
     }
 };
@@ -43,21 +39,19 @@ pub const DurableSessionPreferences = struct {
 pub fn parse_preferences(alloc: Allocator, value: std.json.Value) !DurableSessionPreferences {
     const raw = try requireObject(value);
     const legacy = raw.contains("connection_id") or raw.contains("model_id");
-    const has_ultrafast_mode = raw.contains("ultrafast_mode");
+    // Retired Fast keys stay optional so sessions saved by older fx load.
+    const retired = &.{ "fast_mode", "ultrafast_mode" };
     const object = if (legacy)
-        if (has_ultrafast_mode)
-            try exactObject(value, &.{ "connection_id", "model_id", "effort", "fast_mode", "ultrafast_mode" })
-        else
-            try exactObject(value, &.{ "connection_id", "model_id", "effort", "fast_mode" })
+        try exactObjectWithOptionalKeys(value, &.{ "connection_id", "model_id", "effort" }, retired)
     else if (raw.contains("provider"))
-        if (has_ultrafast_mode)
-            try exactObject(value, &.{ "provider", "model", "effort", "fast_mode", "ultrafast_mode" })
-        else
-            try exactObject(value, &.{ "provider", "model", "effort", "fast_mode" })
-    else if (has_ultrafast_mode)
-        try exactObject(value, &.{ "model", "effort", "fast_mode", "ultrafast_mode" })
+        try exactObjectWithOptionalKeys(value, &.{ "provider", "model", "effort" }, retired)
     else
-        try exactObject(value, &.{ "model", "effort", "fast_mode" });
+        try exactObjectWithOptionalKeys(value, &.{ "model", "effort" }, retired);
+    inline for (retired) |key| {
+        if (object.get(key)) |retired_value| {
+            if (retired_value != .bool) return error.InvalidDurableField;
+        }
+    }
     const provider: model_provider.ProviderId = if (legacy) blk: {
         if (!std.mem.eql(u8, try requireString(object, "connection_id"), "vercel")) return error.InvalidDurableField;
         break :blk .gateway;
@@ -68,13 +62,11 @@ pub fn parse_preferences(alloc: Allocator, value: std.json.Value) !DurableSessio
     const model = try requireString(object, if (legacy) "model_id" else "model");
     try validateModel(model);
     const effort = types.ReasoningEffort.parse(try requireString(object, "effort")) orelse return error.InvalidDurableField;
-    const fast_mode = try requireBool(object, "fast_mode");
-    const ultrafast_mode = if (has_ultrafast_mode) try requireBool(object, "ultrafast_mode") else false;
-    return .{ .provider = provider, .model = try alloc.dupe(u8, model), .effort = effort, .fast_mode = fast_mode, .ultrafast_mode = ultrafast_mode };
+    return .{ .provider = provider, .model = try alloc.dupe(u8, model), .effort = effort };
 }
 
 test "legacy connection preferences decode through the shared state codec" {
-    const state_json = "{\"id\":\"legacy\",\"origin_workspace_root\":\"/workspace\",\"workspace_root\":\"/workspace\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"connection_id\":\"vercel\",\"model_id\":\"test/model\",\"effort\":\"high\",\"fast_mode\":true},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+    const state_json = "{\"id\":\"legacy\",\"origin_workspace_root\":\"/workspace\",\"workspace_root\":\"/workspace\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"connection_id\":\"vercel\",\"model_id\":\"test/model\",\"effort\":\"high\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, struct {
         fn check(a: Allocator, bytes: []const u8) !void {
             var source = std.Io.Reader.fixed(bytes);
@@ -83,7 +75,6 @@ test "legacy connection preferences decode through the shared state codec" {
             try std.testing.expectEqual(model_provider.ProviderId.gateway, state.preferences.provider);
             try std.testing.expectEqualStrings("test/model", state.preferences.model);
             try std.testing.expectEqualStrings("high", state.preferences.effort.label());
-            try std.testing.expect(state.preferences.fast_mode);
         }
     }.check, .{state_json});
 }
@@ -91,10 +82,10 @@ test "legacy connection preferences decode through the shared state codec" {
 test "legacy connection preferences reject unknown identities and mixed fields" {
     const alloc = std.testing.allocator;
     for ([_][]const u8{
-        "{\"connection_id\":\"custom\",\"model_id\":\"test\",\"effort\":\"auto\",\"fast_mode\":false}",
-        "{\"connection_id\":\"vercel\",\"model_id\":\"test\",\"model\":\"other\",\"effort\":\"auto\",\"fast_mode\":false}",
-        "{\"connection_id\":\"vercel\",\"model_id\":\"test\",\"provider\":\"codex\",\"effort\":\"auto\",\"fast_mode\":false}",
-        "{\"connection_id\":\"vercel\",\"model_id\":\"\",\"effort\":\"auto\",\"fast_mode\":false}",
+        "{\"connection_id\":\"custom\",\"model_id\":\"test\",\"effort\":\"auto\"}",
+        "{\"connection_id\":\"vercel\",\"model_id\":\"test\",\"model\":\"other\",\"effort\":\"auto\"}",
+        "{\"connection_id\":\"vercel\",\"model_id\":\"test\",\"provider\":\"codex\",\"effort\":\"auto\"}",
+        "{\"connection_id\":\"vercel\",\"model_id\":\"\",\"effort\":\"auto\"}",
     }) |bytes| {
         var parsed = try std.json.parseFromSlice(std.json.Value, alloc, bytes, .{});
         defer parsed.deinit();
@@ -145,10 +136,6 @@ pub const RecoveryCheckpoint = struct {
     action: types.ModelRecoveryAction,
     tool_state: RecoveryToolState = .none,
     authority: TurnAuthority,
-    requested_fast_mode: bool,
-    fast_mode: bool,
-    requested_ultrafast_mode: bool = false,
-    ultrafast_mode: bool = false,
     max_provider_attempts: usize,
     consumed_provider_attempts: usize,
     outstanding_reservation: bool = false,
@@ -190,10 +177,6 @@ pub const RecoveryCheckpoint = struct {
             .action = self.action,
             .tool_state = self.tool_state,
             .authority = authority,
-            .requested_fast_mode = self.requested_fast_mode,
-            .fast_mode = self.fast_mode,
-            .requested_ultrafast_mode = self.requested_ultrafast_mode,
-            .ultrafast_mode = self.ultrafast_mode,
             .max_provider_attempts = self.max_provider_attempts,
             .consumed_provider_attempts = self.consumed_provider_attempts,
             .outstanding_reservation = self.outstanding_reservation,
@@ -314,9 +297,6 @@ pub const SessionMetadata = struct {
     provider: model_provider.ProviderId,
     model: []const u8,
     effort: []const u8,
-    fast_mode: bool,
-    /// Omitted when false so schema-v4 headers remain readable by old binaries.
-    ultrafast_mode: ?bool = null,
     title: ?[]const u8 = null,
     subagent_child: bool = false,
 };
@@ -1122,12 +1102,6 @@ fn writeState(writer: *std.Io.Writer, state: DurableSessionState) !void {
     try writeJsonString(writer, state.preferences.model);
     try writer.writeAll(",\"effort\":");
     try writeJsonString(writer, state.preferences.effort.label());
-    try writer.print(",\"fast_mode\":{s}", .{
-        if (state.preferences.fast_mode) "true" else "false",
-    });
-    if (state.preferences.ultrafast_mode) {
-        try writer.writeAll(",\"ultrafast_mode\":true");
-    }
     try writer.writeAll(",\"provider\":");
     try std.json.Stringify.value(state.preferences.provider, .{}, writer);
     try writer.writeAll("},\"history\":[");
@@ -1321,19 +1295,6 @@ fn writeRecoveryCheckpointFrom(writer: *std.Io.Writer, checkpoint: RecoveryCheck
         try writer.writeAll("null");
     }
     try writer.writeByte('}');
-    try writer.print(",\"requested_fast_mode\":{s},\"fast_mode\":{s}", .{
-        if (checkpoint.requested_fast_mode) "true" else "false",
-        if (checkpoint.fast_mode) "true" else "false",
-    });
-    // Old readers exact-match the v2 checkpoint keys. Keep the optional pair
-    // absent at its all-false default, but preserve both values once either
-    // reports an Ultra selection.
-    if (checkpoint.requested_ultrafast_mode or checkpoint.ultrafast_mode) {
-        try writer.print(",\"requested_ultrafast_mode\":{s},\"ultrafast_mode\":{s}", .{
-            if (checkpoint.requested_ultrafast_mode) "true" else "false",
-            if (checkpoint.ultrafast_mode) "true" else "false",
-        });
-    }
     try writer.print(",\"max_provider_attempts\":{d},\"consumed_provider_attempts\":{d},\"outstanding_reservation\":{s}}}", .{
         checkpoint.max_provider_attempts,
         checkpoint.consumed_provider_attempts,
@@ -1546,41 +1507,38 @@ pub fn parseRecoveryCheckpointWithImages(alloc: Allocator, value: std.json.Value
     const raw_object = try requireObject(value);
     const version = try requireU64(raw_object, "version");
     const legacy_route = raw_object.contains("route_identity");
+    // Retired Fast keys stay optional so checkpoints saved by older fx load.
+    const retired_fast_keys = &.{ "requested_fast_mode", "fast_mode", "requested_ultrafast_mode", "ultrafast_mode" };
     const object = if (legacy_route) legacy: {
         try validate_legacy_recovery_route(raw_object.get("route_identity").?, version);
         const delivery = try requireString(raw_object, "delivery");
         if (!std.mem.eql(u8, delivery, "possibly_sent") and !std.mem.eql(u8, delivery, "definitely_unsent")) return error.InvalidDurableField;
-        break :legacy try exactObject(value, &.{
-            "version",                    "route_identity",          "delivery",   "turn_id",     "user",                "assistant_source", "execution",
-            "cause",                      "action",                  "tool_state", "route_model", "requested_fast_mode", "fast_mode",        "max_provider_attempts",
-            "consumed_provider_attempts", "outstanding_reservation",
-        });
+        break :legacy try exactObjectWithOptionalKeys(value, &.{
+            "version",          "route_identity",        "delivery",                   "turn_id",                 "user",
+            "assistant_source", "execution",             "cause",                      "action",                  "tool_state",
+            "route_model",      "max_provider_attempts", "consumed_provider_attempts", "outstanding_reservation",
+        }, retired_fast_keys);
     } else switch (version) {
-        1 => if (raw_object.get("route_provider") != null)
-            try exactObject(value, &.{
-                "version",             "turn_id",   "user",                  "assistant_source",           "execution",
-                "cause",               "action",    "tool_state",            "route_model",                "route_provider",
-                "requested_fast_mode", "fast_mode", "max_provider_attempts", "consumed_provider_attempts", "outstanding_reservation",
-            })
+        1 => try exactObjectWithOptionalKeys(value, &.{
+            "version",                    "turn_id",                 "user",       "assistant_source", "execution",
+            "cause",                      "action",                  "tool_state", "route_model",      "max_provider_attempts",
+            "consumed_provider_attempts", "outstanding_reservation",
+        }, if (raw_object.get("route_provider") != null)
+            &.{ "route_provider", "requested_fast_mode", "fast_mode", "requested_ultrafast_mode", "ultrafast_mode" }
         else
-            try exactObject(value, &.{
-                "version",   "turn_id",               "user",                       "assistant_source",        "execution",
-                "cause",     "action",                "tool_state",                 "route_model",             "requested_fast_mode",
-                "fast_mode", "max_provider_attempts", "consumed_provider_attempts", "outstanding_reservation",
-            }),
-        2 => if (raw_object.contains("requested_ultrafast_mode") or raw_object.contains("ultrafast_mode"))
-            try exactObject(value, &.{
-                "version",             "turn_id",   "user",                     "assistant_source", "execution",             "cause",                      "action",                  "tool_state", "authority",
-                "requested_fast_mode", "fast_mode", "requested_ultrafast_mode", "ultrafast_mode",   "max_provider_attempts", "consumed_provider_attempts", "outstanding_reservation",
-            })
-        else
-            try exactObject(value, &.{
-                "version",   "turn_id",               "user",                       "assistant_source",        "execution",
-                "cause",     "action",                "tool_state",                 "authority",               "requested_fast_mode",
-                "fast_mode", "max_provider_attempts", "consumed_provider_attempts", "outstanding_reservation",
-            }),
+            retired_fast_keys),
+        2 => try exactObjectWithOptionalKeys(value, &.{
+            "version",                    "turn_id",                 "user",       "assistant_source", "execution",
+            "cause",                      "action",                  "tool_state", "authority",        "max_provider_attempts",
+            "consumed_provider_attempts", "outstanding_reservation",
+        }, retired_fast_keys),
         else => return error.InvalidDurableField,
     };
+    inline for (retired_fast_keys) |key| {
+        if (object.get(key)) |retired_value| {
+            if (retired_value != .bool) return error.InvalidDurableField;
+        }
+    }
     const user = try parseUserTurn(alloc, object.get("user") orelse return error.InvalidSessionFormat, sources);
     errdefer session.freeUserTurn(alloc, user);
     const assistant_source = try parseDurableBytes(alloc, object.get("assistant_source") orelse return error.InvalidSessionFormat);
@@ -1622,10 +1580,6 @@ pub fn parseRecoveryCheckpointWithImages(alloc: Allocator, value: std.json.Value
         .tool_state = std.meta.stringToEnum(RecoveryToolState, try requireString(object, "tool_state")) orelse
             return error.InvalidDurableField,
         .authority = authority,
-        .requested_fast_mode = try requireBool(object, "requested_fast_mode"),
-        .fast_mode = try requireBool(object, "fast_mode"),
-        .requested_ultrafast_mode = if (object.contains("requested_ultrafast_mode")) try requireBool(object, "requested_ultrafast_mode") else false,
-        .ultrafast_mode = if (object.contains("ultrafast_mode")) try requireBool(object, "ultrafast_mode") else false,
         .max_provider_attempts = max_provider_attempts,
         .consumed_provider_attempts = consumed_provider_attempts,
         .outstanding_reservation = try requireBool(object, "outstanding_reservation"),
@@ -1647,7 +1601,7 @@ test "legacy route checkpoints retain history without resumable authority" {
         "{\"connection_id\":\"vercel\",\"adapter_kind\":\"vercel_ai_gateway\",\"permission_review_model_id\":\"review\",\"vision_model_id\":\"vision\",\"subagent_model_id\":\"child\"}",
         "{\"version\":1,\"connection_id\":\"vercel\",\"adapter_kind\":\"vercel_ai_gateway\",\"endpoint\":\"https://unused.invalid\",\"protocol\":\"vercel_ai_gateway\",\"credential_ref\":\"unused\",\"permission_review_model_id\":\"review\",\"vision_model_id\":\"vision\",\"subagent_model_id\":\"child\"}",
     };
-    const fields = "\"turn_id\":1,\"user\":{\"text\":\"saved request\",\"images\":[]},\"assistant_source\":\"saved partial\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]},\"cause\":\"response_interrupted\",\"action\":\"continuing_response\",\"tool_state\":\"uncertain\",\"route_model\":\"test/model\",\"requested_fast_mode\":false,\"fast_mode\":false,\"max_provider_attempts\":3,\"consumed_provider_attempts\":0,\"outstanding_reservation\":false}";
+    const fields = "\"turn_id\":1,\"user\":{\"text\":\"saved request\",\"images\":[]},\"assistant_source\":\"saved partial\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]},\"cause\":\"response_interrupted\",\"action\":\"continuing_response\",\"tool_state\":\"uncertain\",\"route_model\":\"test/model\",\"max_provider_attempts\":3,\"consumed_provider_attempts\":0,\"outstanding_reservation\":false}";
     for (routes, 2..) |route, version| {
         for ([_][]const u8{ "possibly_sent", "definitely_unsent" }) |delivery| {
             const bytes = try alloc.print("{{\"version\":{d},\"route_identity\":{s},\"delivery\":\"{s}\",{s}", .{ version, route, delivery, fields });
@@ -1670,7 +1624,7 @@ test "legacy route checkpoints retain history without resumable authority" {
                 .created_at_ms = 1,
                 .updated_at_ms = 2,
                 .conversation_language = .literal("en"),
-                .preferences = .{ .model = @constCast("test/model"), .effort = .auto, .fast_mode = false },
+                .preferences = .{ .model = @constCast("test/model"), .effort = .auto },
                 .history = &.{},
                 .total_input_tokens = 0,
                 .total_output_tokens = 0,
@@ -4267,7 +4221,6 @@ test "durable state round trips live history while discarding legacy authority" 
         .preferences = .{
             .model = @constCast("openai/gpt-test"),
             .effort = types.ReasoningEffort.literal("future-tier"),
-            .fast_mode = true,
         },
         .history = @constCast(history[0..]),
         .context_history_start = 3,
@@ -4344,7 +4297,6 @@ test "durable state repairs duplicate-key execution and interrupted tool argumen
         .preferences = .{
             .model = @constCast("openai/gpt-test"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = @constCast(history[0..]),
         .total_input_tokens = 3,
@@ -4491,7 +4443,7 @@ test "legacy durable state defaults context history start to zero" {
     const legacy =
         "{\"id\":\"legacy\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\"," ++
         "\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\"," ++
-        "\"preferences\":{\"model\":\"model\",\"effort\":\"auto\",\"fast_mode\":false}," ++
+        "\"preferences\":{\"model\":\"model\",\"effort\":\"auto\"}," ++
         "\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var source = std.Io.Reader.fixed(legacy);
     var decoded = try decodeState(alloc, &source, .{});
@@ -4501,7 +4453,7 @@ test "legacy durable state defaults context history start to zero" {
     const invalid =
         "{\"id\":\"invalid\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\"," ++
         "\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\"," ++
-        "\"preferences\":{\"model\":\"model\",\"effort\":\"auto\",\"fast_mode\":false}," ++
+        "\"preferences\":{\"model\":\"model\",\"effort\":\"auto\"}," ++
         "\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"context_history_start\":1}";
     var invalid_source = std.Io.Reader.fixed(invalid);
     try std.testing.expectError(
@@ -4513,7 +4465,7 @@ test "legacy durable state defaults context history start to zero" {
 test "per-turn work provenance is strict and ordinary state omits it" {
     const alloc = std.testing.allocator;
     const ordinary =
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[{\"kind\":\"assistant\",\"user\":{\"text\":\"hello\",\"images\":[]},\"assistant\":\"world\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]}}],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\"},\"history\":[{\"kind\":\"assistant\",\"user\":{\"text\":\"hello\",\"images\":[]},\"assistant\":\"world\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]}}],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var ordinary_source = std.Io.Reader.fixed(ordinary);
     var state = try decodeState(alloc, &ordinary_source, .{});
     defer state.deinit(alloc);
@@ -4567,7 +4519,6 @@ test "durable session IDs accept safe opaque basenames" {
         .preferences = .{
             .model = @constCast("model"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = &.{},
         .total_input_tokens = 0,
@@ -4608,11 +4559,11 @@ test "durable session IDs reject unsafe basenames" {
 test "durable state rejects invalid metadata fields before returning" {
     const alloc = std.testing.allocator;
     const invalid_documents = [_][]const u8{
-        "{\"id\":\"../bad\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"relative\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\" en \",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"not valid\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\" m\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"../bad\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"relative\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\" en \",\"preferences\":{\"model\":\"m\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"m\",\"effort\":\"not valid\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\" m\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
     };
 
     for (invalid_documents) |document| {
@@ -5689,7 +5640,6 @@ fn expectStateEqual(expected: DurableSessionState, actual: DurableSessionState) 
     try std.testing.expectEqualStrings(expected.preferences.model, actual.preferences.model);
     try std.testing.expectEqual(expected.preferences.provider, actual.preferences.provider);
     try std.testing.expectEqual(expected.preferences.effort, actual.preferences.effort);
-    try std.testing.expectEqual(expected.preferences.fast_mode, actual.preferences.fast_mode);
     try std.testing.expectEqual(expected.context_history_start, actual.context_history_start);
     try std.testing.expectEqual(expected.total_input_tokens, actual.total_input_tokens);
     try std.testing.expectEqual(expected.total_output_tokens, actual.total_output_tokens);
@@ -6056,7 +6006,7 @@ test "codec structural helpers enforce exact objects and required strings" {
     try std.testing.expectEqualStrings("value", try requireString(valid_object, "known"));
 }
 
-test "default ultrafast state writes the legacy-compatible preference shape" {
+test "state writes no retired fast keys" {
     const alloc = std.testing.allocator;
     const state = DurableSessionState{
         .id = @constCast("legacy-compatible"),
@@ -6068,7 +6018,6 @@ test "default ultrafast state writes the legacy-compatible preference shape" {
         .preferences = .{
             .model = @constCast("test/model"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = &.{},
         .total_input_tokens = 0,
@@ -6078,11 +6027,11 @@ test "default ultrafast state writes the legacy-compatible preference shape" {
     defer encoded.deinit();
     _ = try encodeState(state, &encoded.writer);
     try std.testing.expect(std.mem.find(u8, encoded.written(), "\"ultrafast_mode\"") == null);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"fast_mode\"") == null);
 
     var source = std.Io.Reader.fixed(encoded.written());
     var decoded = try decodeState(alloc, &source, .{});
     defer decoded.deinit(alloc);
-    try std.testing.expect(!decoded.preferences.ultrafast_mode);
 }
 
 test "recovery checkpoint round trips while legacy state stays absent" {
@@ -6100,10 +6049,6 @@ test "recovery checkpoint round trips while legacy state stays absent" {
             .credential_source = .stored_key,
             .credential_identity = credential_authority.derive(.stored_key),
         },
-        .requested_fast_mode = true,
-        .fast_mode = true,
-        .requested_ultrafast_mode = true,
-        .ultrafast_mode = true,
         .max_provider_attempts = 10,
         .consumed_provider_attempts = 4,
         .outstanding_reservation = true,
@@ -6119,8 +6064,6 @@ test "recovery checkpoint round trips while legacy state stays absent" {
             .provider = .gateway,
             .model = @constCast("gpt-5.4-mini"),
             .effort = .auto,
-            .fast_mode = false,
-            .ultrafast_mode = true,
         },
         .history = &.{},
         .total_input_tokens = 0,
@@ -6131,8 +6074,8 @@ test "recovery checkpoint round trips while legacy state stays absent" {
     var encoded: std.Io.Writer.Allocating = .init(alloc);
     defer encoded.deinit();
     _ = try encodeState(state, &encoded.writer);
-    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"requested_ultrafast_mode\":true") != null);
-    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"ultrafast_mode\":true") != null);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"requested_ultrafast_mode\"") == null);
+    try std.testing.expect(std.mem.find(u8, encoded.written(), "\"ultrafast_mode\"") == null);
     var source = std.Io.Reader.fixed(encoded.written());
     var decoded = try decodeState(alloc, &source, .{});
     defer decoded.deinit(alloc);
@@ -6149,21 +6092,15 @@ test "recovery checkpoint round trips while legacy state stays absent" {
     try std.testing.expectEqual(types.CredentialSource.stored_key, restored.authority.credential_source.?);
     try std.testing.expect(restored.authority.credential_identity != null);
     try std.testing.expectEqual(model_provider.ProviderId.gateway, decoded.preferences.provider);
-    try std.testing.expect(restored.requested_fast_mode);
-    try std.testing.expect(restored.fast_mode);
-    try std.testing.expect(restored.requested_ultrafast_mode);
-    try std.testing.expect(restored.ultrafast_mode);
-    try std.testing.expect(decoded.preferences.ultrafast_mode);
     try std.testing.expectEqual(@as(usize, 4), restored.consumed_provider_attempts);
     try std.testing.expect(restored.outstanding_reservation);
 
     const legacy =
-        "{\"id\":\"legacy\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"openai/gpt-test\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+        "{\"id\":\"legacy\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"openai/gpt-test\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var legacy_source = std.Io.Reader.fixed(legacy);
     var legacy_state = try decodeState(alloc, &legacy_source, .{});
     defer legacy_state.deinit(alloc);
     try std.testing.expectEqual(model_provider.ProviderId.gateway, legacy_state.preferences.provider);
-    try std.testing.expect(!legacy_state.preferences.ultrafast_mode);
     try std.testing.expectEqual(@as(?RecoveryCheckpoint, null), legacy_state.recovery_checkpoint);
 }
 
@@ -6179,8 +6116,6 @@ test "recovery checkpoint accepts the exact composer byte limit" {
         .cause = .network_interrupted,
         .action = .retrying_request,
         .authority = .{ .provider = .gateway, .model = @constCast("test/model") },
-        .requested_fast_mode = false,
-        .fast_mode = false,
         .max_provider_attempts = 3,
         .consumed_provider_attempts = 0,
     };
@@ -6194,8 +6129,6 @@ test "recovery checkpoint accepts the exact composer byte limit" {
     defer parsed.deinit();
     var decoded = try parseRecoveryCheckpoint(alloc, parsed.value);
     defer decoded.deinit(alloc);
-    try std.testing.expect(!decoded.requested_ultrafast_mode);
-    try std.testing.expect(!decoded.ultrafast_mode);
 }
 
 test "session permission state round trips while legacy state stays empty" {
@@ -6230,7 +6163,6 @@ test "session permission state round trips while legacy state stays empty" {
         .preferences = .{
             .model = @constCast("openai/gpt-test"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = &.{},
         .total_input_tokens = 0,
@@ -6249,7 +6181,7 @@ test "session permission state round trips while legacy state stays empty" {
     );
 
     const legacy =
-        "{\"id\":\"legacy-permission-state\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"openai/gpt-test\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
+        "{\"id\":\"legacy-permission-state\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":2,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"openai/gpt-test\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}";
     var legacy_source = std.Io.Reader.fixed(legacy);
     var legacy_state = try decodeState(alloc, &legacy_source, .{});
     defer legacy_state.deinit(alloc);
@@ -6267,7 +6199,6 @@ test "recovery checkpoint rejects an outstanding attempt beyond its budget" {
         .preferences = .{
             .model = @constCast("openai/gpt-test"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = &.{},
         .total_input_tokens = 0,
@@ -6279,8 +6210,6 @@ test "recovery checkpoint rejects an outstanding attempt beyond its budget" {
             .cause = .network_interrupted,
             .action = .retrying_request,
             .authority = .{ .provider = .gateway, .model = @constCast("openai/gpt-test") },
-            .requested_fast_mode = false,
-            .fast_mode = false,
             .max_provider_attempts = 1,
             .consumed_provider_attempts = 1,
             .outstanding_reservation = true,
@@ -6333,7 +6262,7 @@ test "an old session's usage field is skipped in its place, and the rest loads" 
     const alloc = std.testing.allocator;
     const state_json =
         \\{"id":"usage-state","origin_workspace_root":"/workspace","workspace_root":"/workspace","created_at_ms":1,"updated_at_ms":2,
-        \\"conversation_language":"en","preferences":{"model":"test/model","effort":"auto","fast_mode":false},"history":[],"total_input_tokens":0,"total_output_tokens":0,
+        \\"conversation_language":"en","preferences":{"model":"test/model","effort":"auto"},"history":[],"total_input_tokens":0,"total_output_tokens":0,
         \\"usage":{"billing":"complete","api_duration_complete":true,"wall_duration_complete":true,"code_complete":true,"next_sequence":2,"settled_through_sequence":1,
         \\"api_duration_ms":10,"wall_duration_ms":20,"total_cost":1,"input_tokens":10,"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":0,"billable_web_search_calls":0,"lines_added":0,"lines_removed":0,
         \\"models":[{"model":"test/model","first_sequence":1,"total_cost":1,"input_tokens":10,"output_tokens":3,"cache_read_tokens":2,"cache_write_tokens":0,"billable_web_search_calls":0}],"pending":[]},
@@ -6366,9 +6295,9 @@ test "an old session's usage field is skipped in its place, and the rest loads" 
 
 test "durable session optional fields handle fuzzed ownership paths" {
     try std.testing.fuzz({}, fuzzDurableSessionOptionalFields, .{ .corpus = &(@import("fuzz_seed").slices(.{
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"context_history_start\":0,\"last_subagent_work_id\":\"work\"}",
-        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"last_subagent_work_id\":\"work\",\"context_history_start\":0}",
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0}",
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"context_history_start\":0,\"last_subagent_work_id\":\"work\"}",
+        "{\"id\":\"session\",\"origin_workspace_root\":\"/tmp/origin\",\"workspace_root\":\"/tmp/current\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"preferences\":{\"model\":\"test/model\",\"effort\":\"auto\"},\"history\":[],\"total_input_tokens\":0,\"total_output_tokens\":0,\"last_subagent_work_id\":\"work\",\"context_history_start\":0}",
         "",
         "{}",
         "{\"last_subagent_work_id\":null}",
@@ -6430,8 +6359,6 @@ test "a recovery checkpoint saved with the old system_resumed cause loads as a l
             .provider = .gateway,
             .model = @constCast("zai/glm-5.2"),
             .effort = .auto,
-            .fast_mode = false,
-            .ultrafast_mode = false,
         },
         .history = &.{},
         .total_input_tokens = 0,
@@ -6448,10 +6375,6 @@ test "a recovery checkpoint saved with the old system_resumed cause loads as a l
                 .model = @constCast("zai/glm-5.2"),
                 .credential_source = .ai_gateway_api_key,
             },
-            .requested_fast_mode = false,
-            .fast_mode = false,
-            .requested_ultrafast_mode = false,
-            .ultrafast_mode = false,
             .max_provider_attempts = 10,
             .consumed_provider_attempts = 1,
             .outstanding_reservation = false,
@@ -6518,8 +6441,6 @@ test "recovery checkpoint image and tool source refs round trip with independent
         .cause = .response_interrupted,
         .action = .continuing_response,
         .authority = .{ .provider = .gateway, .model = @constCast("test/model") },
-        .requested_fast_mode = false,
-        .fast_mode = false,
         .max_provider_attempts = 3,
         .consumed_provider_attempts = 1,
     };
@@ -6593,7 +6514,7 @@ test "ultrafast durable preference requires a bool when present" {
     var parsed = try std.json.parseFromSlice(
         std.json.Value,
         alloc,
-        "{\"provider\":\"gateway\",\"model\":\"test/model\",\"effort\":\"auto\",\"fast_mode\":false,\"ultrafast_mode\":\"true\"}",
+        "{\"provider\":\"gateway\",\"model\":\"test/model\",\"effort\":\"auto\",\"ultrafast_mode\":\"true\"}",
         .{},
     );
     defer parsed.deinit();

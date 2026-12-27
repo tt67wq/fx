@@ -61,7 +61,7 @@ pub fn formatOldYolo(alloc: Allocator, workspace: ?[]const u8, display_path: []c
     return out.toOwnedSlice();
 }
 
-/// `unknown setting fast_mdoe (did you mean fast_mode?)`, for a key typed on
+/// `unknown setting show_thikning (did you mean show_thinking?)`, for a key typed on
 /// the command line. Caller owns the result.
 pub fn formatUnknownPath(alloc: Allocator, part: settings_keys.UnknownPart) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
@@ -94,9 +94,9 @@ test "unknown settings name the file, the workspace, and the closest key" {
     const alloc = std.testing.allocator;
     const cases = [_]struct { key: settings_keys.UnknownKey, file: []const u8, expected: []const u8 }{
         .{
-            .key = .{ .name = "fast_mdoe", .known = &.{ "fast_mode", "model" } },
+            .key = .{ .name = "show_thikning", .known = &.{ "show_thinking", "model" } },
             .file = "~/.fx/settings.json",
-            .expected = "unknown setting fast_mdoe in ~/.fx/settings.json (did you mean fast_mode?)",
+            .expected = "unknown setting show_thikning in ~/.fx/settings.json (did you mean show_thinking?)",
         },
         .{
             .key = .{ .name = "contxt", .parent = "statusLine", .workspace = "/w", .known = &.{ "context", "session" } },
@@ -139,10 +139,10 @@ test "an older setting name or a saved yolo names the release that drops it" {
 test "a mistyped key on the command line gets the closest known key" {
     const alloc = std.testing.allocator;
     const cases = [_]struct { path: []const u8, expected: []const u8 }{
-        .{ .path = "fast_mdoe", .expected = "unknown setting fast_mdoe (did you mean fast_mode?)" },
+        .{ .path = "show_thikning", .expected = "unknown setting show_thikning (did you mean show_thinking?)" },
         .{ .path = "status_line.sesion", .expected = "unknown setting status_line.sesion (did you mean status_line.session?)" },
         .{ .path = "statusLine.sesion", .expected = "unknown setting status_line.sesion (did you mean status_line.session?)" },
-        .{ .path = "fast_mode.on", .expected = "unknown setting fast_mode.on" },
+        .{ .path = "show_thinking.on", .expected = "unknown setting show_thinking.on" },
     };
     for (cases) |case| {
         const message = try formatUnknownPath(alloc, settings_keys.unknownPart(case.path).?);

@@ -571,11 +571,10 @@ pub const Result = union(enum) {
     }
 };
 
-test "owned stream result copies preserve service tier metadata" {
+test "owned stream result copies preserve generation metadata" {
     const source = Result{ .completed = .{
         .completion = .{
             .content = "answer",
-            .service_tier = .ultrafast,
             .tool_calls = &.{.{
                 .id = "call_1",
                 .name = "read_file",
@@ -600,7 +599,6 @@ test "owned stream result copies preserve service tier metadata" {
             defer copied.deinit(alloc);
             const completion = copied.completed.completion;
             try std.testing.expectEqualStrings("answer", completion.content.?);
-            try std.testing.expectEqual(types.ProviderServiceTier.ultrafast, completion.service_tier.?);
             try std.testing.expectEqualStrings("gen_1", completion.generation_id.?);
             try std.testing.expectEqualStrings("detail", completion.provider_failure_detail.?);
             try std.testing.expectEqualStrings("[]", completion.provider_state_json.?);

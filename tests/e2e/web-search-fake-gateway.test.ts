@@ -44,7 +44,6 @@ type ModelCatalogFixture = {
   type: "language";
   tags: string[];
   reasoning_options?: Array<{ type: string; values?: string[] }>;
-  fast_options?: Array<{ type: string }>;
 };
 
 function sse(events: object[], done = true) {
@@ -743,17 +742,16 @@ describe("web_search Gateway fixture", () => {
   );
 
   test(
-    "fx ask preserves the exact GLM model while sending declared Fast",
+    "fx ask preserves the exact GLM model with retired fast keys ignored",
     async () => {
       const root = createIsolatedRoot("allow", {
         model: "zai/glm-5.2",
         fast_mode: true,
       });
-      const gateway = startFakeGateway([outerText("GLM fast selected")], {
+      const gateway = startFakeGateway([outerText("GLM identity selected")], {
         id: "zai/glm-5.2",
         type: "language",
         tags: ["tool-use"],
-        fast_options: [{ type: "toggle" }],
       });
       try {
         const result = await runFx(
@@ -773,9 +771,7 @@ describe("web_search Gateway fixture", () => {
         );
         const request = JSON.parse(gateway.requests[0].body);
         expect(request).not.toHaveProperty("fast");
-        expect(request).toMatchObject({
-          providerOptions: { gateway: { speed: "fast" } },
-        });
+        expect(request.providerOptions?.gateway).toEqual({ caching: "auto" });
       } finally {
         gateway.stop();
         rmSync(root.root, { recursive: true, force: true });

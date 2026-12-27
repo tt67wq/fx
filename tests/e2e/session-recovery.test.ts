@@ -335,7 +335,7 @@ function legacyGatewayEnv(
 ) {
   return {
     ...gatewayEnv(fixture, gateway), FX_MODEL: undefined, FX_EFFORT: undefined,
-    FX_FAST_MODE: undefined, FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
+    FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
     FX_TRACE_LOG: join(fixture.root, "legacy.trace.log"), FX_TRACE_SCOPES: "tool,session,agent",
   };
 }
@@ -372,9 +372,8 @@ async function expectLegacyConverted(home: string, id: string) {
 
 function expectLegacyRequest(request: { body: string; headers: Headers }) {
   expect(request.headers.get("ai-language-model-id")).toBe(FAKE_GATEWAY_MODEL);
-  expect(JSON.parse(request.body)).toMatchObject({
-    reasoning: "high", providerOptions: { gateway: { speed: "fast" } },
-  });
+  expect(JSON.parse(request.body)).toMatchObject({ reasoning: "high" });
+  expect(JSON.parse(request.body)).not.toHaveProperty("fast");
   expect(request.body).toContain(LEGACY_ANSWER);
   expect(request.body).toContain(LEGACY_TOOL_EVIDENCE);
   expect(request.body.split(LEGACY_PARTIAL)).toHaveLength(2);

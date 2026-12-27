@@ -204,9 +204,7 @@ fn durablePreferencesEqual(
 ) bool {
     return std.mem.eql(u8, left.model, right.model) and
         left.provider.same_authority(right.provider) and
-        left.effort.eql(right.effort) and
-        left.fast_mode == right.fast_mode and
-        left.ultrafast_mode == right.ultrafast_mode;
+        left.effort.eql(right.effort);
 }
 
 pub fn encodeCheckpoint(alloc: Allocator, checkpoint: Checkpoint) ![]u8 {
@@ -484,7 +482,6 @@ test "checkpoint decode semantic validation failure frees owned fields once" {
         .preferences = .{
             .model = @constCast("model-a"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = @constCast(&.{}),
         .total_input_tokens = 3,
@@ -523,7 +520,6 @@ test "checkpoint validation rejects stale corrupt and non-semantic boundaries" {
         .preferences = .{
             .model = @constCast("model-a"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = @constCast(&.{}),
         .total_input_tokens = 3,
@@ -626,7 +622,6 @@ fn testManifest() Manifest {
         .preferences = .{
             .model = @constCast("model-a"),
             .effort = types.ReasoningEffort.literal("medium"),
-            .fast_mode = true,
         },
     };
 }

@@ -1091,25 +1091,15 @@ pub fn turnPreferencesForDurable(
         .provider = preferences.provider,
         .model = preferences.model,
         .effort = preferences.effort,
-        .ultrafast_mode = preferences.ultrafast_mode,
     };
 }
 
-test "resumed child turn preferences preserve explicit ultrafast disable" {
-    const enabled = turnPreferencesForDurable(.{
+test "resumed child turn preferences keep the durable effort" {
+    const resumed = turnPreferencesForDurable(.{
         .model = @constCast("child"),
-        .effort = .auto,
-        .fast_mode = false,
-        .ultrafast_mode = true,
+        .effort = types.ReasoningEffort.literal("high"),
     });
-    const disabled = turnPreferencesForDurable(.{
-        .model = @constCast("child"),
-        .effort = .auto,
-        .fast_mode = false,
-        .ultrafast_mode = false,
-    });
-    try std.testing.expect(enabled.ultrafast_mode);
-    try std.testing.expect(!disabled.ultrafast_mode);
+    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), resumed.effort);
 }
 
 fn fallbackOutcome(alloc: Allocator, work_id: []const u8, outcome: child_state.Outcome) OneOutcome {

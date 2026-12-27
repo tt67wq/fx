@@ -861,19 +861,7 @@ pub fn Bindings(comptime App: type) type {
         fn agentResolveModelCapabilities(ctx: *anyopaque, _: Allocator, model: []const u8) model_capabilities.ResolveError!model_capabilities.Capabilities {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
-            if (comptime runtime_profile.allows(App, .cooperative_agent)) {
-                const settings = agent.worker.effectiveAgentTurnSettings();
-                if (settings.fast_mode or settings.ultrafast_mode) {
-                    if (agent.worker.isCancelRequested()) return error.Cancelled;
-                    app.ensureModelCache();
-                    // A host abort can settle the fetch before queued input reaches the worker.
-                    app.cooperativeTransportPulse(agent) catch |err| {
-                        debug_trace.logf("gateway", "model catalog transport pulse failed err={s}", .{@errorName(err)});
-                        return error.Cancelled;
-                    };
-                    if (agent.worker.isCancelRequested()) return error.Cancelled;
-                }
-            }
+            if (comptime runtime_profile.allows(App, .cooperative_agent)) {}
             if (comptime @hasDecl(App, "resolveModelCapabilitiesForRequest")) {
                 return app.resolveModelCapabilitiesForRequest(agent, model);
             }
@@ -2384,8 +2372,7 @@ test "cooperative speed capability resolution uses active request settings and h
         pub fn resolveModelCapabilitiesForRequest(self: *@This(), _: anytype, _: []const u8) model_capabilities.ResolveError!model_capabilities.Capabilities {
             self.resolutions += 1;
             return .{
-                .supports_fast_mode = self.eligible and self.warmups > 0,
-                .supports_ultrafast_mode = self.eligible and self.warmups > 0,
+                .supports_vision = self.eligible and self.warmups > 0,
             };
         }
 
@@ -2394,8 +2381,6 @@ test "cooperative speed capability resolution uses active request settings and h
         }
     };
     const Case = struct {
-        fast: bool = false,
-        configured: bool = false,
         active: ?bool = null,
         eligible: bool = true,
         cancel_before: bool = false,
@@ -2406,28 +2391,14 @@ test "cooperative speed capability resolution uses active request settings and h
     };
     for ([_]Case{
         .{},
-        .{ .configured = true, .active = false },
         .{ .active = true, .warmups = 1 },
-        .{ .configured = true, .warmups = 1, .eligible = false },
         .{ .active = true, .cancel_before = true, .cancelled = true },
         .{ .active = true, .cancel_on_pulse = true, .warmups = 1, .cancelled = true },
         .{ .active = true, .fail_pulse = true, .warmups = 1, .cancelled = true },
-        .{ .fast = true },
-        .{ .fast = true, .configured = true, .active = false },
-        .{ .fast = true, .active = true, .warmups = 1 },
-        .{ .fast = true, .configured = true, .warmups = 1, .eligible = false },
-        .{ .fast = true, .active = true, .cancel_before = true, .cancelled = true },
-        .{ .fast = true, .active = true, .cancel_on_pulse = true, .warmups = 1, .cancelled = true },
-        .{ .fast = true, .active = true, .fail_pulse = true, .warmups = 1, .cancelled = true },
     }) |case| {
         var app: App = .{ .eligible = case.eligible, .cancel_on_pulse = case.cancel_on_pulse, .fail_pulse = case.fail_pulse };
         defer app.agent().worker.deinit(std.testing.allocator);
-        app.agent().worker.agent_turn_settings.fast_mode = case.fast and case.configured;
-        app.agent().worker.agent_turn_settings.ultrafast_mode = !case.fast and case.configured;
-        if (case.active) |active| app.agent().worker.setActiveAgentTurnSettings(.{
-            .fast_mode = case.fast and active,
-            .ultrafast_mode = !case.fast and active,
-        });
+        if (case.active != null) app.agent().worker.setActiveAgentTurnSettings(.{});
         if (case.cancel_before) app.agent().worker.requestCancel();
         const resolver = Bindings(App).modelCapabilityResolver((&app).agent());
         if (case.cancelled) {
@@ -2436,10 +2407,7 @@ test "cooperative speed capability resolution uses active request settings and h
         } else {
             const capabilities = try resolver.resolve(std.testing.allocator, "openai/test");
             try std.testing.expectEqual(@as(usize, 1), app.resolutions);
-            try std.testing.expectEqual(case.eligible and case.warmups > 0, capabilities.supports_fast_mode);
-            if (!case.fast and case.configured and !case.eligible) {
-                try std.testing.expectError(error.UltrafastUnavailable, model_capabilities.resolveUltrafastProviderOptions(capabilities, .gateway, "openai/test", .auto, false, true));
-            }
+            try std.testing.expectEqual(case.eligible and case.warmups > 0, capabilities.supports_vision);
         }
         try std.testing.expectEqual(case.warmups, app.warmups);
         try std.testing.expectEqual(case.warmups, app.pulses);

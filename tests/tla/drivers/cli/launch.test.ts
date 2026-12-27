@@ -52,7 +52,8 @@ function fixture(s: Scenario): Fixture {
   const workspace = join(root, "workspace");
   mkdirSync(join(home, ".fx"), { recursive: true, mode: 0o700 });
   mkdirSync(workspace, { recursive: true });
-  writeFileSync(join(home, ".fx/settings.json"), JSON.stringify({ auto_upgrade: false, model: CONFIGURED }));
+  // Retired speed keys must load silently and never reach a request.
+  writeFileSync(join(home, ".fx/settings.json"), JSON.stringify({ auto_upgrade: false, model: CONFIGURED, fast_mode: true, ultrafast_mode: true }));
   const catalogRequests: Fixture["catalogRequests"] = [];
   const rejectedModels: string[] = [];
   let served = false;
@@ -240,8 +241,8 @@ test("bridge rejects tampered and empty evidence", async () => {
   const list = await observations();
   const conforming = (await verdict("current")).verdict === "ACCEPTED" ? "current" : "proposed";
   const tampered = list.map(item => ({ ...item, req: { ...item.req } }));
-  const target = tampered.find(item => item.req.present)!;
-  target.req.wireFast = !target.req.wireFast;
+  const target = tampered.find(item => item.req.present && item.req.wireEffort === "none")!;
+  target.req.wireEffort = "supported";
   const result = await checkTrace(tampered, conforming, reports);
   assert.equal(result.verdict, "REJECTED", `tampered evidence for ${target.id} was ${result.verdict}`);
   assert.equal(result.firstMismatch, target.id);

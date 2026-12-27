@@ -842,8 +842,6 @@ pub const PreferencesChanged = struct {
     provider: ?model_provider.ProviderId = null,
     model: ?[]u8 = null,
     effort: ?types.ReasoningEffort = null,
-    fast_mode: ?bool = null,
-    ultrafast_mode: ?bool = null,
 
     fn deinit(self: *PreferencesChanged, alloc: Allocator) void {
         if (self.model) |model| alloc.free(model);
@@ -1503,8 +1501,6 @@ fn applyDelta(
             if (payload.provider) |provider| proposed.preferences.provider = provider;
             if (payload.model) |model| proposed.preferences.model = model;
             if (payload.effort) |effort| proposed.preferences.effort = effort;
-            if (payload.fast_mode) |fast_mode| proposed.preferences.fast_mode = fast_mode;
-            if (payload.ultrafast_mode) |ultrafast_mode| proposed.preferences.ultrafast_mode = ultrafast_mode;
             proposed.updated_at_ms = envelope.timestamp_ms;
             try session_codec.validateState(proposed);
             const model_copy = if (payload.model) |model|
@@ -1517,8 +1513,6 @@ fn applyDelta(
             }
             if (payload.provider) |provider| current.preferences.provider = provider;
             if (payload.effort) |effort| current.preferences.effort = effort;
-            if (payload.fast_mode) |fast_mode| current.preferences.fast_mode = fast_mode;
-            if (payload.ultrafast_mode) |ultrafast_mode| current.preferences.ultrafast_mode = ultrafast_mode;
             current.updated_at_ms = envelope.timestamp_ms;
         },
         .workspace_rebound => |payload| {
@@ -1619,7 +1613,7 @@ fn validateEnvelope(envelope: Envelope) !void {
             try session_codec.validateState(state);
         },
         .preferences_changed => |payload| {
-            if (payload.provider == null and payload.model == null and payload.effort == null and payload.fast_mode == null and payload.ultrafast_mode == null) {
+            if (payload.provider == null and payload.model == null and payload.effort == null) {
                 return error.InvalidEventFrame;
             }
             if (payload.model) |model| {
@@ -1633,7 +1627,6 @@ fn validateEnvelope(envelope: Envelope) !void {
                     .preferences = .{
                         .model = model,
                         .effort = .auto,
-                        .fast_mode = false,
                     },
                     .history = &.{},
                     .total_input_tokens = 0,
@@ -1663,7 +1656,6 @@ fn validateEnvelope(envelope: Envelope) !void {
                 .preferences = .{
                     .model = @constCast("test/model"),
                     .effort = .auto,
-                    .fast_mode = false,
                 },
                 .history = &.{},
                 .total_input_tokens = 0,
@@ -1731,15 +1723,6 @@ fn writePayload(writer: *std.Io.Writer, event: Event) !void {
                 try writer.writeAll("\"effort\":");
                 try writeJsonString(writer, effort.label());
                 wrote = true;
-            }
-            if (payload.fast_mode) |fast_mode| {
-                if (wrote) try writer.writeByte(',');
-                try writer.print("\"fast_mode\":{s}", .{if (fast_mode) "true" else "false"});
-                wrote = true;
-            }
-            if (payload.ultrafast_mode) |ultrafast_mode| {
-                if (wrote) try writer.writeByte(',');
-                try writer.print("\"ultrafast_mode\":{s}", .{if (ultrafast_mode) "true" else "false"});
             }
             try writer.writeByte('}');
         },
@@ -1869,14 +1852,14 @@ fn parsePayload(alloc: Allocator, kind: Kind, value: std.json.Value) !Event {
                     return error.InvalidEventFrame
             else
                 null;
-            const fast_mode = if (object.get("fast_mode")) |_| try requireBool(object, "fast_mode") else null;
-            const ultrafast_mode = if (object.get("ultrafast_mode")) |_| try requireBool(object, "ultrafast_mode") else null;
+            // Retired Fast keys from older logs: validated, then ignored.
+            for ([_][]const u8{ "fast_mode", "ultrafast_mode" }) |key| {
+                if (object.get(key)) |_| _ = try requireBool(object, key);
+            }
             break :blk .{ .preferences_changed = .{
                 .provider = provider,
                 .model = model,
                 .effort = effort,
-                .fast_mode = fast_mode,
-                .ultrafast_mode = ultrafast_mode,
             } };
         },
         .workspace_rebound => blk: {
@@ -2050,12 +2033,6 @@ fn writePreferences(
     try writeJsonString(writer, preferences.model);
     try writer.writeAll(",\"effort\":");
     try writeJsonString(writer, preferences.effort.label());
-    try writer.print(",\"fast_mode\":{s}", .{
-        if (preferences.fast_mode) "true" else "false",
-    });
-    if (preferences.ultrafast_mode) {
-        try writer.writeAll(",\"ultrafast_mode\":true");
-    }
     try writer.writeAll(",\"provider\":");
     try std.json.Stringify.value(preferences.provider, .{}, writer);
     try writer.writeByte('}');
@@ -2193,7 +2170,6 @@ test "event frame codec is deterministic and validates contiguous sequence and g
             .preferences = .{
                 .model = @constCast("openai/gpt-test"),
                 .effort = types.ReasoningEffort.literal("medium"),
-                .fast_mode = false,
             },
             .subagent_child = true,
         } },
@@ -2285,7 +2261,7 @@ test "event frame cap is inclusive of the required newline" {
         .seq = 1,
         .event_id = identifier(0x20),
         .timestamp_ms = 1,
-        .event = .{ .preferences_changed = .{ .fast_mode = true } },
+        .event = .{ .preferences_changed = .{ .effort = types.ReasoningEffort.literal("high") } },
     };
     const encoded = try encodeLegacyFixtureFrame(alloc, frame);
     defer alloc.free(encoded);
@@ -2324,7 +2300,6 @@ test "semantic reducer uses event timestamps and enforces immutable identity" {
                 .preferences = .{
                     .model = @constCast("model-a"),
                     .effort = .auto,
-                    .fast_mode = false,
                 },
             } },
         },
@@ -2333,7 +2308,7 @@ test "semantic reducer uses event timestamps and enforces immutable identity" {
             .seq = 2,
             .event_id = identifier(0x52),
             .timestamp_ms = 90,
-            .event = .{ .preferences_changed = .{ .fast_mode = true } },
+            .event = .{ .preferences_changed = .{ .effort = types.ReasoningEffort.literal("high") } },
         },
         .{
             .log_generation = generation,
@@ -2361,7 +2336,7 @@ test "semantic reducer uses event timestamps and enforces immutable identity" {
     try std.testing.expectEqual(@as(i64, 80), reduced.state.updated_at_ms);
     try std.testing.expectEqualStrings("/tmp/origin", reduced.state.origin_workspace_root);
     try std.testing.expectEqualStrings("/tmp/b", reduced.state.workspace_root);
-    try std.testing.expect(reduced.state.preferences.fast_mode);
+    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), reduced.state.preferences.effort);
 
     var bad = frames[2];
     bad.event.workspace_rebound.previous_workspace_root = @constCast("/tmp/not-current");
@@ -2392,7 +2367,6 @@ test "semantic reducer resumes a contiguous suffix from owned state" {
         .preferences = .{
             .model = @constCast("model-a"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = @constCast(&.{}),
         .total_input_tokens = 1,
@@ -2403,7 +2377,7 @@ test "semantic reducer resumes a contiguous suffix from owned state" {
         .seq = 5,
         .event_id = identifier(0x82),
         .timestamp_ms = 30,
-        .event = .{ .preferences_changed = .{ .fast_mode = true } },
+        .event = .{ .preferences_changed = .{ .effort = types.ReasoningEffort.literal("high") } },
     };
     const line = try encodeLegacyFixtureFrame(alloc, envelope);
     defer alloc.free(line);
@@ -2417,7 +2391,7 @@ test "semantic reducer resumes a contiguous suffix from owned state" {
     );
     defer reduced.deinit(alloc);
     try std.testing.expect(reduced.truncate_from == null);
-    try std.testing.expect(reduced.state.preferences.fast_mode);
+    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), reduced.state.preferences.effort);
     try std.testing.expectEqual(@as(i64, 30), reduced.state.updated_at_ms);
     try std.testing.expectEqual(@as(u64, line.len), reduced.bytes_consumed);
     const through = reduced.through orelse return error.TestExpectedEqual;
@@ -2624,7 +2598,6 @@ test "single event application validates boundaries for every semantic event kin
             .event = .{ .preferences_changed = .{
                 .model = @constCast("model-b"),
                 .effort = types.ReasoningEffort.literal("high"),
-                .fast_mode = true,
             } },
         },
         .{
@@ -2686,7 +2659,6 @@ test "single event application validates boundaries for every semantic event kin
 
     try std.testing.expectEqualStrings("model-b", state.preferences.model);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), state.preferences.effort);
-    try std.testing.expect(state.preferences.fast_mode);
     try std.testing.expectEqualStrings("/tmp/next", state.workspace_root);
     try std.testing.expectEqual(@as(i64, 23), state.updated_at_ms);
 }
@@ -2702,7 +2674,6 @@ fn singleEventTestState(id: []const u8) session_codec.DurableSessionState {
         .preferences = .{
             .model = @constCast("model-a"),
             .effort = .auto,
-            .fast_mode = false,
         },
         .history = @constCast(&.{}),
         .total_input_tokens = 1,
@@ -2722,7 +2693,6 @@ test "semantic reducer releases owned state when the reduction start is invalid"
         .preferences = .{
             .model = @constCast("model-a"),
             .effort = types.ReasoningEffort.literal("low"),
-            .fast_mode = false,
         },
         .history = @constCast(&.{}),
         .total_input_tokens = 1,
@@ -2759,7 +2729,6 @@ test "replay associates each committed work ID with its exact user turn" {
             .preferences = .{
                 .model = @constCast("test/model"),
                 .effort = .auto,
-                .fast_mode = false,
             },
         } },
     });
@@ -2903,7 +2872,6 @@ fn checkHistoryProvenanceReplayAllocationFailures(alloc: Allocator) !void {
             .preferences = .{
                 .model = @constCast("test/model"),
                 .effort = .auto,
-                .fast_mode = false,
             },
         } },
     });
@@ -3032,7 +3000,6 @@ test "recovery checkpoint events replace and clear deterministically" {
             .preferences = .{
                 .model = @constCast("test/model"),
                 .effort = types.ReasoningEffort.literal("medium"),
-                .fast_mode = false,
             },
         } },
     });
@@ -3044,8 +3011,6 @@ test "recovery checkpoint events replace and clear deterministically" {
         .cause = .network_interrupted,
         .action = .continuing_response,
         .authority = .{ .provider = .gateway, .model = @constCast("test/model") },
-        .requested_fast_mode = false,
-        .fast_mode = false,
         .max_provider_attempts = 10,
         .consumed_provider_attempts = 2,
     };
@@ -3229,7 +3194,7 @@ test "journal cancellation provenance survives reduction and durable checkpoint 
                 .origin_workspace_root = @constCast("/tmp/workspace"),
                 .workspace_root = @constCast("/tmp/workspace"),
                 .conversation_language = .literal("en"),
-                .preferences = .{ .model = @constCast("test/model"), .effort = .auto, .fast_mode = false },
+                .preferences = .{ .model = @constCast("test/model"), .effort = .auto },
             } },
         });
         defer alloc.free(started);

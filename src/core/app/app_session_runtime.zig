@@ -401,15 +401,11 @@ pub const SessionPreferencePatch = struct {
     provider: ?model_provider.ProviderId = null,
     model: ?[]const u8 = null,
     effort: ?types.ReasoningEffort = null,
-    fast_mode: ?bool = null,
-    ultrafast_mode: ?bool = null,
 
     pub fn userSettingsPatch(self: SessionPreferencePatch) config_runtime.UserSettingsPatch {
         var patch = config_runtime.UserSettingsPatch{
             .provider = self.provider,
             .effort = self.effort,
-            .fast_mode = self.fast_mode,
-            .ultrafast_mode = self.ultrafast_mode,
         };
         if (self.model) |model| patch.model_preference = .{
             .provider = self.provider orelse .gateway,
@@ -487,12 +483,7 @@ pub fn Runtime(comptime App: type) type {
             model_source: config_runtime.ModelSource,
             selected_model: []const u8,
             effort: types.ReasoningEffort,
-            fast_mode: bool,
-            fast_mode_model_bound: bool,
-            configured_ultrafast_mode: bool,
-            ultrafast_process_override: ?bool,
             effort_process_override: ?types.ReasoningEffort,
-            fast_process_override: ?bool,
             provider_process_override: ?model_provider.ProviderId,
         ) !void {
             try replacePreferences(
@@ -502,8 +493,6 @@ pub fn Runtime(comptime App: type) type {
                     .provider = provider,
                     .model = @constCast(configured_model),
                     .effort = effort,
-                    .fast_mode = fast_mode,
-                    .ultrafast_mode = configured_ultrafast_mode,
                 },
             );
             try replacePreferences(
@@ -511,7 +500,6 @@ pub fn Runtime(comptime App: type) type {
                 &agent.session_persistence.session_preferences,
                 agent.session_persistence.workspace_preferences.?,
             );
-            agent.session_persistence.fast_mode_model_bound = fast_mode_model_bound;
             if (agent.session_persistence.process_model_override) |model| {
                 app.alloc.free(model);
                 agent.session_persistence.process_model_override = null;
@@ -521,8 +509,6 @@ pub fn Runtime(comptime App: type) type {
                     try app.alloc.dupe(u8, selected_model);
             }
             agent.session_persistence.process_effort_override = effort_process_override;
-            agent.session_persistence.process_fast_override = fast_process_override;
-            agent.session_persistence.process_ultrafast_override = ultrafast_process_override;
             agent.session_persistence.process_provider_override = provider_process_override;
             // A provider override must pin the resolved model too, or a resume
             // would restore the session's model from a different provider.
@@ -1311,12 +1297,6 @@ pub fn Runtime(comptime App: type) type {
                 state.preferences,
             );
             agent.effort = state.preferences.effort;
-            // Its own fast mode from its saved preferences, which started from
-            // main's. The child is in context, so this is its own slot.
-            if (comptime @hasField(App, "fast_mode")) {
-                app.fast_mode = state.preferences.fast_mode;
-                agent.worker.syncQueuedPromptFastMode(state.preferences.fast_mode);
-            }
             agents.storeTotal(&agent.total_input_tokens, state.total_input_tokens);
             agents.storeTotal(&agent.total_output_tokens, state.total_output_tokens);
             agents.storeTotal(&agent.total_web_search_requests, 0);
@@ -2046,10 +2026,6 @@ pub fn Runtime(comptime App: type) type {
             applySessionPreferencePatch(app, agent, patch) catch |err| {
                 result.session_error = err;
             };
-            if (patch.model != null or patch.fast_mode != null) {
-                agent.session_persistence.fast_mode_model_bound =
-                    patch.model != null and patch.fast_mode != null;
-            }
 
             var settings_attempt = config_runtime.attemptUserPreferences(
                 app.alloc,
@@ -4537,11 +4513,6 @@ pub fn Runtime(comptime App: type) type {
             agent: *AppAgent,
             preferences: session_codec.DurableSessionPreferences,
         ) !void {
-            const fast_mode_model_bound = restoredFastModeModelBound(
-                agent.session_persistence.fast_mode_model_bound,
-                agent.session_persistence.workspace_preferences,
-                preferences,
-            );
             if (agent.session_persistence.process_provider_override) |override_provider| {
                 // --provider pins the provider for this resumed launch; the
                 // resolved model arrives through process_model_override below.
@@ -4564,27 +4535,11 @@ pub fn Runtime(comptime App: type) type {
                 std.heap.c_allocator,
                 provider_runtime.modelOf(app, agent),
             );
-            // Launch flags (fx --effort/--fast) win over the resumed session's
+            // Launch flags (fx --effort) win over the resumed session's
             // stored preferences for this launch, without rewriting them.
             const effective_effort = agent.session_persistence.process_effort_override orelse preferences.effort;
-            const effective_fast_mode = agent.session_persistence.process_fast_override orelse preferences.fast_mode;
-            const effective_ultrafast_mode = resolveUltrafastMode(
-                preferences.ultrafast_mode,
-                agent.session_persistence.process_ultrafast_override,
-            );
             agent.effort = effective_effort;
-            app.fast_mode = effective_fast_mode;
-            agent.session_persistence.fast_mode_model_bound = if (agent.session_persistence.process_fast_override != null)
-                effective_fast_mode
-            else
-                fast_mode_model_bound;
             agent.worker.syncQueuedPromptEffort(effective_effort);
-            agent.worker.syncQueuedPromptFastMode(effective_fast_mode);
-            agent.worker.syncQueuedPromptUltrafastMode(effective_ultrafast_mode);
-        }
-
-        pub fn fastModeModelBound(_: *const App, agent: *const AppAgent) bool {
-            return agent.session_persistence.fast_mode_model_bound;
         }
 
         fn applySessionPreferencePatch(
@@ -4641,50 +4596,6 @@ fn replacePreferences(
     target.* = replacement;
 }
 
-fn resolveUltrafastMode(preference: bool, process_override: ?bool) bool {
-    return process_override orelse preference;
-}
-
-fn restoredFastModeModelBound(
-    current_bound: bool,
-    configured: ?session_codec.DurableSessionPreferences,
-    restored: session_codec.DurableSessionPreferences,
-) bool {
-    if (!current_bound) return false;
-    const current = configured orelse return false;
-    return current.provider.same_authority(restored.provider) and
-        std.mem.eql(u8, current.model, restored.model) and
-        current.fast_mode == restored.fast_mode;
-}
-
-test "restored fast mode remains bound only for the configured model selection" {
-    const configured = session_codec.DurableSessionPreferences{
-        .model = @constCast("provider/model"),
-        .effort = .auto,
-        .fast_mode = true,
-    };
-    const matching = session_codec.DurableSessionPreferences{
-        .model = @constCast("provider/model"),
-        .effort = types.ReasoningEffort.literal("high"),
-        .fast_mode = true,
-    };
-    const different_model = session_codec.DurableSessionPreferences{
-        .model = @constCast("provider/other"),
-        .effort = .auto,
-        .fast_mode = true,
-    };
-    const different_fast_mode = session_codec.DurableSessionPreferences{
-        .model = @constCast("provider/model"),
-        .effort = .auto,
-        .fast_mode = false,
-    };
-
-    try std.testing.expect(restoredFastModeModelBound(true, configured, matching));
-    try std.testing.expect(!restoredFastModeModelBound(false, configured, matching));
-    try std.testing.expect(!restoredFastModeModelBound(true, configured, different_model));
-    try std.testing.expect(!restoredFastModeModelBound(true, configured, different_fast_mode));
-}
-
 fn applyPreferencePatch(
     alloc: Allocator,
     target: *?session_codec.DurableSessionPreferences,
@@ -4698,8 +4609,6 @@ fn applyPreferencePatch(
         current.model = replacement;
     }
     if (patch.effort) |effort| current.effort = effort;
-    if (patch.fast_mode) |fast_mode| current.fast_mode = fast_mode;
-    if (patch.ultrafast_mode) |ultrafast_mode| current.ultrafast_mode = ultrafast_mode;
     target.* = current;
 }
 
@@ -4855,8 +4764,6 @@ test "session transition retirement preserves a newer compaction snapshot race" 
 const FakeWorker = struct {
     model: std.ArrayList(u8) = .empty,
     effort: types.ReasoningEffort = .auto,
-    fast_mode: bool = false,
-    ultrafast_mode: bool = false,
     cancel_requested: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     fn deinit(self: *FakeWorker, alloc: Allocator) void {
@@ -4887,14 +4794,6 @@ const FakeWorker = struct {
         effort: types.ReasoningEffort,
     ) void {
         self.effort = effort;
-    }
-
-    fn syncQueuedPromptFastMode(self: *FakeWorker, fast_mode: bool) void {
-        self.fast_mode = fast_mode;
-    }
-
-    fn syncQueuedPromptUltrafastMode(self: *FakeWorker, ultrafast_mode: bool) void {
-        self.ultrafast_mode = ultrafast_mode;
     }
 };
 
@@ -4961,7 +4860,6 @@ const TestApp = struct {
     requested_resume: ?TestResumeTarget = null,
     terminal: shell_runtime.TerminalState = .{},
     selected_model: std.ArrayList(u8) = .empty,
-    fast_mode: bool = false,
     notices: std.ArrayList([]u8) = .empty,
     cards: std.ArrayList(PromptCard) = .empty,
     transcript: std.ArrayList(u8) = .empty,
@@ -5399,7 +5297,7 @@ fn writeSessionFixture(app: *TestApp, history: []const types.HistoryTurn) ![]u8 
     const v2 = app.agent().session_persistence.v2.?;
     for (history) |turn| try v2.commitTurn(turn, session_runtime.ConversationLanguage.literal("en"));
     var model = "saved/model".*;
-    try v2.setPreferences(.{ .model = &model, .effort = types.ReasoningEffort.literal("medium"), .fast_mode = false });
+    try v2.setPreferences(.{ .model = &model, .effort = types.ReasoningEffort.literal("medium") });
     const id = try app.alloc.dupe(u8, v2.id());
     Runtime(TestApp).closeWritableSession(app, app.agent());
     return id;
@@ -5489,44 +5387,6 @@ test "a fresh session clears usage counters without a durable store" {
     try std.testing.expectEqual(@as(u64, 0), app.agent().total_input_tokens);
     try std.testing.expectEqual(@as(u64, 0), app.agent().total_output_tokens);
     try std.testing.expectEqual(@as(u64, 0), app.agent().total_web_search_requests);
-}
-
-test "v2 ultrafast resume applies process overrides without persisting them" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    for ([_]bool{ false, true }) |baseline| {
-        var app = try TestApp.init(alloc, paths.workspace);
-        defer app.deinit();
-        try configureTestPreferences(&app);
-        app.agent().session_persistence.workspace_preferences.?.ultrafast_mode = baseline;
-        app.agent().session_persistence.process_ultrafast_override = !baseline;
-        try Runtime(TestApp).initializePersistence(&app, (&app).agent(), true);
-        try Runtime(TestApp).beginFreshPersistedSession(&app, (&app).agent());
-        const v2 = app.agent().session_persistence.v2.?;
-        try v2.commitTurn(.{ .assistant = .{
-            .user = .{ .text = @constCast("saved request") },
-            .assistant = @constCast("saved answer"),
-        } }, types.ConversationLanguage.default());
-        const id = try alloc.dupe(u8, v2.id());
-        defer alloc.free(id);
-        const store = app.agent().session_persistence.v2_store.?;
-        Runtime(TestApp).closeWritableSession(&app, (&app).agent());
-        const resumed = try session_adapter.Session.resumeSession(alloc, store, .{ .id = id }, paths.workspace, .app);
-        try Runtime(TestApp).installResumedV2Session(&app, (&app).agent(), resumed, .session);
-        try std.testing.expectEqual(!baseline, app.agent().worker.ultrafast_mode);
-        try std.testing.expectEqual(baseline, app.agent().session_persistence.session_preferences.?.ultrafast_mode);
-        var durable = try app.agent().session_persistence.v2.?.currentPreferences(alloc);
-        defer durable.deinit(alloc);
-        try std.testing.expectEqual(baseline, durable.ultrafast_mode);
-    }
 }
 
 test "/fork waits for the turn and a prompt, then opens on the newest prompt (D58)" {
@@ -7284,7 +7144,6 @@ test "upgrade resume restores active session with the installed version notice" 
         app.agent().session_persistence.session_preferences.?.model,
     );
     try std.testing.expectEqual(types.ReasoningEffort.literal("medium"), app.agent().effort);
-    try std.testing.expect(!app.fast_mode);
 }
 
 test "upgrade resume caches the derived title for a session with usable history" {
@@ -9648,7 +9507,7 @@ fn initTitleTestSession(app: *TitleGenerationFakeApp, alloc: Allocator, root: []
     _ = try app.agent().session_persistence.adoptStore(alloc, try session_adapter.Store.openFromEnv(alloc));
     var model = "test-model".*;
     app.agent().session_persistence.v2 = try session_adapter.Session.create(alloc, app.agent().session_persistence.v2_store.?, root, .app, .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .model = &model, .effort = .auto },
         .language = .literal("en"),
         .permission_state = .{},
     });

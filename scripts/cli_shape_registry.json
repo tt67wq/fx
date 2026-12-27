@@ -229,10 +229,6 @@
       "job": "diagnostics",
       "stability": "internal"
     },
-    "FX_ULTRAFAST": {
-      "job": "setting-override",
-      "stability": "stable"
-    },
     "FX_WEB_SEARCH_BACKEND": {
       "job": "internal",
       "stability": "internal"
@@ -299,10 +295,6 @@
       "flag": "--effort",
       "setting": "effort"
     },
-    "fast": {
-      "flag": "--fast",
-      "setting": "fast_mode"
-    },
     "model": {
       "flag": "--model",
       "setting": "models",
@@ -317,11 +309,6 @@
       "flag": "--provider",
       "setting": "provider",
       "env": "FX_PROVIDER"
-    },
-    "ultrafast": {
-      "flag": "--ultrafast",
-      "setting": "ultrafast_mode",
-      "env": "FX_ULTRAFAST"
     }
   },
   "exceptions": {

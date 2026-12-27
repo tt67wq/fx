@@ -491,34 +491,19 @@ fn validatePendingToolReviewMessages(
 
 pub fn writeProviderOptions(writer: *std.Io.Writer, options: model_capabilities.ResolvedProviderOptions) !void {
     const routing = options.provider_order.len > 0;
-    if (options.ultrafast and options.provider_strict and routing) {
-        var allows_openai = false;
-        for (options.provider_order) |provider| {
-            if (std.mem.eql(u8, provider, "openai")) allows_openai = true;
-        }
-        if (!allows_openai) return error.UltrafastProviderRestricted;
-    }
-    const gateway_options = options.fast or options.ultrafast or options.prompt_caching or routing;
-    const openai_options = options.ultrafast or options.skip_cache_writes;
+    const gateway_options = options.prompt_caching or routing;
+    const openai_options = options.skip_cache_writes;
     if (!gateway_options and !openai_options and options.parallel_tool_calls == null) return;
 
     try writer.writeAll(",\"providerOptions\":{");
     if (gateway_options) {
         try writer.writeAll("\"gateway\":{");
         var needs_comma = false;
-        if (options.fast and !options.ultrafast) {
-            try writer.writeAll("\"speed\":\"fast\"");
-            needs_comma = true;
-        }
         if (options.prompt_caching) {
-            if (needs_comma) try writer.writeByte(',');
             try writer.writeAll("\"caching\":\"auto\"");
             needs_comma = true;
         }
-        if (options.ultrafast) {
-            if (needs_comma) try writer.writeByte(',');
-            try writer.writeAll("\"only\":[\"openai\"]");
-        } else if (routing) {
+        if (routing) {
             if (needs_comma) try writer.writeByte(',');
             try writer.writeAll(if (options.provider_strict) "\"only\":[" else "\"order\":[");
             for (options.provider_order, 0..) |slug, index| {
@@ -531,13 +516,7 @@ pub fn writeProviderOptions(writer: *std.Io.Writer, options: model_capabilities.
     }
     if (openai_options) {
         if (gateway_options) try writer.writeByte(',');
-        try writer.writeAll("\"openai\":{");
-        if (options.ultrafast) try writer.writeAll("\"serviceTier\":\"ultrafast\"");
-        if (options.skip_cache_writes) {
-            if (options.ultrafast) try writer.writeByte(',');
-            try writer.writeAll("\"promptCacheOptions\":{\"mode\":\"explicit\"}");
-        }
-        try writer.writeByte('}');
+        try writer.writeAll("\"openai\":{\"promptCacheOptions\":{\"mode\":\"explicit\"}}");
     }
     if (options.parallel_tool_calls) |parallel_tool_calls| {
         if (gateway_options or openai_options) try writer.writeByte(',');
@@ -556,23 +535,12 @@ test "skipping cache writes asks OpenAI for explicit caching with no breakpoints
 
     var combined: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer combined.deinit();
-    try writeProviderOptions(&combined.writer, .{ .ultrafast = true, .skip_cache_writes = true, .parallel_tool_calls = false });
+    try writeProviderOptions(&combined.writer, .{ .skip_cache_writes = true, .parallel_tool_calls = false });
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, combined.written()[",\"providerOptions\":".len..], .{});
     defer parsed.deinit();
     const openai = parsed.value.object.get("openai").?.object;
-    try std.testing.expectEqualStrings("ultrafast", openai.get("serviceTier").?.string);
     try std.testing.expectEqualStrings("explicit", openai.get("promptCacheOptions").?.object.get("mode").?.string);
     try std.testing.expect(parsed.value.object.get("xai") != null);
-}
-
-test "Ultrafast serializes only the OpenAI tier and strict OpenAI routing" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    try writeProviderOptions(&out.writer, .{ .ultrafast = true, .fast = true, .prompt_caching = true });
-    try std.testing.expect(std.mem.find(u8, out.written(), "\"openai\":{\"serviceTier\":\"ultrafast\"}") != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "\"only\":[\"openai\"]") != null);
-    try std.testing.expect(std.mem.find(u8, out.written(), "\"speed\"") == null);
-    try std.testing.expectError(error.UltrafastProviderRestricted, writeProviderOptions(&out.writer, .{ .ultrafast = true, .provider_strict = true, .provider_order = &.{"azure"} }));
 }
 
 pub fn validateToolMessageHistory(alloc: std.mem.Allocator, messages: []const ChatMessage) !void {

@@ -151,8 +151,8 @@ fn addSubcommands(model: *Model, arena: Allocator, parent_path: []const u8, subc
     }
 }
 
-/// The spellings in a top-level flag's usage: `--fast` and `--no-fast` in
-/// `--fast, --no-fast`, and `--resume` in `-r, --resume [last|<id>]`.
+/// The spellings in a top-level flag's usage, such as `--resume` in
+/// `-r, --resume [last|<id>]`.
 /// The placeholder after the last spelling belongs to every spelling, so `-r`
 /// takes a value too. Only long spellings are offered; a short one is still
 /// read, so the value after it is skipped and completed.
@@ -805,7 +805,7 @@ test "the model follows subcommands, keeps parent flags, and marks setting-key p
     try std.testing.expect(contains(model.setting_keys.items, "status_line.context"));
     try std.testing.expect(!contains(model.setting_keys.items, "notifications.turn_end"));
     try std.testing.expect(!contains(model.setting_keys.items, "models"));
-    try std.testing.expect(contains(model.settable_keys.items, "fast_mode"));
+    try std.testing.expect(contains(model.settable_keys.items, "show_thinking"));
     try std.testing.expect(contains(model.setting_keys.items, "permission_mode"));
     try std.testing.expect(!contains(model.settable_keys.items, "permission_mode"));
 }

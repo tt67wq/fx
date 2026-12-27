@@ -1805,7 +1805,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
     expect(readFileSync(stderrPath, "utf8")).toBe("");
   }, TIMEOUT);
 
-  test("interactive launch flags override model effort and fast mode", async () => {
+  test("interactive launch flags override model and effort", async () => {
     const LAUNCH_MODEL = "provider/launch-model";
     root = realpathSync(mkdtempSync(join(tmpdir(), "fx-tui-launch-flags-")));
     const home = join(root, "home");
@@ -1824,14 +1824,13 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         id: LAUNCH_MODEL,
         type: "language",
         tags: ["tool-use", "reasoning"],
-        fast_options: [{ type: "toggle" }],
         reasoning_options: [{ type: "effort", values: ["low", "high"] }],
       }],
     });
     gateway = queuedGateway;
 
     session = await TmuxSession.create({
-      cmd: `${FX_BIN} --model ${LAUNCH_MODEL} --effort high --fast`,
+      cmd: `${FX_BIN} --model ${LAUNCH_MODEL} --effort high`,
       cwd: workspace,
       width: 72,
       height: 24,
@@ -1850,7 +1849,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         FX_MODEL: undefined,
       },
     });
-    await session.waitForText("launch-model · high · ⚡︎", TIMEOUT);
+    await session.waitForText("launch-model · high", TIMEOUT);
 
     await session.sendText("Prove the launch flags.");
     await session.waitForText("LAUNCH_FLAGS_OK", TIMEOUT);
@@ -1859,20 +1858,16 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
     expect(queuedGateway.requests).toHaveLength(1);
     expect(queuedGateway.requests[0]!.headers.get("ai-language-model-id")).toBe(LAUNCH_MODEL);
     const request = JSON.parse(queuedGateway.requests[0]!.body);
-    expect(request).toMatchObject({
-      reasoning: "high",
-      providerOptions: { gateway: { speed: "fast" } },
-    });
+    expect(request).toMatchObject({ reasoning: "high" });
 
     await session.sendText("/quit");
     expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
     expect(readFileSync(stderrPath, "utf8")).toBe("");
 
     await session.kill();
-    // The first launch stored the configured model with Fast mode off; the
-    // resume leg's flags must win over those stored preferences for this launch.
+    // The resume leg's flags must win over the stored preferences for this launch.
     session = await TmuxSession.create({
-      cmd: `${FX_BIN} --fast --effort low --model ${LAUNCH_MODEL} --resume last`,
+      cmd: `${FX_BIN} --effort low --model ${LAUNCH_MODEL} --resume last`,
       cwd: workspace,
       width: 72,
       height: 24,
@@ -1891,7 +1886,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         FX_MODEL: undefined,
       },
     });
-    await session.waitForText("launch-model · low · ⚡︎", TIMEOUT);
+    await session.waitForText("launch-model · low", TIMEOUT);
 
     await session.sendText("Continue with the resume flags.");
     await session.waitForText("RESUME_FLAGS_OK", TIMEOUT);
@@ -1900,10 +1895,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
     expect(queuedGateway.requests).toHaveLength(2);
     const resumedRequest = JSON.parse(queuedGateway.requests[1]!.body);
     expect(queuedGateway.requests[1]!.headers.get("ai-language-model-id")).toBe(LAUNCH_MODEL);
-    expect(resumedRequest).toMatchObject({
-      reasoning: "low",
-      providerOptions: { gateway: { speed: "fast" } },
-    });
+    expect(resumedRequest).toMatchObject({ reasoning: "low" });
 
     await session.sendText("/quit");
     expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
@@ -2942,16 +2934,16 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
   );
 
   test(
-    "Fast failure recovery preserves exact model identity through autonomous retries",
+    "Provider failure recovery preserves exact model identity through autonomous retries",
     async () => {
-      const finalText = "Fast identity recovery completed.";
+      const finalText = "Identity recovery completed.";
       const responses: FakeGatewayResponse[] = [];
       for (let index = 0; index < 10; index += 1) {
         responses.push(retryAfterUnavailable(1));
       }
       responses.push(fakeGatewayFinalText(finalText));
       const { queuedGateway, stderrPath } = await launchRouteRecoveryTui(
-        "fx-tui-recovery-fast-budget-",
+        "fx-tui-recovery-budget-",
         responses,
         {
           model: GLM_MODEL,
@@ -2959,13 +2951,12 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
             id: GLM_MODEL,
             type: "language",
             tags: ["tool-use"],
-            fast_options: [{ type: "toggle" }],
           }],
-          settings: { model: GLM_MODEL, fast_mode: true },
+          settings: { model: GLM_MODEL },
         },
       );
 
-      await session!.sendText("Preserve the Fast recovery budget.");
+      await session!.sendText("Preserve the recovery budget.");
       // Retries never stop on a budget: the eleventh request runs on its own
       // and recovers.
       await session!.waitForText(finalText, TIMEOUT);
@@ -2975,16 +2966,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       for (const request of queuedGateway.requests) {
         expect(request.headers.get("ai-language-model-id")).toBe(GLM_MODEL);
       }
-      // Fast holds through two gateway errors; after the third in a row the
-      // rest of the request goes out at standard speed.
-      for (const request of queuedGateway.requests.slice(0, 3)) {
-        const fastRequest = JSON.parse(request.body);
-        expect(fastRequest).not.toHaveProperty("fast");
-        expect(fastRequest).toMatchObject({
-          providerOptions: { gateway: { speed: "fast" } },
-        });
-      }
-      for (const request of queuedGateway.requests.slice(3)) {
+      for (const request of queuedGateway.requests) {
         const retryRequest = JSON.parse(request.body);
         expect(retryRequest).not.toHaveProperty("fast");
         expect(retryRequest.providerOptions?.gateway).toEqual({ caching: "auto" });
@@ -2997,7 +2979,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
   );
 
   test(
-    "process restart during backoff preserves a direct Fast model ID",
+    "process restart during backoff preserves a directly selected intrinsic fast model ID",
     async () => {
       const directFastModel = `${GLM_MODEL}-fast`;
       const finalText = "Canonical route recovered after process restart.";
@@ -3010,7 +2992,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
             { id: directFastModel, type: "language", tags: ["tool-use"] },
             { id: GLM_MODEL, type: "language", tags: ["tool-use"] },
           ],
-          settings: { model: directFastModel, fast_mode: false },
+          settings: { model: directFastModel },
         },
       );
 
@@ -3391,17 +3373,15 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
   }
 
   test(
-    "Fast route failure automatically falls back without changing transcript history",
+    "Provider route failure recovers automatically without changing transcript history",
     async () => {
-      const finalText = "Recovered after disabling Fast.";
+      const finalText = "Recovered after route failures.";
       const { queuedGateway, stderrPath } = await launchRouteRecoveryTui(
-        "fx-tui-route-disable-fast-",
+        "fx-tui-route-retry-",
         [
-          // Fast holds through two gateway errors; the third in a row makes
-          // the next resend go out without it.
-          providerErrorResponse("fast route failed once"),
-          providerErrorResponse("fast route failed twice"),
-          providerErrorResponse("fast route failed three times"),
+          providerErrorResponse("route failed once"),
+          providerErrorResponse("route failed twice"),
+          providerErrorResponse("route failed three times"),
           fakeGatewayFinalText(finalText),
         ],
         {
@@ -3410,36 +3390,27 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
             id: GLM_MODEL,
             type: "language",
             tags: ["tool-use"],
-            fast_options: [{ type: "toggle" }],
           }],
           settings: {
             model: GLM_MODEL,
-            fast_mode: true,
             permission_mode: "auto",
           },
         },
       );
 
-      await session!.sendText("Recover by disabling Fast.");
+      await session!.sendText("Recover through the route failures.");
       await session!.waitForText(finalText, TIMEOUT);
       const scrollback = await waitForScrollback(
         session!,
         (value) =>
           value.includes(finalText) &&
           TURN_SUMMARY_WITH_TOKENS.test(value),
-        "Fast recovery final transcript",
+        "Route recovery final transcript",
       );
 
       expect(queuedGateway.requests.length).toBe(4);
       for (const request of queuedGateway.requests) {
         expect(request.headers.get("ai-language-model-id")).toBe(GLM_MODEL);
-      }
-      for (const request of queuedGateway.requests.slice(0, 3)) {
-        const fastRequest = JSON.parse(request.body);
-        expect(fastRequest).not.toHaveProperty("fast");
-        expect(fastRequest).toMatchObject({
-          providerOptions: { gateway: { speed: "fast" } },
-        });
       }
       const finalRequest = JSON.parse(queuedGateway.requests[3]!.body);
       expect(finalRequest).not.toHaveProperty("fast");
@@ -6083,6 +6054,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         FX_TRACE_SCOPES: "tool,core",
       };
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         width: 100,
         height: 30,
@@ -6096,7 +6068,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       await session.waitForComposer(TIMEOUT);
       await session.sendText("Run the supported call after the unknown call.");
       await session.waitForText(finalText, TIMEOUT);
-      const header = "● 2 tool calls · 1 command · 1 failed";
+      const header = "● 2 tool calls · 2 commands · 1 failed";
       const failedRow = `├ Failed ${unsupportedToolName}`;
       const completedRow = `└ Ran ${supportedCommand}`;
       const compact = await session.captureFullScrollback();
@@ -6153,7 +6125,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       session = null;
 
       session = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspace,
         width: 100,
         height: 30,

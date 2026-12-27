@@ -362,8 +362,6 @@ pub fn Runtime(comptime App: type) type {
                 .gateway_chat_url = gateway_chat_url,
                 .gateway_models_path = if (comptime @hasField(App, "web_search_models_path")) app.web_search_models_path else "/v1/models",
                 .agent_step_limit = app.agent_step_limit,
-                .fast_mode = agent_settings.fast_mode,
-                .ultrafast_mode = agent_settings.ultrafast_mode,
                 .effort = agent_settings.effort,
                 .provider_order = if (selected_provider == .gateway) agent_settings.provider_order else &.{},
                 .provider_strict = selected_provider == .gateway and agent_settings.provider_strict,
@@ -1030,11 +1028,7 @@ pub fn Runtime(comptime App: type) type {
             } else .{};
             const capabilities = deps.available_model_capabilities(deps.ctx, job.model);
             const settings = agent.worker.effectiveAgentTurnSettings();
-            var provider_options = model_capabilities.resolveProviderOptionsForCapabilities(capabilities, settings.effort, settings.fast_mode);
-            // Fast is a gateway service tier; configured protocols have no
-            // wire form for it, so keep standard speed instead of failing
-            // the summary request at the adapter.
-            if (job.provider != .gateway) provider_options.fast = false;
+            var provider_options = model_capabilities.resolveProviderOptionsForCapabilities(capabilities, settings.effort);
             provider_options.prompt_caching = provider_capabilities.gateway_prompt_caching;
             if (job.provider == .gateway) {
                 provider_options.provider_order = settings.provider_order;
@@ -1393,8 +1387,6 @@ pub fn Runtime(comptime App: type) type {
                 .cancel_flag = &agent.worker.worker_cancel_requested,
                 .recovery_continue_flag = &agent.worker.recovery_continue_requested,
                 .review_enabled = false,
-                .fast_mode = job.agent_settings.fast_mode,
-                .ultrafast_mode = job.agent_settings.ultrafast_mode,
                 .effort = job.agent_settings.effort,
                 .provider_order = if (job.provider == .gateway) job.agent_settings.provider_order else &.{},
                 .provider_strict = job.provider == .gateway and job.agent_settings.provider_strict,
@@ -1715,7 +1707,6 @@ const FakeApp = struct {
     selected_provider: model_provider.ProviderId = .gateway,
     permission_engine: permissions.PermissionEngine = .{},
     agent_step_limit: usize = 8,
-    fast_mode: bool = true,
     codemode_derived_surface: bool = false,
     main_agent: struct {
         effort: types.ReasoningEffort = types.ReasoningEffort.literal("high"),
@@ -2032,7 +2023,6 @@ test "app agent runtime builds tool context from app state" {
     app.agent().worker.agent_turn_settings = .{
         .max_tool_result_bytes = 4096,
         .first_call_tool_choice = .none,
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     };
     try app.permission_engine.allow(alloc, "run_command", "/tmp/workspace::zig build");
@@ -2044,7 +2034,6 @@ test "app agent runtime builds tool context from app state" {
     try std.testing.expect(ctx.tool_registry.lookup("web_search") != null);
     try std.testing.expectEqual(PermissionMode.auto, ctx.permission_mode);
     try std.testing.expectEqual(@as(usize, 1), ctx.permission_grants.len);
-    try std.testing.expect(ctx.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), ctx.effort);
     try std.testing.expect(!ctx.web_search_runtime_ready);
     try std.testing.expect(ctx.web_search_backend != null);
@@ -2178,19 +2167,15 @@ test "app agent runtime tool context combines active settings with live permissi
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc);
     defer app.deinit();
-
-    app.fast_mode = false;
     app.agent().effort = types.ReasoningEffort.literal("low");
     app.agent().worker.agent_turn_settings = .{
         .max_tool_result_bytes = 1024,
         .first_call_tool_choice = .auto,
-        .fast_mode = false,
         .effort = types.ReasoningEffort.literal("low"),
     };
     app.agent().worker.setActiveAgentTurnSettings(.{
         .max_tool_result_bytes = 8192,
         .first_call_tool_choice = .none,
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     });
     defer app.agent().worker.clearActiveAgentTurnSettings();
@@ -2200,7 +2185,6 @@ test "app agent runtime tool context combines active settings with live permissi
 
     try std.testing.expectEqual(@as(usize, 8192), ctx.max_tool_result_bytes);
     try std.testing.expectEqual(types.ToolChoice.none, ctx.first_call_tool_choice);
-    try std.testing.expect(ctx.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), ctx.effort);
     try std.testing.expectEqual(PermissionMode.auto, ctx.permission_mode);
 }
@@ -2876,11 +2860,8 @@ test "app agent runtime clears active turn settings when queued prompt setup fai
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc);
     defer app.deinit();
-
-    app.fast_mode = false;
     app.agent().effort = types.ReasoningEffort.literal("low");
     app.agent().worker.agent_turn_settings = .{
-        .fast_mode = false,
         .effort = types.ReasoningEffort.literal("low"),
     };
     app.snapshot_tools_error = error.TestExpectedEqual;
@@ -2888,7 +2869,6 @@ test "app agent runtime clears active turn settings when queued prompt setup fai
     var job = try makeQueuedPrompt(alloc);
     defer worker_runtime.freeQueuedPrompt(alloc, job);
     job.agent_settings = .{
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     };
     job.permission_mode = .yolo;
@@ -2900,7 +2880,6 @@ test "app agent runtime clears active turn settings when queued prompt setup fai
     );
 
     const effective = app.agent().worker.effectiveAgentTurnSettings();
-    try std.testing.expect(!effective.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), effective.effort);
 }
 
@@ -3138,13 +3117,10 @@ test "app agent runtime queued prompt config uses captured job settings over sta
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc);
     defer app.deinit();
-
-    app.fast_mode = false;
     app.agent().effort = types.ReasoningEffort.literal("low");
     app.agent().worker.agent_turn_settings = .{
         .max_tool_result_bytes = 1024,
         .first_call_tool_choice = .auto,
-        .fast_mode = false,
         .effort = types.ReasoningEffort.literal("low"),
     };
 
@@ -3153,7 +3129,6 @@ test "app agent runtime queued prompt config uses captured job settings over sta
     job.agent_settings = .{
         .max_tool_result_bytes = 8192,
         .first_call_tool_choice = .none,
-        .fast_mode = true,
         .effort = types.ReasoningEffort.literal("high"),
     };
     const custom_guidance = try alloc.dupe(u8, "app custom tool guidance");
@@ -3164,8 +3139,6 @@ test "app agent runtime queued prompt config uses captured job settings over sta
     };
     defer tool_projection.deinit(alloc);
     const config = Runtime(FakeApp).buildQueuedPromptConfig(&app, (&app).agent(), job, .{ .skills = &.{} }, &.{}, 1, test_gateway_chat_url, &tool_projection, null);
-
-    try std.testing.expect(config.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), config.effort);
     try std.testing.expectEqual(@as(usize, 8192), config.max_tool_result_bytes);
     try std.testing.expectEqual(types.ToolChoice.none, config.first_call_tool_choice);
@@ -3174,7 +3147,6 @@ test "app agent runtime queued prompt config uses captured job settings over sta
     try std.testing.expectEqualStrings(tool_projection.custom_guidance, config.custom_tool_guidance);
     try std.testing.expectEqualStrings(test_prompt_policy.system_prompt, config.system_prompt);
     try std.testing.expectEqualStrings("test model overlay", config.model_prompt_overlay.?);
-    try std.testing.expect(!app.fast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), app.agent().effort);
 }
 

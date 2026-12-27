@@ -85,13 +85,13 @@ pub fn parseArgs(
     switch (options.action) {
         .list, .schema => if (word_count > 1) return wordsProblem(problem, "list and schema take no key"),
         .get, .unset => {
-            if (word_count < 2) return wordsProblem(problem, "get and unset need a key, as in fx config get fast_mode");
+            if (word_count < 2) return wordsProblem(problem, "get and unset need a key, as in fx config get show_thinking");
             if (word_count > 2) return wordsProblem(problem, "get and unset take one key");
         },
         .set => if (word_count < 3) return wordsProblem(problem, if (std.mem.findScalar(u8, words[word_count - 1], '=') != null)
-            "set takes the key and the value as two words, as in fx config set fast_mode true"
+            "set takes the key and the value as two words, as in fx config set show_thinking true"
         else
-            "set needs a key and a value, as in fx config set fast_mode true"),
+            "set needs a key and a value, as in fx config set show_thinking true"),
     }
     if (options.action == .list) return options;
     // The schema is already JSON and describes files, not one scope's values.
@@ -129,7 +129,6 @@ const Writable = enum {
     collapse_tool_calls,
     context,
     effort,
-    fast_mode,
     max_agent_steps,
     max_tool_result_bytes,
     @"prompt_history.enabled",
@@ -147,7 +146,6 @@ const Writable = enum {
     @"status_line.session",
     @"status_line.workspace",
     theme,
-    ultrafast_mode,
     update_channel,
 };
 
@@ -242,7 +240,6 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
         .auto_upgrade => patch.auto_upgrade = enabled,
         .collapse_tool_calls => patch.collapse_tool_calls = enabled,
         .context => patch.context = enabled,
-        .fast_mode => patch.fast_mode = enabled,
         .@"prompt_history.enabled" => patch.prompt_history_enabled = enabled,
         .provider_strict => patch.provider_strict = enabled,
         .response_language => patch.response_language = enabled,
@@ -256,7 +253,6 @@ pub fn change(options: Options, problem: *WriteProblem) error{ RefusedConfigSett
         .@"status_line.context" => patch.statusline_item = .{ .item = .context, .enabled = enabled },
         .@"status_line.session" => patch.statusline_item = .{ .item = .session, .enabled = enabled },
         .@"status_line.workspace" => patch.statusline_item = .{ .item = .workspace, .enabled = enabled },
-        .ultrafast_mode => patch.ultrafast_mode = enabled,
         .effort, .update_channel, .theme, .max_agent_steps, .max_tool_result_bytes, .auto_compact_percent, .auto_compact_tokens, .@"prompt_suggestions.model" => unreachable,
     }
     return .{ .patch = patch, .value = .{ .bool = enabled } };
@@ -310,7 +306,7 @@ fn ownerHint(key: []const u8) []const u8 {
         .{ .keys = &.{ "workspaces", "additional_directories" }, .hint = "use fx workspace" },
         .{ .keys = &.{"context_limits"}, .hint = profile_paths.displayText("use --context-limit for one run, or edit ~/.fx/settings.json") },
         .{ .keys = &.{"provider_order"}, .hint = profile_paths.displayText("use --provider-order for one run, or edit ~/.fx/settings.json") },
-        .{ .keys = &.{ "yolo_acknowledged", "fast_mode_model_bound", "skill_match_fuzzy" }, .hint = "fx manages it" },
+        .{ .keys = &.{ "yolo_acknowledged", "skill_match_fuzzy" }, .hint = "fx manages it" },
         .{ .keys = &.{"status_line"}, .hint = "set status_line.context, status_line.session, or status_line.workspace" },
         .{ .keys = &.{"sound"}, .hint = "set sound.turn_end, sound.attention_required, or sound.max" },
         .{ .keys = &.{"prompt_history"}, .hint = "set prompt_history.enabled" },
@@ -324,7 +320,7 @@ fn ownerHint(key: []const u8) []const u8 {
 }
 
 /// `can't change permission_mode with fx config; use /permissions ...` or
-/// `invalid value for fast_mode: maybe (use true or false)`, where `via` names
+/// `invalid value for show_thinking: maybe (use true or false)`, where `via` names
 /// the surface, such as `fx config` or `--config`. Caller owns the result.
 pub fn formatWriteProblem(alloc: Allocator, key: []const u8, value: ?[]const u8, problem: WriteProblem, via: []const u8) ![]u8 {
     return switch (problem) {
@@ -363,11 +359,11 @@ fn overrideProblem(problem: *OverrideProblem, why: OverrideProblem) error{Invali
 }
 
 /// The message for a rejected `--config` value, such as `--config needs
-/// key=value` or `unknown setting fast_mdoe (did you mean fast_mode?)`.
+/// key=value` or `unknown setting show_thikning (did you mean show_thinking?)`.
 /// Caller owns the result.
 pub fn formatOverrideProblem(alloc: Allocator, problem: OverrideProblem) ![]u8 {
     return switch (problem) {
-        .none, .malformed => alloc.dupe(u8, "--config needs key=value, such as --config fast_mode=on"),
+        .none, .malformed => alloc.dupe(u8, "--config needs key=value, such as --config show_thinking=on"),
         .unknown => |part| settings_messages.formatUnknownPath(alloc, part),
         .write => |bad| formatWriteProblem(alloc, bad.key, bad.value, bad.problem, "--config"),
     };
@@ -472,17 +468,16 @@ pub const Effective = union(enum) {
 /// The keys `fx config` reads from the resolved state instead of the files.
 /// A test checks that each plain key is here or in `files_only_keys`.
 pub const resolved_keys = [_][]const u8{
-    "auto_compact_percent",   "auto_compact_tokens",      "auto_upgrade",
-    "cache_warming",          "collapse_tool_calls",      "context",
-    "effort",                 "fast_mode",                "first_call_tool_choice",
-    "max_agent_steps",        "max_tool_result_bytes",    "permission_mode",
-    "prompt_history.enabled", "prompt_suggestions.model", "provider",
-    "provider_order",         "provider_strict",          "response_language",
-    "review_model",           "session_titles",           "show_thinking",
-    "slash_menu_categories",  "sound.attention_required", "sound.max",
-    "sound.turn_end",         "startup_scrollback",       "status_line.context",
-    "status_line.session",    "status_line.workspace",    "theme",
-    "ultrafast_mode",         "update_channel",
+    "auto_compact_percent",     "auto_compact_tokens",    "auto_upgrade",
+    "cache_warming",            "collapse_tool_calls",    "context",
+    "effort",                   "first_call_tool_choice", "max_agent_steps",
+    "max_tool_result_bytes",    "permission_mode",        "prompt_history.enabled",
+    "prompt_suggestions.model", "provider",               "provider_order",
+    "provider_strict",          "response_language",      "review_model",
+    "session_titles",           "show_thinking",          "slash_menu_categories",
+    "sound.attention_required", "sound.max",              "sound.turn_end",
+    "startup_scrollback",       "status_line.context",    "status_line.session",
+    "status_line.workspace",    "theme",                  "update_channel",
 };
 
 /// Keys `fx config` shows as the files set them: objects fx checks with its
@@ -491,7 +486,6 @@ const files_only_keys = [_][]const u8{
     "$schema",                "additional_directories",
     "context_limits",         "credential_source",
     "disabledMcpjsonServers", "enableAllProjectMcpServers",
-    "enabledMcpjsonServers",  "fast_mode_model_bound",
     "experimental",           "model",
     "models",                 "permission",
     "providers",              "skill_symlink_authorities",
@@ -514,7 +508,6 @@ pub fn effectiveValue(
     if (eql(u8, key, "collapse_tool_calls")) return boolean(state.collapse_tool_calls);
     if (eql(u8, key, "context")) return boolean(state.context_enabled);
     if (eql(u8, key, "effort")) return string(state.effort.label());
-    if (eql(u8, key, "fast_mode")) return boolean(state.fast_mode);
     if (eql(u8, key, "first_call_tool_choice")) return string(state.first_call_tool_choice.label());
     if (eql(u8, key, "max_agent_steps")) return integer(arena, state.agent_step_limit);
     if (eql(u8, key, "max_tool_result_bytes")) return integer(arena, state.max_tool_result_bytes);
@@ -546,7 +539,6 @@ pub fn effectiveValue(
         if (app_lifecycle.themeEnvOverride()) |value| return string(value);
         return if (state.theme) |value| string(value) else .none;
     }
-    if (eql(u8, key, "ultrafast_mode")) return boolean(state.ultrafast_mode);
     if (eql(u8, key, "update_channel")) return string(state.update_channel.label());
     return .unresolved;
 }
@@ -752,20 +744,20 @@ test "config args reject extra words, missing keys, and unknown flags" {
 }
 
 test "config set and unset take a key, and set takes a value" {
-    const set = try parseForTest(&.{ "set", "fast_mode", "on", "--global" });
+    const set = try parseForTest(&.{ "set", "show_thinking", "on", "--global" });
     try std.testing.expectEqual(Action.set, set.action);
-    try std.testing.expectEqualStrings("fast_mode", set.key.?);
+    try std.testing.expectEqualStrings("show_thinking", set.key.?);
     try std.testing.expectEqualStrings("on", set.value.?);
 
     const unset = try parseForTest(&.{ "unset", "statusLine.context", "--json" });
     try std.testing.expectEqual(Action.unset, unset.action);
     try std.testing.expect(unset.value == null);
 
-    for ([_][]const [:0]const u8{ &.{ "set", "fast_mode" }, &.{ "unset", "fast_mode", "x" }, &.{ "set", "fast_mode", "on", "--show-origin" } }) |args| {
+    for ([_][]const [:0]const u8{ &.{ "set", "show_thinking" }, &.{ "unset", "show_thinking", "x" }, &.{ "set", "show_thinking", "on", "--show-origin" } }) |args| {
         try std.testing.expectError(error.InvalidConfigArgs, parseForTest(args));
     }
-    try std.testing.expectError(error.WorkspaceConfigWrite, parseForTest(&.{ "set", "fast_mode", "on", "--workspace" }));
-    try std.testing.expectError(error.WorkspaceConfigWrite, parseForTest(&.{ "unset", "fast_mode", "--workspace" }));
+    try std.testing.expectError(error.WorkspaceConfigWrite, parseForTest(&.{ "set", "show_thinking", "on", "--workspace" }));
+    try std.testing.expectError(error.WorkspaceConfigWrite, parseForTest(&.{ "unset", "show_thinking", "--workspace" }));
 }
 
 fn changeForTest(args: []const [:0]const u8, problem: *WriteProblem) !Change {
@@ -774,9 +766,9 @@ fn changeForTest(args: []const [:0]const u8, problem: *WriteProblem) !Change {
 
 test "config set turns each value into the patch the save path writes" {
     var problem: WriteProblem = .none;
-    const fast = try changeForTest(&.{ "set", "fast_mode", "off" }, &problem);
-    try std.testing.expectEqual(false, fast.patch.fast_mode.?);
-    try std.testing.expect(!fast.value.?.bool);
+    const thinking = try changeForTest(&.{ "set", "show_thinking", "off" }, &problem);
+    try std.testing.expectEqual(false, thinking.patch.show_thinking.?);
+    try std.testing.expect(!thinking.value.?.bool);
 
     const status = try changeForTest(&.{ "set", "statusLine.workspace", "true" }, &problem);
     try std.testing.expectEqual(settings_store.StatuslineItem.workspace, status.patch.statusline_item.?.item);
@@ -809,7 +801,7 @@ test "config set writes auto_compact_tokens and rejects junk" {
 test "config set explains a bad value or a key it doesn't change" {
     const alloc = std.testing.allocator;
     const cases = [_]struct { args: []const [:0]const u8, err: anyerror, message: []const u8 }{
-        .{ .args = &.{ "set", "fast_mode", "maybe" }, .err = error.InvalidConfigValue, .message = "invalid value for fast_mode: maybe (use true or false)" },
+        .{ .args = &.{ "set", "show_thinking", "maybe" }, .err = error.InvalidConfigValue, .message = "invalid value for show_thinking: maybe (use true or false)" },
         .{ .args = &.{ "set", "max_tool_result_bytes", "12" }, .err = error.InvalidConfigValue, .message = "invalid value for max_tool_result_bytes: 12 (use a whole number of bytes, at least 1024)" },
         .{ .args = &.{ "set", "permission_mode", "full-access" }, .err = error.RefusedConfigSetting, .message = "can't change permission_mode with fx config; use /permissions in a session, or --permission-mode for one run" },
         .{ .args = &.{ "unset", "review_model" }, .err = error.RefusedConfigSetting, .message = "can't change review_model with fx config; edit ~/.fx/settings.json, or set FX_REVIEW_MODEL for one run" },
@@ -829,17 +821,17 @@ test "config set explains a bad value or a key it doesn't change" {
 test "--config takes key=value with the keys and checks of config set" {
     const alloc = std.testing.allocator;
     var problem: OverrideProblem = .none;
-    const fast = try parseOverride("fast_mode=on", &problem);
-    try std.testing.expectEqualStrings("fast_mode", fast.key);
-    try std.testing.expect(fast.value.bool);
+    const thinking = try parseOverride("show_thinking=on", &problem);
+    try std.testing.expectEqualStrings("show_thinking", thinking.key);
+    try std.testing.expect(thinking.value.bool);
     const status = try parseOverride("statusLine.context=false", &problem);
     try std.testing.expectEqualStrings("status_line.context", status.key);
 
     const cases = [_]struct { text: []const u8, message: []const u8 }{
-        .{ .text = "fast_mode", .message = "--config needs key=value, such as --config fast_mode=on" },
-        .{ .text = "=on", .message = "--config needs key=value, such as --config fast_mode=on" },
-        .{ .text = "fast_mdoe=on", .message = "unknown setting fast_mdoe (did you mean fast_mode?)" },
-        .{ .text = "fast_mode=maybe", .message = "invalid value for fast_mode: maybe (use true or false)" },
+        .{ .text = "show_thinking", .message = "--config needs key=value, such as --config show_thinking=on" },
+        .{ .text = "=on", .message = "--config needs key=value, such as --config show_thinking=on" },
+        .{ .text = "show_thikning=on", .message = "unknown setting show_thikning (did you mean show_thinking?)" },
+        .{ .text = "show_thinking=maybe", .message = "invalid value for show_thinking: maybe (use true or false)" },
         .{ .text = "permission_mode=full-access", .message = "can't change permission_mode with --config; use /permissions in a session, or --permission-mode for one run" },
     };
     for (cases) |case| {
@@ -875,7 +867,7 @@ test "load reads both files and keeps unknown keys for the scope" {
     const io = std.testing.io;
     try tmp.dir.writeFile(io, .{
         .sub_path = "settings.json",
-        .data = "{\"fast_mode\":true,\"fast_mdoe\":1,\"workspaces\":{\"/w\":{\"efort\":\"x\",\"effort\":\"high\"},\"/other\":{\"nope\":1}}}",
+        .data = "{\"show_thinking\":true,\"show_thikning\":1,\"workspaces\":{\"/w\":{\"efort\":\"x\",\"effort\":\"high\"},\"/other\":{\"nope\":1}}}",
     });
     try tmp.dir.writeFile(io, .{ .sub_path = ".fx.json", .data = "{\"max_agent_steps\":3,\"max_agent_step\":4}" });
     const settings_path = try @import("../shared/io.zig").dirRealpathAlloc(alloc, tmp.dir, "settings.json");
@@ -892,15 +884,15 @@ test "load reads both files and keeps unknown keys for the scope" {
     defer all.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 3), all.entries.items.len);
     try std.testing.expectEqual(@as(usize, 3), all.unknown.len);
-    try std.testing.expectEqualStrings("fast_mdoe", all.unknown[0].key.name);
-    try std.testing.expectEqualStrings("fast_mode", all.unknown[0].suggestion.?);
+    try std.testing.expectEqualStrings("show_thikning", all.unknown[0].key.name);
+    try std.testing.expectEqualStrings("show_thinking", all.unknown[0].suggestion.?);
     try std.testing.expectEqualStrings("efort", all.unknown[1].key.name);
     try std.testing.expectEqualStrings(".fx.json", all.unknown[2].file);
 
     var global = try load(alloc, paths, "/w", .global, &failed);
     defer global.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), global.unknown.len);
-    try std.testing.expectEqualStrings("fast_mdoe", global.unknown[0].key.name);
+    try std.testing.expectEqualStrings("show_thikning", global.unknown[0].key.name);
 }
 
 test "load ends with the FX_* overrides fx applies, only without a scope" {
@@ -948,7 +940,7 @@ test "load names the file it can't parse" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "settings.json", .data = "{\"fast_mode\":" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "settings.json", .data = "{\"show_thinking\":" });
     var paths: config_runtime.Paths = .{
         .user_settings = try @import("../shared/io.zig").dirRealpathAlloc(alloc, tmp.dir, "settings.json"),
         .workspace_settings = try alloc.dupe(u8, "/nonexistent/.fx.json"),
@@ -1020,9 +1012,9 @@ test "fx config schema takes only --project" {
 test "fx config names what is wrong with its words" {
     var unknown: ?settings_keys.UnknownPart = null;
     for ([_]struct { args: []const [:0]const u8, problem: []const u8 }{
-        .{ .args = &.{ "set", "fast_mode" }, .problem = "set needs a key and a value, as in fx config set fast_mode true" },
-        .{ .args = &.{ "set", "fast_mode=true" }, .problem = "set takes the key and the value as two words, as in fx config set fast_mode true" },
-        .{ .args = &.{"get"}, .problem = "get and unset need a key, as in fx config get fast_mode" },
+        .{ .args = &.{ "set", "show_thinking" }, .problem = "set needs a key and a value, as in fx config set show_thinking true" },
+        .{ .args = &.{ "set", "show_thinking=true" }, .problem = "set takes the key and the value as two words, as in fx config set show_thinking true" },
+        .{ .args = &.{"get"}, .problem = "get and unset need a key, as in fx config get show_thinking" },
         .{ .args = &.{"sett"}, .problem = "the first word is list, get, set, unset, or schema" },
         .{ .args = &.{ "set", "theme", "--show-origin", "dark" }, .problem = "--show-origin goes with list and get" },
     }) |case| {
@@ -1085,12 +1077,12 @@ test "effective entries show the value in use and the layer that set it" {
     try std.testing.expectEqualStrings("full-access", all[1].value.string);
     try std.testing.expectEqual(settings_entries.Origin.global, all[1].origin);
     try std.testing.expectEqualStrings("m", all[2].value.string);
-    var fast_mode: ?settings_entries.Entry = null;
-    for (all) |entry| if (std.mem.eql(u8, entry.key, "fast_mode")) {
-        fast_mode = entry;
+    var thinking: ?settings_entries.Entry = null;
+    for (all) |entry| if (std.mem.eql(u8, entry.key, "show_thinking")) {
+        thinking = entry;
     };
-    try std.testing.expect(!fast_mode.?.value.bool);
-    try std.testing.expectEqual(settings_entries.Origin.default, fast_mode.?.origin);
+    try std.testing.expect(!thinking.?.value.bool);
+    try std.testing.expectEqual(settings_entries.Origin.default, thinking.?.origin);
 }
 
 test "a step count past a JSON integer is shown, not cast" {

@@ -344,7 +344,6 @@ fn cloneClipped(alloc: Allocator, text: []const u8, width: u16) !std.ArrayList(u
 const test_snapshot: settings_catalog.Snapshot = .{
     .model = "zai/glm-5.2",
     .effort = "default",
-    .fast_mode = true,
     .permission_mode = "ask",
     .statusline_context = true,
     .statusline_session = false,

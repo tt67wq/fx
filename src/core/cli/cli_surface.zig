@@ -142,8 +142,6 @@ pub const LaunchModifiers = struct {
     provider_override: ?model_provider.ProviderId = null,
     model_override: ?[]u8 = null,
     effort_override: ?types.ReasoningEffort = null,
-    fast_override: ?bool = null,
-    ultrafast_override: ?bool = null,
     provider_order_override: ?[][]const u8 = null,
     provider_strict_override: ?bool = null,
     /// `--permission-mode` and its shortcuts; never saved.
@@ -171,8 +169,7 @@ pub const LaunchModifiers = struct {
 
     pub fn hasModelOverrides(self: LaunchModifiers) bool {
         return self.provider_override != null or self.model_override != null or
-            self.effort_override != null or self.fast_override != null or
-            self.ultrafast_override != null or self.provider_order_override != null or
+            self.effort_override != null or self.provider_order_override != null or
             self.provider_strict_override != null or self.permission_override != null;
     }
 };
@@ -463,10 +460,6 @@ const LaunchFlag = enum {
     no_provider_strict,
     model,
     effort,
-    fast,
-    no_fast,
-    ultrafast,
-    no_ultrafast,
     permission_mode,
     ask,
     auto,
@@ -481,7 +474,7 @@ const launch_flag_ids = cli_flags.idTable(LaunchFlag, &builtin_commands.launch_o
 /// Reads the global flags before a command or an interactive launch. When a
 /// flag repeats or conflicts, the last one wins. A malformed flag returns
 /// `error.InvalidFlag`; `launchFlagFailure` describes it.
-/// How `--model`, `--fast`, `--ultrafast`, and `--effort` reach the first turn
+/// How `--model` and `--effort` reach the first turn
 /// is modeled in `tests/tla/cli/LaunchSelection.tla`.
 fn parseGlobalLaunchArgs(alloc: Allocator, args: []const [:0]const u8) !GlobalLaunchArgs {
     return parseLaunchFlags(alloc, args, .before_command);
@@ -545,16 +538,6 @@ fn parseLaunchFlags(alloc: Allocator, args: []const [:0]const u8, comptime mode:
             },
             .effort => modifiers.effort_override = types.ReasoningEffort.parse(value) orelse
                 return error.InvalidEffortValue,
-            .fast => {
-                modifiers.fast_override = true;
-                modifiers.ultrafast_override = false;
-            },
-            .no_fast => modifiers.fast_override = false,
-            .ultrafast => {
-                modifiers.ultrafast_override = true;
-                modifiers.fast_override = false;
-            },
-            .no_ultrafast => modifiers.ultrafast_override = false,
             .provider_order => modifiers.provider_order_override = try parseProviderOrderFlag(alloc, value, modifiers.provider_order_override),
             .provider_strict => modifiers.provider_strict_override = true,
             .no_provider_strict => modifiers.provider_strict_override = false,
@@ -830,7 +813,7 @@ pub fn parseInteractiveLaunch(
             var prompt: ?[]const u8 = null;
             if (resume_line.len > head_len) {
                 // Launch flags may follow the resume word and its target, as in
-                // `fx -c --model x` or `fx session resume last --fast`. They're
+                // `fx -c --model x` or `fx session resume last --effort high`. They're
                 // read together with the flags before the resume word, so the
                 // last one still wins.
                 const before = args[0 .. args.len - effective_args.len];
@@ -1704,7 +1687,6 @@ fn runNonInteractiveWithDeps(
                 ids.items,
                 entries.items,
                 available_providers.select(startup.provider),
-                startup.provider,
             );
             defer alloc.free(details);
 
@@ -2465,7 +2447,6 @@ fn statusSnapshotFromStartupWithBuild(
         .history_turns = 0,
         .session_permission_grants = 0,
         .agent_step_limit = startup.agent_step_limit,
-        .ultrafast_requested = startup.ultrafast_mode,
         .update_channel = startup.update_channel.label(),
         .build_channel = build.channel.label(),
         .build_revision = build.revision,
@@ -2730,14 +2711,13 @@ fn permissionModeForSnapshot(mode: anytype) types.PermissionMode {
 }
 
 /// One detail per id when the provider described its models, by the same capability merge a
-/// session uses for its effort and speed options; Ultrafast is a Gateway-only lane. Empty when
+/// session uses for its effort options. Empty when
 /// there are no entries. Names borrow from `entries`. Caller frees the returned slice.
 fn modelDetails(
     alloc: Allocator,
     ids: []const []const u8,
     entries: []const model_catalog.ModelCatalogEntry,
     bundle: provider_set.Bundle,
-    provider: model_provider.ProviderId,
 ) ![]const output_contracts.ModelDetail {
     if (entries.len == 0) return &.{};
     const details = try alloc.alloc(output_contracts.ModelDetail, ids.len);
@@ -2752,8 +2732,6 @@ fn modelDetails(
         detail.* = .{
             .name = if (entry) |found| found.name else null,
             .efforts = capabilities.reasoning_efforts,
-            .fast = capabilities.supports_fast_mode,
-            .ultrafast = provider == .gateway and capabilities.supports_ultrafast_mode,
         };
     }
     return details;
@@ -3425,8 +3403,6 @@ fn firstAgentRunFlag(modifiers: LaunchModifiers) []const u8 {
     if (modifiers.provider_override != null) return "--provider <name>";
     if (modifiers.model_override != null) return "--model <id>";
     if (modifiers.effort_override != null) return "--effort <level>";
-    if (modifiers.fast_override) |fast| return if (fast) "--fast" else "--no-fast";
-    if (modifiers.ultrafast_override) |ultrafast| return if (ultrafast) "--ultrafast" else "--no-ultrafast";
     if (modifiers.provider_order_override != null) return "--provider-order <a,b,...>";
     return if (modifiers.provider_strict_override == true) "--provider-strict" else "--no-provider-strict";
 }
@@ -3933,7 +3909,7 @@ fn removedResumeHint(err: anyerror) ?[]const u8 {
     };
 }
 
-const WorkflowFlag = enum { permission_mode, ask, auto, full_access, yolo, provider, model, effort, fast, no_fast, ultrafast, no_ultrafast, provider_order, provider_strict, no_provider_strict, create };
+const WorkflowFlag = enum { permission_mode, ask, auto, full_access, yolo, provider, model, effort, provider_order, provider_strict, no_provider_strict, create };
 // `fx issue` documents the same flags as `fx pr`.
 const workflow_flag_ids = cli_flags.idTable(WorkflowFlag, &builtin_commands.pr_options);
 
@@ -3994,15 +3970,15 @@ fn testCommandCatalog() CommandCatalog {
 test "launch flags may follow the resume word and its target" {
     const alloc = std.testing.allocator;
     const command_catalog = testCommandCatalog();
-    const Case = struct { args: []const [:0]const u8, target: std.meta.Tag(ResumeTarget), model: ?[]const u8 = null, fast: ?bool = null, prompt: ?[]const u8 = null };
+    const Case = struct { args: []const [:0]const u8, target: std.meta.Tag(ResumeTarget), model: ?[]const u8 = null, prompt: ?[]const u8 = null };
     const cases = [_]Case{
         .{ .args = &.{ "-c", "--model", "x" }, .target = .remembered, .model = "x" },
-        .{ .args = &.{ "--continue", "--fast" }, .target = .remembered, .fast = true },
+        .{ .args = &.{ "--continue", "--effort", "high" }, .target = .remembered },
         .{ .args = &.{ "--resume", "last", "--model", "x" }, .target = .last, .model = "x" },
         .{ .args = &.{ "-r", "--model", "x" }, .target = .pick, .model = "x" },
         .{ .args = &.{ "-c", "hello world", "--model", "x" }, .target = .remembered, .model = "x", .prompt = "hello world" },
         .{ .args = &.{ "--model", "y", "-c", "--model", "x" }, .target = .remembered, .model = "x" },
-        .{ .args = &.{ "session", "resume", "last", "--fast" }, .target = .last, .fast = true },
+        .{ .args = &.{ "session", "resume", "last", "--effort", "low" }, .target = .last },
     };
     for (cases) |case| {
         var parsed = try parseInteractiveLaunch(alloc, case.args, command_catalog);
@@ -4011,7 +3987,6 @@ test "launch flags may follow the resume word and its target" {
                 defer launch.deinit(alloc);
                 try std.testing.expectEqual(case.target, std.meta.activeTag(launch.requested_resume.?));
                 if (case.model) |model| try std.testing.expectEqualStrings(model, launch.modifiers.model_override.?);
-                if (case.fast) |fast| try std.testing.expectEqual(fast, launch.modifiers.fast_override.?);
                 if (case.prompt) |prompt| try std.testing.expectEqualStrings(prompt, launch.initial_prompt.?) else try std.testing.expect(launch.initial_prompt == null);
             },
             .noninteractive => |*value| {
@@ -4135,14 +4110,13 @@ test "global launch modifiers own repeatable additional directories and suppress
     try std.testing.expectEqualStrings("ask", parsed.remaining[0]);
 }
 
-test "global launch modifiers own provider model effort and fast overrides before the command" {
+test "global launch modifiers own provider model and effort overrides before the command" {
     var parsed = try parseGlobalLaunchArgs(std.testing.allocator, &.{
         @constCast("--provider"),
         @constCast("local"),
         @constCast("--model"),
         @constCast("provider/launch-model"),
         @constCast("--effort=high"),
-        @constCast("--fast"),
         @constCast("--add-dir"),
         @constCast("/tmp/shared"),
     });
@@ -4151,7 +4125,6 @@ test "global launch modifiers own provider model effort and fast overrides befor
     try std.testing.expectEqual(@as(?model_provider.ProviderId, model_provider.parse("local").?), parsed.modifiers.provider_override);
     try std.testing.expectEqualStrings("provider/launch-model", parsed.modifiers.model_override.?);
     try std.testing.expect(parsed.modifiers.effort_override.?.eql(types.ReasoningEffort.literal("high")));
-    try std.testing.expectEqual(@as(?bool, true), parsed.modifiers.fast_override);
     try std.testing.expect(parsed.modifiers.hasModelOverrides());
     try std.testing.expectEqual(@as(usize, 1), parsed.modifiers.additional_directories.len);
     try std.testing.expectEqual(@as(usize, 0), parsed.remaining.len);
@@ -4172,14 +4145,12 @@ test "global launch modifiers own provider model effort and fast overrides befor
         @constCast("--model= provider/spaced "),
         @constCast("--effort"),
         @constCast("low"),
-        @constCast("--no-fast"),
     });
     defer spaced.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("provider/spaced", spaced.modifiers.model_override.?);
     try std.testing.expect(spaced.modifiers.effort_override.?.eql(types.ReasoningEffort.literal("low")));
-    try std.testing.expectEqual(@as(?bool, false), spaced.modifiers.fast_override);
 
-    var untouched = try parseGlobalLaunchArgs(std.testing.allocator, &.{ @constCast("ask"), @constCast("--fast") });
+    var untouched = try parseGlobalLaunchArgs(std.testing.allocator, &.{ @constCast("ask"), @constCast("--model"), @constCast("x") });
     defer untouched.deinit(std.testing.allocator);
     try std.testing.expect(!untouched.modifiers.hasModelOverrides());
     try std.testing.expectEqual(@as(usize, 2), untouched.remaining.len);
@@ -4240,25 +4211,19 @@ test "global model overrides fail closed when malformed" {
     );
     try std.testing.expectError(
         error.InvalidFlag,
-        parseGlobalLaunchArgs(std.testing.allocator, &.{@constCast("--fast=1")}),
+        parseGlobalLaunchArgs(std.testing.allocator, &.{@constCast("--model=1")}),
     );
     try std.testing.expectEqualStrings("--model", launchFlagFailure(&.{@constCast("--model")}).?.missing_value);
-    try std.testing.expectEqualStrings("--fast", launchFlagFailure(&.{@constCast("--fast=1")}).?.unexpected_value);
-    try std.testing.expect(launchFlagFailure(&.{ @constCast("--fast"), @constCast("ask") }) == null);
+    try std.testing.expectEqualStrings("--model", launchFlagFailure(&.{@constCast("--model=1")}).?.missing_value);
+    try std.testing.expect(launchFlagFailure(&.{ @constCast("--model"), @constCast("x"), @constCast("ask") }) == null);
 }
 
 test "global launch flags let the last one win" {
     const cases = [_]struct {
         args: []const [:0]const u8,
-        fast: ?bool = null,
-        ultrafast: ?bool = null,
         strict: ?bool = null,
         permission: ?types.PermissionMode = null,
     }{
-        .{ .args = &.{ "--fast", "--no-fast" }, .fast = false, .ultrafast = false },
-        .{ .args = &.{ "--no-fast", "--fast" }, .fast = true, .ultrafast = false },
-        .{ .args = &.{ "--ultrafast", "--fast" }, .fast = true, .ultrafast = false },
-        .{ .args = &.{ "--fast", "--ultrafast" }, .fast = false, .ultrafast = true },
         .{ .args = &.{ "--provider-strict", "--no-provider-strict" }, .strict = false },
         .{ .args = &.{ "--ask", "--full-access" }, .permission = .yolo },
         .{ .args = &.{ "--yolo", "--permission-mode", "auto" }, .permission = .yolo },
@@ -4267,8 +4232,6 @@ test "global launch flags let the last one win" {
     for (cases) |case| {
         var parsed = try parseGlobalLaunchArgs(std.testing.allocator, case.args);
         defer parsed.deinit(std.testing.allocator);
-        try std.testing.expectEqual(case.fast, parsed.modifiers.fast_override);
-        try std.testing.expectEqual(case.ultrafast, parsed.modifiers.ultrafast_override);
         try std.testing.expectEqual(case.strict, parsed.modifiers.provider_strict_override);
         try std.testing.expectEqual(case.permission, parsed.modifiers.permission_override);
         try std.testing.expectEqual(@as(usize, 0), parsed.remaining.len);
@@ -4784,7 +4747,7 @@ test "pr and issue reject a flag they don't take instead of sending it as contex
     var bad: ?BadAgentValue = null;
     try std.testing.expectError(error.InvalidWorkflowArgs, parseWorkflowArgs(std.testing.allocator, &.{ "--modle", "x" }, &bad));
     try std.testing.expectError(error.InvalidWorkflowArgs, parseWorkflowArgs(std.testing.allocator, &.{ "--auto", "--add-dir", "/tmp" }, &bad));
-    try std.testing.expectError(error.InvalidWorkflowArgs, parseWorkflowArgs(std.testing.allocator, &.{ "--config", "fast_mode=true" }, &bad));
+    try std.testing.expectError(error.InvalidWorkflowArgs, parseWorkflowArgs(std.testing.allocator, &.{ "--config", "show_thinking=true" }, &bad));
 
     var dashed = try parseWorkflowArgs(std.testing.allocator, &.{ "--create", "--", "--verbose", "is", "gone" }, &bad);
     defer dashed.deinit(std.testing.allocator);
@@ -4849,8 +4812,8 @@ test "global workspace launch option errors use user-facing copy" {
             .expected = "fx: --add-dir requires a directory path\n",
         },
         .{
-            .args = &.{@constCast("--fast=on")},
-            .expected = "fx: --fast doesn't take a value\n",
+            .args = &.{@constCast("--provider-strict=on")},
+            .expected = "fx: --provider-strict doesn't take a value\n",
         },
     };
 
@@ -5484,7 +5447,7 @@ test "runIfRequested explains a first argument that is neither a command nor a p
             .stderr = "fx: put the prompt in quotes: fx \"fix the login bug\"\n",
         },
         .{
-            .args = &.{ @constCast("--fast"), @constCast("fix"), @constCast("it") },
+            .args = &.{ @constCast("--effort"), @constCast("high"), @constCast("fix"), @constCast("it") },
             .stderr = "fx: put the prompt in quotes: fx \"fix it\"\n",
         },
         .{ .args = &.{@constCast("stauts")}, .stderr = "fx: unknown command stauts (did you mean status?)\n" },
@@ -5628,16 +5591,15 @@ test "runIfRequested models json describes each model from its catalog entry" {
     try std.testing.expectEqualStrings(
         "{\"kind\":\"models\",\"count\":1,\"shown_count\":1,\"more_count\":0,\"private_models_hidden\":false," ++
             "\"ids\":[\"private/blue-hornbill\"],\"models\":[{\"id\":\"private/blue-hornbill\",\"name\":\"Blue Hornbill\"," ++
-            "\"efforts\":[\"low\",\"high\"],\"fast\":true,\"ultrafast\":true}]}\n",
+            "\"efforts\":[\"low\",\"high\"]}]}\n",
         capture.stdout.written(),
     );
 }
 
-test "modelDetails lets the catalog entry decide and keeps Ultrafast to the Gateway" {
+test "modelDetails lets the catalog entry decide efforts" {
     const Fallback = struct {
         fn capabilities(_: []const u8) model_capabilities.Capabilities {
             return .{
-                .supports_fast_mode = true,
                 .reasoning_efforts = .fromSlice(&.{types.ReasoningEffort.literal("medium")}),
             };
         }
@@ -5648,25 +5610,17 @@ test "modelDetails lets the catalog entry decide and keeps Ultrafast to the Gate
         .id = @constCast("openai/gpt-6-astra"),
         .name = @constCast("GPT-6 Astra"),
         .model_type = @constCast("language"),
-        .supports_ultrafast_mode = true,
     }};
     const ids = [_][]const u8{ "openai/gpt-6-astra", "provider/unlisted" };
 
-    const gateway = try modelDetails(std.testing.allocator, &ids, &entries, bundle, .gateway);
+    const gateway = try modelDetails(std.testing.allocator, &ids, &entries, bundle);
     defer std.testing.allocator.free(gateway);
     try std.testing.expectEqualStrings("GPT-6 Astra", gateway[0].name.?);
-    try std.testing.expect(gateway[0].ultrafast);
-    try std.testing.expect(!gateway[0].fast);
     try std.testing.expectEqual(@as(usize, 0), gateway[0].efforts.len);
     try std.testing.expectEqual(@as(?[]const u8, null), gateway[1].name);
-    try std.testing.expect(gateway[1].fast);
     try std.testing.expectEqualStrings("medium", gateway[1].efforts.slice()[0].label());
 
-    const local = try modelDetails(std.testing.allocator, &ids, &entries, bundle, model_provider.parse("local").?);
-    defer std.testing.allocator.free(local);
-    try std.testing.expect(!local[0].ultrafast);
-
-    const undescribed = try modelDetails(std.testing.allocator, &ids, &.{}, bundle, .gateway);
+    const undescribed = try modelDetails(std.testing.allocator, &ids, &.{}, bundle);
     try std.testing.expectEqual(@as(usize, 0), undescribed.len);
 }
 
@@ -5744,7 +5698,7 @@ test "runIfRequested local json success appends exactly one newline" {
     const result = try runIfRequestedWithDeps(std.testing.allocator, &.{ @constCast("status"), @constCast("--json") }, testConfig(), deps);
     try std.testing.expectEqual(RunResult.handled_success, result);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"full-access\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":false}\n",
+        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"full-access\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42}\n",
         capture.stdout.written(),
     );
     try std.testing.expect(!std.mem.endsWith(u8, capture.stdout.written(), "\n\n"));
@@ -5760,7 +5714,6 @@ test "writeRenderedJsonLine falls back to heap and appends exactly one newline" 
         .selected_model = "test-model",
         .permission_mode = .ask,
         .agent_step_limit = 42,
-        .ultrafast_mode = true,
     };
 
     try writeRenderedJsonLine(
@@ -5771,7 +5724,7 @@ test "writeRenderedJsonLine falls back to heap and appends exactly one newline" 
     );
 
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":true}\n",
+        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42}\n",
         capture.stdout.written(),
     );
 }
@@ -6030,8 +5983,6 @@ const ModelFetchProbe = struct {
             .name = name,
             .model_type = model_type,
             .reasoning_efforts = efforts,
-            .supports_fast_mode = true,
-            .supports_ultrafast_mode = true,
         };
     }
 

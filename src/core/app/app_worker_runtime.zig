@@ -301,7 +301,7 @@ test "shutdown settles queued and pacer-owned finishes exactly once" {
         _ = try app.agent().session_persistence.adoptStore(alloc, try session_adapter.Store.open(alloc, root));
         var model = "test-model".*;
         app.agent().session_persistence.v2 = try session_adapter.Session.create(alloc, app.agent().session_persistence.v2_store.?, root, .app, .{
-            .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+            .preferences = .{ .model = &model, .effort = .auto },
             .language = .literal("en"),
             .permission_state = .{},
         });

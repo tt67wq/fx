@@ -315,8 +315,6 @@ pub fn Handlers(comptime App: type) type {
                 .handle_settings = commandHandleSettings,
                 .show_credits = commandShowCredits,
                 .paste_clipboard = commandPasteClipboard,
-                .handle_fast = commandHandleFast,
-                .handle_ultrafast = commandHandleUltrafast,
                 .handle_statusline = commandHandleStatusline,
                 .rename_session = commandRenameSession,
                 .handle_notifications = commandHandleNotifications,
@@ -1343,16 +1341,6 @@ pub fn Handlers(comptime App: type) type {
             try image_commands.Commands(App).attachClipboard(app);
         }
 
-        fn commandHandleFast(ctx: *anyopaque, rest: []const u8) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try session_commands.Commands(App).handleFast(app, agents.screenAgentOf(app), rest);
-        }
-
-        fn commandHandleUltrafast(ctx: *anyopaque, rest: []const u8) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            try session_commands.Commands(App).handleUltrafast(app, agents.screenAgentOf(app), rest);
-        }
-
         fn commandHandleStatusline(ctx: *anyopaque, rest: []const u8) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             if (std.mem.trim(u8, rest, " \t").len == 0) {
@@ -1524,7 +1512,6 @@ fn buildTraceReport(app: anytype) ![]u8 {
         .small => "ReleaseSmall",
     }});
     try out.writer.print("model: {s}\n", .{provider_runtime.model(app)});
-    if (app.fast_mode) try out.writer.writeAll("fast_mode: on\n");
     const permission_view = app_permission_runtime.Runtime(App).viewOf(app, agents.screenAgentOf(app));
     const perm_label = permissions.permissionModeLabel(permission_view.mode);
     try out.writer.print("permission_mode: {s}\n", .{perm_label});
@@ -3220,7 +3207,7 @@ fn handleNotificationsCommand(app: anytype, rest: []const u8) !void {
             runtime_changed,
         ),
         // announce_commit=false drops the routine "saved" line (the state
-        // notice below covers it, matching /fast) but keeps warnings.
+        // notice below covers it, matching the state notice) but keeps warnings.
         .outcome => |outcome| _ = try session_commands.reportUserSettingsCommit(
             app,
             "sound",
@@ -3243,17 +3230,9 @@ pub fn settingsCatalogSnapshot(app: anytype) settings_catalog.Snapshot {
     var snapshot: settings_catalog.Snapshot = .{};
     if (comptime provider_runtime.supported(App)) snapshot.model = provider_runtime.model(app);
     if (comptime agents.hasAgentField(App, "effort")) snapshot.effort = agents.screenAgentOf(app).effort.displayLabel();
-    if (comptime @hasField(App, "fast_mode")) snapshot.fast_mode = app.fast_mode;
-    if (comptime agents.hasAgentField(App, "worker") and
-        @hasField(@TypeOf(agents.screenAgentOf(app).worker), "agent_turn_settings"))
-    {
-        snapshot.ultrafast_mode = agents.screenAgentOf(app).worker.agent_turn_settings.ultrafast_mode;
-    }
     if (comptime @hasDecl(App, "resolvedModelCapabilities") and provider_runtime.supported(App)) {
         const capabilities = app.resolvedModelCapabilities(provider_runtime.model(app));
         snapshot.reasoning_efforts = capabilities.reasoning_efforts;
-        snapshot.supports_fast_mode = capabilities.supports_fast_mode;
-        snapshot.supports_ultrafast_mode = capabilities.supports_ultrafast_mode;
     }
     if (comptime @hasField(App, "permission_engine")) snapshot.permission_mode = @tagName(app_permission_runtime.Runtime(App).viewOf(app, agents.screenAgentOf(app)).mode);
     if (comptime @hasField(App, "input_runtime")) {
@@ -3404,20 +3383,6 @@ pub fn applySettingsCatalogChange(app: anytype, change: settings_catalog.Change)
                 return;
             }
             try session_commands.Commands(@TypeOf(app.*)).selectEffortFromSettings(app, agents.screenAgentOf(app), effort);
-        },
-        .fast_mode => {
-            const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
-            if (enabled != app.fast_mode) try session_commands.Commands(@TypeOf(app.*)).toggleFast(app, agents.screenAgentOf(app));
-        },
-        .ultrafast_mode => {
-            const enabled = parseOnOff(change.value) orelse return error.InvalidSettingsCatalogValue;
-            if (enabled != agents.screenAgentOf(app).worker.agent_turn_settings.ultrafast_mode) {
-                try session_commands.Commands(@TypeOf(app.*)).handleUltrafast(
-                    app,
-                    agents.screenAgentOf(app),
-                    if (enabled) "on" else "off",
-                );
-            }
         },
         .permission_mode => try session_commands.Commands(@TypeOf(app.*)).handlePermissions(app, agents.screenAgentOf(app), change.value),
         .sound_level => try handleNotificationsCommand(app, change.value),

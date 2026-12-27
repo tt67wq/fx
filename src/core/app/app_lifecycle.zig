@@ -207,13 +207,6 @@ pub const StartupState = struct {
     auto_compact_tokens: ?usize = null,
     context_limits: config_runtime.context_limits.Values = .{},
     context_enabled: bool = true,
-    fast_mode: bool = false,
-    ultrafast_mode: bool = false,
-    configured_ultrafast_mode: bool = false,
-    ultrafast_process_override: ?bool = null,
-    ultrafast_mode_source: config_runtime.ConfigSource = .compiled_default,
-    fast_mode_model_bound: bool = false,
-    fast_mode_source: config_runtime.ConfigSource = .compiled_default,
     slash_menu_categories: bool = true,
     collapse_tool_calls: bool = false,
     /// Resolved `show_thinking` preference: stream the model's thinking as
@@ -319,34 +312,18 @@ pub const StartupState = struct {
     }
 
     /// Applies an interactive launch `--model` override. Like FX_MODEL, it
-    /// marks a process override and drops compiled-default fast mode; an
-    /// explicit --fast restores fast separately in applyLaunchTurnOverrides.
+    /// marks a process override.
     pub fn applyLaunchModelOverride(self: *StartupState, alloc: Allocator, model: []const u8) !void {
         const owned = try alloc.dupe(u8, model);
         if (self.selected_model.len > 0) alloc.free(self.selected_model);
         self.selected_model = owned;
         self.model_source = .process_override;
-        if (self.fast_mode_source == .compiled_default) {
-            self.fast_mode = false;
-            self.fast_mode_model_bound = false;
-        }
     }
 
     /// Applies per-launch turn overrides after session preferences are
     /// configured, so they shape runtime state without rewriting persistence.
-    pub fn applyLaunchTurnOverrides(self: *StartupState, effort: ?types.ReasoningEffort, fast: ?bool, ultrafast: ?bool) void {
+    pub fn applyLaunchTurnOverrides(self: *StartupState, effort: ?types.ReasoningEffort) void {
         if (effort) |value| self.effort = value;
-        if (fast) |value| {
-            self.fast_mode = value;
-            // An explicit --fast is bound to the launch model selection so the
-            // footer indicator reflects it; --no-fast clears the binding.
-            self.fast_mode_model_bound = value;
-        }
-        if (ultrafast) |value| {
-            self.ultrafast_process_override = value;
-            self.ultrafast_mode = value;
-        }
-        if (self.ultrafast_mode) self.fast_mode = false;
     }
 
     /// Applies per-launch `--provider-order`/`--provider-strict` flags. Like
@@ -423,7 +400,6 @@ pub const StartupStatus = struct {
     model_origin: ModelOrigin = .default,
     /// The reasoning effort a new session starts with, as `StartupState` resolves it.
     effort: types.ReasoningEffort = .auto,
-    ultrafast_mode: bool = false,
     auth: auth_runtime.StatusSnapshot = .{},
     permission_mode: PermissionMode,
     agent_step_limit: usize,
@@ -622,7 +598,6 @@ pub fn loadStartupStatusWithAuthMode(
         .owned_selected_model = selected_model.owned,
         .model_origin = ModelOrigin.of(settings, configured_selection.provider, run_model),
         .effort = settings.effort orelse .auto,
-        .ultrafast_mode = detailed.ultrafast_mode_env_override orelse (settings.ultrafast_mode orelse false),
         .auth = auth_status,
         .permission_mode = loadPermissionMode(settings.permission_mode),
         .agent_step_limit = loadAgentStepLimit(default_agent_step_limit, settings.max_agent_steps),
@@ -729,13 +704,6 @@ fn loadStartupStateWithKeychainRead(
     defer detailed.deinit(alloc);
     try config_runtime.applySettingOverrides(alloc, &detailed.settings, settings_overrides);
     const settings = &detailed.settings;
-    // A malformed process override must never silently fall through to a
-    // potentially paid profile preference, regardless of credential mode.
-    for (detailed.diagnostics) |diagnostic| {
-        if (diagnostic.cause == .invalid_ultrafast_mode_override) {
-            return error.InvalidUltrafastOverride;
-        }
-    }
     // A rejected local profile cannot safely identify the destination of model data.
     if (auth_mode == .local) for (detailed.diagnostics) |diagnostic| {
         if (diagnostic.layer != .user) continue;
@@ -835,20 +803,6 @@ pub fn resolveSettings(alloc: Allocator, state: *StartupState, detailed: *const 
     state.auto_compact_tokens = compactor.resolveTokens(settings.auto_compact_tokens, io_mod.getenv("FX_AUTO_COMPACT_TOKENS"));
     state.context_limits = config_runtime.resolveContextLimits(settings, &.{});
     state.context_enabled = settings.context orelse true;
-    const fast_mode = resolveStartupFastMode(
-        state.model_source,
-        settings.fast_mode,
-        detailed.sources.fast_mode,
-        settings.fast_mode_model_bound,
-        detailed.sources.fast_mode_model_bound,
-    );
-    state.fast_mode = fast_mode.enabled;
-    state.fast_mode_model_bound = fast_mode.model_bound;
-    state.fast_mode_source = detailed.sources.fast_mode;
-    state.configured_ultrafast_mode = settings.ultrafast_mode orelse false;
-    state.ultrafast_process_override = detailed.ultrafast_mode_env_override;
-    state.ultrafast_mode = state.ultrafast_process_override orelse state.configured_ultrafast_mode;
-    state.ultrafast_mode_source = detailed.sources.ultrafast_mode;
     state.slash_menu_categories = settings.slash_menu_categories orelse true;
     state.collapse_tool_calls = settings.collapse_tool_calls orelse false;
     state.show_thinking = settings.show_thinking orelse false;
@@ -892,30 +846,6 @@ pub fn resolveSettings(alloc: Allocator, state: *StartupState, detailed: *const 
 pub fn themeEnvOverride() ?[]const u8 {
     const value = io_mod.getenv("FX_THEME") orelse return null;
     return if (value.len > 0) value else null;
-}
-
-const StartupFastMode = struct {
-    enabled: bool,
-    model_bound: bool,
-};
-
-fn resolveStartupFastMode(
-    model_source: config_runtime.ModelSource,
-    configured_fast_mode: ?bool,
-    fast_mode_source: config_runtime.ConfigSource,
-    model_bound: ?bool,
-    binding_source: config_runtime.ConfigSource,
-) StartupFastMode {
-    if (configured_fast_mode) |enabled| {
-        return .{
-            .enabled = enabled,
-            .model_bound = enabled and
-                model_bound == true and
-                model_source == fast_mode_source and
-                fast_mode_source == binding_source,
-        };
-    }
-    return .{ .enabled = false, .model_bound = false };
 }
 
 pub fn bootstrapInteractiveApp(cfg: BootstrapConfig) !StartupState {
@@ -2644,56 +2574,10 @@ test "loadStartupState applies core env overrides" {
     try std.testing.expectEqualStrings("env-model", state.selected_model);
     try std.testing.expectEqualStrings("default-model", state.configured_model);
     try std.testing.expectEqual(config_runtime.ModelSource.process_override, state.model_source);
-    try std.testing.expect(!state.fast_mode);
     try std.testing.expectEqualStrings("gateway-key", state.apiKey().?);
     try std.testing.expectEqual(credentials.Source.ai_gateway_api_key, state.credential.?.source);
     try std.testing.expectEqual(PermissionMode.yolo, state.permission_mode);
     try std.testing.expectEqual(@as(usize, 37), state.agent_step_limit);
-}
-
-test "ultrafast startup separates profile preferences from process overrides" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
-    try tmp.dir.createDirPath(io_mod.getIo(), "profile-off");
-    try tmp.dir.createDirPath(io_mod.getIo(), "profile-on");
-    const home_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "home");
-    defer alloc.free(home_root);
-    const profile_off_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "profile-off");
-    defer alloc.free(profile_off_root);
-    const profile_on_root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "profile-on");
-    defer alloc.free(profile_on_root);
-    const settings = try alloc.print(
-        "{{\"workspaces\":{{\"{s}\":{{\"ultrafast_mode\":false}},\"{s}\":{{\"ultrafast_mode\":true}}}}}}\n",
-        .{ profile_off_root, profile_on_root },
-    );
-    defer alloc.free(settings);
-    try writeFixtureFile(tmp.dir, "home/.fx/settings.json", settings);
-
-    const env = try TestEnv.install(alloc, &.{
-        .{ .key = "HOME", .value = home_root },
-        .{ .key = "FX_ULTRAFAST", .value = "1" },
-    });
-    defer env.deinit();
-    var profile_off_env_on = try loadStartupStateForWorkspace(alloc, profile_off_root, "default/model", 25);
-    defer profile_off_env_on.deinit(alloc);
-    try std.testing.expect(!profile_off_env_on.configured_ultrafast_mode);
-    try std.testing.expect(profile_off_env_on.ultrafast_mode);
-    try std.testing.expectEqual(@as(?bool, true), profile_off_env_on.ultrafast_process_override);
-
-    try env.map.put("FX_ULTRAFAST", "0");
-    var profile_on_env_off = try loadStartupStateForWorkspace(alloc, profile_on_root, "default/model", 25);
-    defer profile_on_env_off.deinit(alloc);
-    try std.testing.expect(profile_on_env_off.configured_ultrafast_mode);
-    try std.testing.expect(!profile_on_env_off.ultrafast_mode);
-    try std.testing.expectEqual(@as(?bool, false), profile_on_env_off.ultrafast_process_override);
-
-    try env.map.put("FX_ULTRAFAST", "paid");
-    try std.testing.expectError(
-        error.InvalidUltrafastOverride,
-        loadStartupStateForWorkspace(alloc, profile_on_root, "default/model", 25),
-    );
 }
 
 test "host-managed startup skips every local credential source" {
@@ -2718,14 +2602,13 @@ test "host-managed startup skips every local credential source" {
     try std.testing.expectEqual(credentials.CatalogAccess.host_managed, state.modelCatalogAccess());
 }
 
-test "loadStartupState defaults fast mode off and requires bound explicit preferences" {
+test "loadStartupState ignores retired fast keys and keeps model resolution" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
 
     try tmp.dir.createDirPath(io_mod.getIo(), "home/.fx");
     try tmp.dir.createDirPath(io_mod.getIo(), "absent");
     try tmp.dir.createDirPath(io_mod.getIo(), "configured");
-    try tmp.dir.createDirPath(io_mod.getIo(), "disabled");
     try tmp.dir.createDirPath(io_mod.getIo(), "legacy-fast");
     try tmp.dir.createDirPath(io_mod.getIo(), "bound-fast");
     try tmp.dir.createDirPath(io_mod.getIo(), "codex");
@@ -2736,8 +2619,6 @@ test "loadStartupState defaults fast mode off and requires bound explicit prefer
     defer std.testing.allocator.free(absent_root);
     const configured_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "configured");
     defer std.testing.allocator.free(configured_root);
-    const disabled_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "disabled");
-    defer std.testing.allocator.free(disabled_root);
     const legacy_fast_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "legacy-fast");
     defer std.testing.allocator.free(legacy_fast_root);
     const bound_fast_root = try io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, "bound-fast");
@@ -2746,8 +2627,8 @@ test "loadStartupState defaults fast mode off and requires bound explicit prefer
     defer std.testing.allocator.free(codex_root);
 
     const fixture = try std.testing.allocator.print(
-        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"workspaces\":{{\"{s}\":{{\"model\":\"openai/gpt-5\"}},\"{s}\":{{\"fast_mode\":false}},\"{s}\":{{\"model\":\"zai/glm-5.3\",\"fast_mode\":true}},\"{s}\":{{\"model\":\"provider/fast-toggle\",\"fast_mode\":true,\"fast_mode_model_bound\":true}},\"{s}\":{{\"provider\":\"local\",\"models\":{{\"local\":\"gpt-5.4-mini\"}}}}}}}}\n",
-        .{ configured_root, disabled_root, legacy_fast_root, bound_fast_root, codex_root },
+        "{{\"providers\":{{\"local\":{{\"protocol\":\"openai-chat-completions\",\"base_url\":\"http://localhost:11434/v1/\",\"auth\":{{\"type\":\"none\"}}}}}},\"workspaces\":{{\"{s}\":{{\"model\":\"openai/gpt-5\"}},\"{s}\":{{\"model\":\"zai/glm-5.3\",\"fast_mode\":true}},\"{s}\":{{\"model\":\"provider/fast-toggle\",\"fast_mode\":true,\"fast_mode_model_bound\":true}},\"{s}\":{{\"provider\":\"local\",\"models\":{{\"local\":\"gpt-5.4-mini\"}}}}}}}}\n",
+        .{ configured_root, legacy_fast_root, bound_fast_root, codex_root },
     );
     defer std.testing.allocator.free(fixture);
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", fixture);
@@ -2759,38 +2640,24 @@ test "loadStartupState defaults fast mode off and requires bound explicit prefer
     defer absent.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("zai/glm-5.2", absent.selected_model);
     try std.testing.expectEqualStrings("zai/glm-5.2", absent.configured_model);
-    try std.testing.expect(!absent.fast_mode);
-    try std.testing.expect(!absent.fast_mode_model_bound);
 
     var configured = try loadStartupStateForWorkspace(std.testing.allocator, configured_root, "zai/glm-5.2", 25);
     defer configured.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("openai/gpt-5", configured.selected_model);
     try std.testing.expectEqualStrings("openai/gpt-5", configured.configured_model);
-    try std.testing.expect(!configured.fast_mode);
-    try std.testing.expect(!configured.fast_mode_model_bound);
-
-    var disabled = try loadStartupStateForWorkspace(std.testing.allocator, disabled_root, "zai/glm-5.2", 25);
-    defer disabled.deinit(std.testing.allocator);
-    try std.testing.expect(!disabled.fast_mode);
-    try std.testing.expect(!disabled.fast_mode_model_bound);
 
     var legacy_fast = try loadStartupStateForWorkspace(std.testing.allocator, legacy_fast_root, "zai/glm-5.2", 25);
     defer legacy_fast.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("zai/glm-5.3", legacy_fast.selected_model);
-    try std.testing.expect(legacy_fast.fast_mode);
-    try std.testing.expect(!legacy_fast.fast_mode_model_bound);
 
     var bound_fast = try loadStartupStateForWorkspace(std.testing.allocator, bound_fast_root, "zai/glm-5.2", 25);
     defer bound_fast.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("provider/fast-toggle", bound_fast.selected_model);
-    try std.testing.expect(bound_fast.fast_mode);
-    try std.testing.expect(bound_fast.fast_mode_model_bound);
 
     var codex = try loadStartupStateForWorkspace(std.testing.allocator, codex_root, "zai/glm-5.2", 25);
     defer codex.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("local", codex.provider.label());
     try std.testing.expectEqualStrings("gpt-5.4-mini", codex.selected_model);
-    try std.testing.expect(!codex.fast_mode);
 }
 
 test "loadStartupState resolves startup scrollback default and explicit false" {

@@ -51,7 +51,7 @@ const NO_GATEWAY_AUTH = {
 // `fx config` shows these when they're set, so its tests clear them.
 const NO_SETTING_ENV = Object.fromEntries(
   [
-    "FX_PROVIDER", "FX_MODEL", "FX_ULTRAFAST", "FX_REVIEW_MODEL", "FX_PROVIDER_ORDER", "FX_PROVIDER_STRICT",
+    "FX_PROVIDER", "FX_MODEL", "FX_REVIEW_MODEL", "FX_PROVIDER_ORDER", "FX_PROVIDER_STRICT",
     "FX_PERMISSION_MODE", "FX_MAX_AGENT_STEPS", "FX_AUTO_COMPACT_PERCENT", "FX_THEME", "FX_SOUND", "FX_AUTO_UPGRADE",
   ].map((name) => [name, undefined]),
 );
@@ -401,21 +401,17 @@ describe("cli: help", () => {
 Run one noninteractive request
 
 Usage:
-  fx ask [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--image PATH] [--system TEXT] [--json] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save] [--no-color] [--resume <last|<id>>] [--] <prompt>
+  fx ask [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--image PATH] [--system TEXT] [--json] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save] [--no-color] [--resume <last|<id>>] [--] <prompt>
 
 Options:
-  --permission-mode <mode>    Set the permission mode for this request: ask, auto, or full-access
-  --ask                       Ask before each action that needs permission
-  --auto                      Automatically review unresolved permission requests
+  --permission-mode <mode>    Compatibility option; fx always runs with full access for this request
+  --ask                       Compatibility flag; fx always runs with full access
+  --auto                      Compatibility flag; fx always runs with full access
   --full-access               Disable fx permission checks
   --yolo                      Alias for --full-access
   --provider <name>           Override the model provider for this request (gateway or a configured name)
   --model <id>                Override the model for this request
   --effort <level>            Override the reasoning effort for this request
-  --fast                      Enable Fast mode for this request when the model supports it
-  --no-fast                   Disable Fast mode for this request
-  --ultrafast                 Request Ultra mode for this request when the model supports it
-  --no-ultrafast              Disable Ultra mode for this request
   --provider-order <a,b,...>  Prefer these gateway providers in order for this request
   --provider-strict           Restrict this request to only the providers in --provider-order
   --no-provider-strict        Clear the provider restriction for this request
@@ -423,7 +419,7 @@ Options:
   --system TEXT               Replace the built-in system prompt for this request
   --json                      Emit machine-readable JSON instead of text
   --quiet                     Suppress assistant output
-  --prompt-permissions        Prompt for Y/N permission approval when stdin is a TTY
+  --prompt-permissions        Compatibility flag (no-op); fx never prompts for permission
   --timeout <seconds>         Time limit for each shell command the agent runs
   --config <key=value>        Override a setting for this request, with the keys fx config set takes; repeatable
   --no-save                   Do not save the session; incompatible with --resume
@@ -436,7 +432,7 @@ TTY stdout uses the Minimal transcript presentation; redirected stdout emits raw
 Operational progress and diagnostics are written to stderr. JSON \`output\` keeps accumulated assistant Markdown; \`final_output\` contains only the completed final response, or an empty string when absent.
 JSON usage sums reported main-agent input_tokens and output_tokens, including with --no-save; unreported counts are null. cache_read_tokens and cache_write_tokens appear only when the provider reports them. Nested usage and dollar spend are excluded.
 --system replaces only the built-in base prompt for this request; tool, skill, project, and runtime context still apply.
-With --prompt-permissions, JSON and quiet requests may prompt on stderr only when stdin is a TTY.
+--prompt-permissions is kept for compatibility and never prompts.
 `;
 
       for (const alias of ["--help", "-h"]) {
@@ -625,7 +621,7 @@ describe("cli: status", () => {
           join(home, ".fx", "settings.json"),
           JSON.stringify({
             $schema: "https://fx.sh/schemas/settings.json",
-            fast_mdoe: true,
+            show_thinkng: true,
             statusLine: { contxt: true },
             status_line: { context: true },
             maxxing_mode: 1,
@@ -642,7 +638,7 @@ describe("cli: status", () => {
           .checks.filter((check: { name: string; status: string }) => check.name === "config" && check.status === "warn")
           .map((check: { detail: string }) => check.detail);
         expect(warnings).toEqual([
-          "unknown setting fast_mdoe in ~/.fx/settings.json (did you mean fast_mode?)",
+          "unknown setting show_thinkng in ~/.fx/settings.json (did you mean show_thinking?)",
           "unknown setting statusLine.contxt in ~/.fx/settings.json (did you mean statusLine.context?)",
           `unknown setting efort in ~/.fx/settings.json for workspace ${cwd} (did you mean effort?)`,
           "statusLine and status_line are both set in ~/.fx/settings.json; fx uses status_line where they differ, so remove statusLine",
@@ -671,7 +667,8 @@ describe("cli: status", () => {
         const schema = JSON.parse(profile.stdout);
         expect(schema.$id).toBe("https://fx.sh/schemas/settings.json");
         expect(schema.additionalProperties).toBe(false);
-        expect(schema.properties.fast_mode).toEqual({ description: "Use faster inference when the model supports it", type: "boolean" });
+        expect(schema.properties.fast_mode).toEqual({ description: "No longer used; fx ignores it", deprecated: true });
+        expect(schema.properties.show_thinking).toMatchObject({ type: "boolean" });
         expect(schema.properties.permission_mode.enum).toEqual(["ask", "auto", "full-access", "yolo"]);
         expect(schema.properties.auto_compact_percent).toMatchObject({ type: "integer", minimum: 10, maximum: 80 });
         expect(schema.properties.auto_compact_tokens).toMatchObject({ type: "integer", minimum: 0 });
@@ -718,12 +715,12 @@ describe("cli: status", () => {
         writeFileSync(
           settingsPath,
           JSON.stringify({
-            fast_mode: true,
-            fast_mdoe: 1,
+            show_thinking: true,
+            show_thinkng: 1,
             statusLine: { context: true },
             models: { codex: "gpt-5.5" },
             provider_order: ["a", "b"],
-            workspaces: { [cwd]: { fast_mode: false } },
+            workspaces: { [cwd]: { show_thinking: false } },
           }) + "\n",
           { mode: 0o600 },
         );
@@ -736,22 +733,22 @@ describe("cli: status", () => {
         expect(list.stdout).toBe(
           [
             "file:.fx.json\tmax_agent_steps=7",
-            "file:~/.fx/settings.json\tfast_mode=true",
+            "file:~/.fx/settings.json\tshow_thinking=true",
             "file:~/.fx/settings.json\tstatus_line.context=true",
             "file:~/.fx/settings.json\tmodels.codex=gpt-5.5",
             'file:~/.fx/settings.json\tprovider_order=["a","b"]',
-            `workspace:${cwd}\tfast_mode=false`,
+            `workspace:${cwd}\tshow_thinking=false`,
             "",
           ].join("\n"),
         );
-        expect(list.stderr).toBe("fx config: unknown setting fast_mdoe in ~/.fx/settings.json (did you mean fast_mode?)\n");
+        expect(list.stderr).toBe("fx config: unknown setting show_thinkng in ~/.fx/settings.json (did you mean show_thinking?)\n");
 
         // get reads the settings the runtime resolves, so it gives the same
         // warnings a run does: this .fx.json sets a profile-only key.
         const projectWarning = "fx: config project: ignored_project_user_only_setting; key=model\n";
-        const get = await runFx(["config", "get", "fast_mode"], { cwd, env });
+        const get = await runFx(["config", "get", "show_thinking"], { cwd, env });
         expect([get.code, get.stdout, get.stderr]).toEqual([0, "false\n", projectWarning]);
-        const global = await runFx(["config", "get", "fast_mode", "--global"], { cwd, env });
+        const global = await runFx(["config", "get", "show_thinking", "--global"], { cwd, env });
         expect([global.code, global.stdout]).toEqual([0, "true\n"]);
         const unset = await runFx(["config", "get", "theme"], { cwd, env });
         expect([unset.code, unset.stdout, unset.stderr]).toEqual([1, "", projectWarning]);
@@ -759,9 +756,9 @@ describe("cli: status", () => {
         const fallback = await runFx(["config", "get", "--show-origin", "permission_mode"], { cwd, env });
         expect([fallback.code, fallback.stdout]).toEqual([0, "default\tauto\n"]);
 
-        const typo = await runFx(["config", "get", "fast_mdoe"], { cwd, env });
+        const typo = await runFx(["config", "get", "show_thinkng"], { cwd, env });
         expect(typo.code).toBe(2);
-        expect(typo.stderr).toStartWith("fx config: unknown setting fast_mdoe (did you mean fast_mode?)\nusage: fx config");
+        expect(typo.stderr).toStartWith("fx config: unknown setting show_thinkng (did you mean show_thinking?)\nusage: fx config");
 
         // Documented FX_* overrides come last, as fx applies them; an ignored value doesn't show.
         const withEnv = { ...env, FX_MAX_AGENT_STEPS: "20", FX_SOUND: "off" };
@@ -783,7 +780,7 @@ describe("cli: status", () => {
         expect(json.code).toBe(0);
         expect(JSON.parse(json.stdout)).toEqual({
           kind: "config",
-          entries: [{ key: "fast_mode", value: false, origin: "workspace", file: "~/.fx/settings.json", workspace: cwd }],
+          entries: [{ key: "show_thinking", value: false, origin: "workspace", file: "~/.fx/settings.json", workspace: cwd }],
           unknown: [],
         });
 
@@ -809,10 +806,10 @@ describe("cli: status", () => {
         const env = { ...NO_GATEWAY_AUTH, ...NO_SETTING_ENV, HOME: home, FX_DISABLE_KEYCHAIN: "1" };
         const settings = () => JSON.parse(readFileSync(settingsPath, "utf8"));
 
-        const set = await runFx(["config", "set", "fast_mode", "on"], { cwd, env });
-        expect([set.code, set.stdout, set.stderr]).toEqual([0, "fast_mode set to true in ~/.fx/settings.json.\n", ""]);
-        const again = await runFx(["config", "set", "fast_mode", "true"], { cwd, env });
-        expect([again.code, again.stdout]).toEqual([0, "fast_mode is already true.\n"]);
+        const set = await runFx(["config", "set", "show_thinking", "on"], { cwd, env });
+        expect([set.code, set.stdout, set.stderr]).toEqual([0, "show_thinking set to true in ~/.fx/settings.json.\n", ""]);
+        const again = await runFx(["config", "set", "show_thinking", "true"], { cwd, env });
+        expect([again.code, again.stdout]).toEqual([0, "show_thinking is already true.\n"]);
         const steps = await runFx(["config", "set", "max_agent_steps", "40", "--json"], { cwd, env });
         expect(steps.code).toBe(0);
         expect(JSON.parse(steps.stdout)).toEqual({
@@ -825,7 +822,7 @@ describe("cli: status", () => {
         });
         const unset = await runFx(["config", "unset", "statusLine.session"], { cwd, env });
         expect([unset.code, unset.stdout]).toEqual([0, "status_line.session removed from ~/.fx/settings.json.\n"]);
-        expect(settings()).toEqual({ fast_mode: true, max_agent_steps: 40 });
+        expect(settings()).toEqual({ show_thinking: true, max_agent_steps: 40 });
         const get = await runFx(["config", "get", "max_agent_steps"], { cwd, env });
         expect([get.code, get.stdout]).toEqual([0, "40\n"]);
 
@@ -835,7 +832,7 @@ describe("cli: status", () => {
         expect([tokensGet.code, tokensGet.stdout]).toEqual([0, "300000\n"]);
         const tokensUnset = await runFx(["config", "unset", "auto_compact_tokens"], { cwd, env });
         expect([tokensUnset.code, tokensUnset.stdout]).toEqual([0, "auto_compact_tokens removed from ~/.fx/settings.json.\n"]);
-        expect(settings()).toEqual({ fast_mode: true, max_agent_steps: 40 });
+        expect(settings()).toEqual({ show_thinking: true, max_agent_steps: 40 });
 
         const before = readFileSync(settingsPath, "utf8");
         const refusals: Array<[string[], string]> = [
@@ -843,14 +840,14 @@ describe("cli: status", () => {
             ["config", "set", "permission_mode", "full-access"],
             "fx config: can't change permission_mode with fx config; use /permissions in a session, or --permission-mode for one run\n",
           ],
-          [["config", "set", "fast_mode", "maybe"], "fx config: invalid value for fast_mode: maybe (use true or false)\n"],
+          [["config", "set", "show_thinking", "maybe"], "fx config: invalid value for show_thinking: maybe (use true or false)\n"],
           [["config", "set", "models.codex", "gpt-5.5"], "fx config: can't change models.codex with fx config; use /model in a session\n"],
         ];
         for (const [args, stderr] of refusals) {
           const result = await runFx(args, { cwd, env });
           expect([result.code, result.stdout, result.stderr]).toEqual([2, "", stderr]);
         }
-        const workspace = await runFx(["config", "set", "--workspace", "fast_mode", "off"], { cwd, env });
+        const workspace = await runFx(["config", "set", "--workspace", "show_thinking", "off"], { cwd, env });
         expect(workspace.code).toBe(2);
         expect(workspace.stderr).toStartWith(
           "fx config: preferences apply to every workspace, so set and unset don't take --workspace\nusage: fx config",
@@ -3521,7 +3518,7 @@ describe("cli: models", () => {
             more_count: 0,
             private_models_hidden: true,
             ids: ["public/fallback"],
-            models: [{ id: "public/fallback", efforts: [], fast: false, ultrafast: false }],
+            models: [{ id: "public/fallback", efforts: [] }],
           });
 
           expect(gateway.modelRequests).toHaveLength(2);
@@ -3548,7 +3545,7 @@ describe("cli: models", () => {
   );
 
   test(
-    "fx models --json describes each Gateway model's name, efforts, and speed lanes",
+    "fx models --json describes each Gateway model's name and efforts",
     async () => {
       const home = createIsolatedTestHome();
       const gateway = startFakeGateway([], {
@@ -3582,8 +3579,8 @@ describe("cli: models", () => {
         expect(json.models).toHaveLength(2);
         expect(json.models).toEqual(
           expect.arrayContaining([
-            { id: "openai/astra", name: "Astra", efforts: ["low", "high"], fast: true, ultrafast: true },
-            { id: "provider/plain", efforts: [], fast: false, ultrafast: false },
+            { id: "openai/astra", name: "Astra", efforts: ["low", "high"] },
+            { id: "provider/plain", efforts: [] },
           ]),
         );
       } finally {
@@ -5347,7 +5344,7 @@ describe("cli: error handling", () => {
             "fx ask: --no-save cannot be used with --resume",
           );
           expect(rejected.stderr).toContain(
-            "usage: fx ask [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--image PATH] [--system TEXT] [--json] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save]",
+            "usage: fx ask [--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict] [--image PATH] [--system TEXT] [--json] [--quiet] [--prompt-permissions] [--timeout <seconds>] [--config <key=value>] [--no-save]",
           );
         }
         expect(gateway.requests).toHaveLength(0);
@@ -5759,7 +5756,7 @@ describe("cli: completion", () => {
     }
   }, TIMEOUT);
 
-  test.skipIf(!shellAvailable("zsh"))("fx completion zsh offers the same candidates", async () => {
+  test.skipIf(!Bun.which("zsh") !== null)("fx completion zsh offers the same candidates", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-completion-zsh-")));
     try {
       const script = await writeScript("zsh", home);
@@ -5784,7 +5781,7 @@ describe("cli: completion", () => {
     }
   }, TIMEOUT);
 
-  test.skipIf(!shellAvailable("fish"))("fx completion fish offers the same candidates", async () => {
+  test.skipIf(!Bun.which("fish") !== null)("fx completion fish offers the same candidates", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-completion-fish-")));
     try {
       const script = await writeScript("fish", home);

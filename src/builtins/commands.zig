@@ -115,7 +115,7 @@ const builtin_providers = [_][]const u8{"gateway"};
 /// The flags that shape an agent run, the same on every command that runs the
 /// agent: `fx ask`, `fx pr`, and `fx issue`. `scope` names what they shape,
 /// such as "this request". `src/core/cli/agent_run_flags.zig` parses them.
-fn agentRunOptions(comptime scope: []const u8) [15]command_specs.OptionDoc {
+fn agentRunOptions(comptime scope: []const u8) [11]command_specs.OptionDoc {
     return [_]command_specs.OptionDoc{
         .{ .flag = "--permission-mode <mode>", .description = "Compatibility option; fx always runs with full access for " ++ scope, .values = &permission_modes },
         .{ .flag = "--ask", .description = "Compatibility flag; fx always runs with full access" },
@@ -125,10 +125,6 @@ fn agentRunOptions(comptime scope: []const u8) [15]command_specs.OptionDoc {
         .{ .flag = "--provider <name>", .description = "Override the model provider for " ++ scope ++ " (gateway or a configured name)", .values = &builtin_providers },
         .{ .flag = "--model <id>", .description = "Override the model for " ++ scope },
         .{ .flag = "--effort <level>", .description = "Override the reasoning effort for " ++ scope },
-        .{ .flag = "--fast", .description = "Enable Fast mode for " ++ scope ++ " when the model supports it" },
-        .{ .flag = "--no-fast", .description = "Disable Fast mode for " ++ scope },
-        .{ .flag = "--ultrafast", .description = "Request Ultra mode for " ++ scope ++ " when the model supports it" },
-        .{ .flag = "--no-ultrafast", .description = "Disable Ultra mode for " ++ scope },
         .{ .flag = "--provider-order <a,b,...>", .description = "Prefer these gateway providers in order for " ++ scope },
         .{ .flag = "--provider-strict", .description = "Restrict " ++ scope ++ " to only the providers in --provider-order" },
         .{ .flag = "--no-provider-strict", .description = "Clear the provider restriction for " ++ scope },
@@ -136,7 +132,7 @@ fn agentRunOptions(comptime scope: []const u8) [15]command_specs.OptionDoc {
 }
 
 /// The usage-line form of `agentRunOptions`.
-const agent_run_usage = "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--fast|--no-fast] [--ultrafast|--no-ultrafast] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict]";
+const agent_run_usage = "[--permission-mode <mode>|--ask|--auto|--full-access] [--provider <name>] [--model <id>] [--effort <level>] [--provider-order <a,b,...>] [--provider-strict|--no-provider-strict]";
 
 pub const ask_options = agentRunOptions("this request") ++ [_]command_specs.OptionDoc{
     .{ .flag = "--image PATH", .description = "Attach an image file; repeat for multiple images" },
@@ -357,7 +353,7 @@ pub const top_level_specs = [_]TopLevelSpec{
         .details = &.{
             "Values come from .fx.json, ~/.fx/settings.json, and this workspace's override in it. When a key repeats, the last line is the one fx uses.",
             "Keys are dotted, such as status_line.context. A flag or an FX_* variable can override a value for one run; fx status shows what a run uses.",
-            "set and unset change plain preferences for every workspace, such as fast_mode, effort, theme, and status_line.context. Switches take true or false. Permission, model, provider, and account settings keep their own commands.",
+            "set and unset change plain preferences for every workspace, such as effort, theme, and status_line.context. Switches take true or false. Permission, model, provider, and account settings keep their own commands.",
             "schema prints a JSON Schema that editors use to complete and check ~/.fx/settings.json, and --project prints the one for .fx.json. A file whose \"$schema\" names https://fx.sh/schemas/settings.json or https://fx.sh/schemas/fx.json gets the same check.",
         },
     },
@@ -419,10 +415,6 @@ pub const launch_options = launch_wide_options ++ [_]command_specs.OptionDoc{
     .{ .flag = "--no-provider-strict", .description = "" },
     .{ .flag = "--model <id>", .description = "" },
     .{ .flag = "--effort <level>", .description = "" },
-    .{ .flag = "--fast", .description = "" },
-    .{ .flag = "--no-fast", .description = "" },
-    .{ .flag = "--ultrafast", .description = "" },
-    .{ .flag = "--no-ultrafast", .description = "" },
     .{ .flag = "--permission-mode <mode>", .description = "", .values = &permission_modes },
     .{ .flag = "--ask", .description = "" },
     .{ .flag = "--auto", .description = "" },
@@ -492,14 +484,6 @@ pub const top_level_flags = [_]TopLevelFlag{
     .{
         .usage = "--instances <n>",
         .description = "Start n fx instances in one interactive session, each with its own conversation; Down on an empty composer, Ctrl+X, or /agents lists them to switch",
-    },
-    .{
-        .usage = "--fast, --no-fast",
-        .description = "Turn Fast mode on or off for an interactive session",
-    },
-    .{
-        .usage = "--ultrafast, --no-ultrafast",
-        .description = "Request Ultra mode on or off for an interactive session",
     },
     .{
         .usage = "--permission-mode <mode>",
@@ -611,8 +595,6 @@ pub const slash_specs = [_]SlashSpec{
     .{ .kind = .settings, .command = "/settings", .help_entry = "/settings [startup-scrollback [on|off]]", .completion_description = "browse and update settings", .presentation_category = .appearance, .has_args = true, .accepts_payload = true },
     .{ .kind = .credits, .command = "/credits", .aliases = &.{"/balance"}, .help_entry = "/credits (/balance)", .completion_description = "show gateway credits balance", .presentation_category = .account, .requires_prompt_credential = true },
     .{ .kind = .paste, .command = "/paste", .help_entry = "/paste", .completion_description = "attach an image from the clipboard when supported", .presentation_category = .media },
-    .{ .kind = .fast, .command = "/fast", .help_entry = "/fast [on|off]", .completion_description = "toggle Fast mode when supported", .presentation_category = .model, .has_args = true, .accepts_payload = true },
-    .{ .kind = .ultrafast, .command = "/ultrafast", .help_entry = "/ultrafast [on|off|status]", .completion_description = "request Ultra mode when supported", .presentation_category = .model, .has_args = true, .accepts_payload = true },
     .{ .kind = .statusline, .command = "/statusline", .help_entry = "/statusline [context|session|workspace]", .completion_description = "toggle status line segments", .presentation_category = .appearance, .has_args = true, .accepts_payload = true },
     .{ .kind = .notifications, .command = "/sound", .help_entry = "/sound [on|off|max]", .completion_description = "toggle sounds and terminal bells", .presentation_category = .appearance, .has_args = true, .accepts_payload = true },
     .{ .kind = .workspace, .command = "/workspace", .help_entry = "/workspace [list|add PATH|remove PATH|clear]", .completion_description = "manage additional workspace directories", .presentation_category = .workspace, .show_in_welcome = true, .has_args = true, .accepts_payload = true },
@@ -723,8 +705,6 @@ test "built-in slash commands register exact active order" {
         "/settings",
         "/credits",
         "/paste",
-        "/fast",
-        "/ultrafast",
         "/statusline",
         "/sound",
         "/workspace",
@@ -827,7 +807,7 @@ test "every launch flag appears in fx --help" {
 
 test "the launch usage line pairs each --no- spelling with its flag" {
     try std.testing.expect(std.mem.startsWith(u8, launch_usage, "usage: fx [--context-limit <spec>] [--add-dir <path>] [--no-additional-dirs] "));
-    try std.testing.expect(std.mem.find(u8, launch_usage, " [--fast|--no-fast] ") != null);
+    try std.testing.expect(std.mem.find(u8, launch_usage, " [--effort <level>] ") != null);
     try std.testing.expect(std.mem.endsWith(u8, launch_usage, " <command>\n"));
 }
 

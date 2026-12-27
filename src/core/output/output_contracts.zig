@@ -596,8 +596,6 @@ pub const StatusSnapshot = struct {
     history_turns: usize,
     session_permission_grants: usize,
     agent_step_limit: usize,
-    /// Requested Ultra mode. The serving provider may still fall back.
-    ultrafast_requested: bool = false,
 
     pub const SessionModes = struct {
         current: []const u8,
@@ -658,7 +656,6 @@ pub const StatusSnapshot = struct {
             .label = "Step limit",
             .value = if (self.agent_step_limit == 0) "unlimited" else try alloc.print("{d}", .{self.agent_step_limit}),
         });
-        try rows.append(alloc, .{ .label = "Ultrafast", .value = if (self.ultrafast_requested) "requested" else "not requested" });
         try rows.append(alloc, .{ .label = "Updates", .value = try safeText(alloc, self.update_channel) });
         try rows.append(alloc, .{
             .label = "Build",
@@ -699,7 +696,6 @@ pub const StatusSnapshot = struct {
         try out.writer.print("[status] history_turns={d}\n", .{self.history_turns});
         try out.writer.print("[status] session_permission_grants={d}\n", .{self.session_permission_grants});
         try out.writer.print("[status] agent_step_limit={d}\n", .{self.agent_step_limit});
-        try out.writer.print("[status] ultrafast_requested={}\n", .{self.ultrafast_requested});
         return try out.toOwnedSlice();
     }
 
@@ -798,7 +794,6 @@ pub const StatusSnapshot = struct {
         try writer.print(",\"history_turns\":{d}", .{self.history_turns});
         try writer.print(",\"session_permission_grants\":{d}", .{self.session_permission_grants});
         try writer.print(",\"agent_step_limit\":{d}", .{self.agent_step_limit});
-        try writer.print(",\"ultrafast_requested\":{}", .{self.ultrafast_requested});
         try writer.writeByte('}');
     }
 };
@@ -922,13 +917,11 @@ pub const PermissionsSnapshot = struct {
     }
 };
 
-/// What fx offers for one listed model: the same efforts and speed lanes a session on that model
+/// What fx offers for one listed model: the same efforts a session on that model
 /// exposes. `efforts` excludes `auto`, which every model accepts.
 pub const ModelDetail = struct {
     name: ?[]const u8 = null,
     efforts: model_capabilities.ReasoningEffortOptions = .{},
-    fast: bool = false,
-    ultrafast: bool = false,
 };
 
 pub const ModelListSnapshot = struct {
@@ -1044,7 +1037,7 @@ pub const ModelListSnapshot = struct {
             if (i > 0) try w.writeByte(',');
             try std.json.Stringify.value(effort.label(), .{}, w);
         }
-        try w.print("],\"fast\":{},\"ultrafast\":{}", .{ detail.fast, detail.ultrafast });
+        try w.writeAll("]");
     }
 
     fn shownCount(self: ModelListSnapshot) usize {
@@ -2245,14 +2238,14 @@ test "core status snapshot text and json stay stable" {
     const text = try snapshot.renderText(std.testing.allocator);
     defer std.testing.allocator.free(text);
     try std.testing.expectEqualStrings(
-        "[status] model=alpha\n[status] update_channel=stable\n[status] build_channel=stable\n[status] auth=missing\n[status] auth_refreshable=false\n[status] auth_help=fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\n[status] permission_mode=ask\n[status] workspace=/tmp/fx\n[status] history_turns=3\n[status] session_permission_grants=1\n[status] agent_step_limit=24\n[status] ultrafast_requested=false\n",
+        "[status] model=alpha\n[status] update_channel=stable\n[status] build_channel=stable\n[status] auth=missing\n[status] auth_refreshable=false\n[status] auth_help=fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\n[status] permission_mode=ask\n[status] workspace=/tmp/fx\n[status] history_turns=3\n[status] session_permission_grants=1\n[status] agent_step_limit=24\n",
         text,
     );
 
     const json = try snapshot.renderJson(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"alpha\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":3,\"session_permission_grants\":1,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
+        "{\"kind\":\"status\",\"model\":\"alpha\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":3,\"session_permission_grants\":1,\"agent_step_limit\":24}",
         json,
     );
 }
@@ -2271,14 +2264,14 @@ test "core status snapshot includes selected team when present" {
     const text = try snapshot.renderText(std.testing.allocator);
     defer std.testing.allocator.free(text);
     try std.testing.expectEqualStrings(
-        "[status] model=alpha\n[status] update_channel=stable\n[status] build_channel=stable\n[status] auth=fx login\n[status] auth_refreshable=true\n[status] team=example-team\n[status] permission_mode=ask\n[status] workspace=/tmp/fx\n[status] history_turns=0\n[status] session_permission_grants=0\n[status] agent_step_limit=24\n[status] ultrafast_requested=false\n",
+        "[status] model=alpha\n[status] update_channel=stable\n[status] build_channel=stable\n[status] auth=fx login\n[status] auth_refreshable=true\n[status] team=example-team\n[status] permission_mode=ask\n[status] workspace=/tmp/fx\n[status] history_turns=0\n[status] session_permission_grants=0\n[status] agent_step_limit=24\n",
         text,
     );
 
     const json = try snapshot.renderJson(std.testing.allocator);
     defer std.testing.allocator.free(json);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"alpha\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"fx login\",\"auth_refreshable\":true,\"team\":\"example-team\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24,\"ultrafast_requested\":false}",
+        "{\"kind\":\"status\",\"model\":\"alpha\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"fx login\",\"auth_refreshable\":true,\"team\":\"example-team\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":24}",
         json,
     );
 }
@@ -2503,8 +2496,6 @@ test "model list json describes each shown model when details are known" {
         .{
             .name = "GPT-6 Astra",
             .efforts = .fromSlice(&.{ types.ReasoningEffort.literal("low"), types.ReasoningEffort.literal("xhigh") }),
-            .fast = true,
-            .ultrafast = true,
         },
         .{},
         .{ .name = "Hidden" },
@@ -2514,8 +2505,8 @@ test "model list json describes each shown model when details are known" {
     try std.testing.expectEqualStrings(
         "{\"kind\":\"models\",\"count\":3,\"shown_count\":2,\"more_count\":1,\"private_models_hidden\":false," ++
             "\"ids\":[\"openai/gpt-6-astra\",\"provider/plain\"],\"models\":[" ++
-            "{\"id\":\"openai/gpt-6-astra\",\"name\":\"GPT-6 Astra\",\"efforts\":[\"low\",\"xhigh\"],\"fast\":true,\"ultrafast\":true}," ++
-            "{\"id\":\"provider/plain\",\"efforts\":[],\"fast\":false,\"ultrafast\":false}]}",
+            "{\"id\":\"openai/gpt-6-astra\",\"name\":\"GPT-6 Astra\",\"efforts\":[\"low\",\"xhigh\"]}," ++
+            "{\"id\":\"provider/plain\",\"efforts\":[]}]}",
         json,
     );
 }
@@ -2795,7 +2786,6 @@ test "core empty session detail snapshot text and json stay stable" {
             .preferences = .{
                 .model = @constCast("model"),
                 .effort = .auto,
-                .fast_mode = false,
             },
             .history = &.{},
             .total_input_tokens = 0,
@@ -2870,7 +2860,6 @@ test "core session detail snapshot preserves history variant shapes" {
             .preferences = .{
                 .model = @constCast("model"),
                 .effort = .auto,
-                .fast_mode = false,
             },
             .history = @constCast(&history),
             .total_input_tokens = 0,
@@ -2955,7 +2944,6 @@ test "core session detail JSON includes assistant execution memory" {
             .preferences = .{
                 .model = @constCast("model"),
                 .effort = .auto,
-                .fast_mode = false,
             },
             .history = @constCast(&history),
             .total_input_tokens = 0,

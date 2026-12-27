@@ -26,7 +26,7 @@ const Op = struct {
     kind: []const u8 = "",
 };
 
-const SendOut = struct { compact: bool, no_fast: bool };
+const SendOut = struct { compact: bool };
 const StatusOut = struct { kind: []const u8, need: ?[]const u8 };
 
 const PlanOut = struct {
@@ -142,7 +142,7 @@ fn diskOut(record: recovery.Record) DiskOut {
 fn planOut(plan: recovery.Plan) PlanOut {
     return .{
         .save = plan.save != null,
-        .send = if (plan.send) |send| .{ .compact = send.compact_first, .no_fast = send.no_fast } else null,
+        .send = if (plan.send) |send| .{ .compact = send.compact_first } else null,
         .status = if (plan.status) |status| .{
             .kind = @tagName(status.kind),
             .need = if (status.need) |need| @tagName(need) else null,

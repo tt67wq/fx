@@ -547,7 +547,6 @@ test "capability resolver uses provider catalog metadata" {
         "zai/glm-4.6",
         .{},
     );
-    try std.testing.expect(!missing.supports_fast_mode);
     try std.testing.expect(!missing.supports_vision);
     try std.testing.expectEqual(model_capabilities.ImageInputSupport.unknown, missing.image_input_support);
 }
@@ -590,7 +589,6 @@ test "capability resolver degrades terminal catalog failures to local capabiliti
         "zai/glm-4.6",
         .{},
     );
-    try std.testing.expect(!capabilities.supports_fast_mode);
     try std.testing.expectEqual(model_capabilities.ImageInputSupport.unknown, capabilities.image_input_support);
 
     fake.outcome = .ready;

@@ -70,9 +70,6 @@ pub fn collect(arena: Allocator, provider: model_provider.ProviderId) ![]Overrid
         const key = try std.mem.concat(arena, u8, &.{ "models.", model_provider.NameKey.fromProvider(model_provider_id).label() });
         try list.append(arena, .{ .variable = "FX_MODEL", .key = key, .value = .{ .string = model } });
     }
-    if (config_runtime.ultrafastModeEnvOverride() catch null) |enabled| {
-        try list.append(arena, .{ .variable = "FX_ULTRAFAST", .key = "ultrafast_mode", .value = .{ .bool = enabled } });
-    }
     if (getenv("FX_REVIEW_MODEL")) |raw| {
         const trimmed = std.mem.trim(u8, raw, " \t\r\n");
         if (trimmed.len > 0) {

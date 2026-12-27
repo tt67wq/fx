@@ -188,8 +188,6 @@ fn loadMigrationPreferences(
             detailed.settings.models.get(.gateway) orelse "anthropic/claude-opus-4.7",
         ),
         .effort = detailed.settings.effort orelse .auto,
-        .fast_mode = detailed.settings.fast_mode orelse false,
-        .ultrafast_mode = detailed.settings.ultrafast_mode orelse false,
     };
 }
 
@@ -211,11 +209,11 @@ test "schema v3 import archives legacy recovery with allocation failure cleanup"
             .origin_workspace_root = @constCast("/workspace"),
             .workspace_root = @constCast("/workspace"),
             .conversation_language = .literal("en"),
-            .preferences = .{ .model = @constCast("test/model"), .effort = .auto, .fast_mode = false },
+            .preferences = .{ .model = @constCast("test/model"), .effort = .auto },
         } },
     });
     defer alloc.free(started);
-    const recovery = "{\"schema_version\":1,\"log_generation\":\"01010101010101010101010101010101\",\"seq\":2,\"event_id\":\"02020202020202020202020202020202\",\"timestamp_ms\":20,\"kind\":\"recovery_checkpoint_set\",\"payload\":{\"checkpoint\":{\"version\":2,\"route_identity\":{\"connection_id\":\"vercel\",\"adapter_kind\":\"vercel_ai_gateway\",\"permission_review_model_id\":\"review\"},\"delivery\":\"possibly_sent\",\"turn_id\":1,\"user\":{\"text\":\"saved request\",\"images\":[]},\"assistant_source\":\"saved partial\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]},\"cause\":\"response_interrupted\",\"action\":\"continuing_response\",\"tool_state\":\"uncertain\",\"route_model\":\"test/model\",\"requested_fast_mode\":false,\"fast_mode\":false,\"max_provider_attempts\":3,\"consumed_provider_attempts\":0,\"outstanding_reservation\":false}}}\n";
+    const recovery = "{\"schema_version\":1,\"log_generation\":\"01010101010101010101010101010101\",\"seq\":2,\"event_id\":\"02020202020202020202020202020202\",\"timestamp_ms\":20,\"kind\":\"recovery_checkpoint_set\",\"payload\":{\"checkpoint\":{\"version\":2,\"route_identity\":{\"connection_id\":\"vercel\",\"adapter_kind\":\"vercel_ai_gateway\",\"permission_review_model_id\":\"review\"},\"delivery\":\"possibly_sent\",\"turn_id\":1,\"user\":{\"text\":\"saved request\",\"images\":[]},\"assistant_source\":\"saved partial\",\"execution\":{\"schema_version\":3,\"tool_steps\":[],\"files\":[]},\"cause\":\"response_interrupted\",\"action\":\"continuing_response\",\"tool_state\":\"uncertain\",\"route_model\":\"test/model\",\"max_provider_attempts\":3,\"consumed_provider_attempts\":0,\"outstanding_reservation\":false}}}\n";
     const events = try std.mem.concat(alloc, u8, &.{ started, recovery });
     defer alloc.free(events);
     try dir.dir.writeFile(std.testing.io, .{ .sub_path = "events.jsonl", .data = events });

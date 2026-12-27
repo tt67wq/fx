@@ -685,8 +685,6 @@ fn readConversation(a: Allocator, locked: *Locked, metadata_bytes: []const u8, m
         .provider = value.provider,
         .model = try a.dupe(u8, value.model),
         .effort = types.ReasoningEffort.parse(value.effort) orelse return problem.set("session.json has an unknown effort", .{}),
-        .fast_mode = value.fast_mode,
-        .ultrafast_mode = value.ultrafast_mode orelse false,
     };
     member.title = value.title;
     member.permissions = readPermissions(a, &locked.dir, problem) catch |err| switch (rules) {

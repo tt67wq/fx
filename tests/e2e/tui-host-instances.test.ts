@@ -107,7 +107,9 @@ async function withHost(
   let session: TmuxSession | null = null;
   try {
     session = await TmuxSession.create({
-      cmd: options.args ? `${JSON.stringify(FX_BIN)} ${options.args}` : FX_BIN,
+      // These tests drive direct tools and instance profiles, so they run
+      // in the full main profile; the default launch is codemode-only.
+      cmd: `${JSON.stringify(FX_BIN)} --profile main${options.args ? ` ${options.args}` : ""}`,
       cwd: workspace,
       env: {
         HOME: home,
@@ -165,13 +167,12 @@ function call(id: string, tool: string, input: object): Response {
   ]);
 }
 
-// A catalog where every model takes an effort and the fast toggle.
+// A catalog where every model takes an effort.
 const PREFERENCE_MODELS = ["profile/model", "openai/gpt-5", "other/model"].map((id) => ({
   id,
   type: "language",
   tags: ["reasoning", "tool-use"],
   reasoning_options: [{ type: "effort", values: ["low", "medium", "high"] }],
-  fast_options: [{ type: "toggle" }],
 }));
 
 // Answers each prompt with DONE_ and its marker.
@@ -323,7 +324,7 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
           // Each instance opens with fx's welcome, on the model the launch
           // chose, and shows only its own turn.
           expect(pane).toContain("Run /help for commands");
-          expect(pane).toContain("auto · gpt-5");
+          expect(pane).toContain("full access · gpt-5");
           expect(pane).toContain(`fx ${index + 1}/3 \u2193`);
           expect(shownAnswers(pane)).toEqual([`HOST_ANSWER_${letter}`]);
         }
@@ -447,64 +448,7 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
     TIMEOUT,
   );
 
-  test(
-    "each instance keeps its own permission mode",
-    async () => {
-      await withHost(runThenAnswer, { instances: 2, env: { FX_PERMISSION_MODE: "ask" } }, async ({ workspace, session }) => {
-        // Full access on the second instance only.
-        await switchAgent(session, "next");
-        await session.waitForPane((pane) => pane.includes("fx 2/2"), 15_000);
-        await session.waitForComposer(15_000);
-        await session.sendText("/permissions full-access");
-        await session.waitForText("mode set to full access", 15_000);
-        expect(await runTurn(session, 1, "touch second-ran")).toBe("done");
-        expect(existsSync(join(workspace, "second-ran"))).toBe(true);
 
-        // The first is still in ask: the same kind of command asks first.
-        await switchAgent(session, "previous");
-        await session.waitForPane((pane) => pane.includes("fx 1/2"), 15_000);
-        expect(await runTurn(session, 2, "touch first-ran")).toBe("asked");
-        expect(existsSync(join(workspace, "first-ran"))).toBe(false);
-        await approve(session, 2, "1");
-        expect(existsSync(join(workspace, "first-ran"))).toBe(true);
-      });
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "an always approval belongs to its own instance and outlives another's /new",
-    async () => {
-      await withHost(runThenAnswer, { instances: 2, env: { FX_PERMISSION_MODE: "ask" } }, async ({ workspace, session }) => {
-        const marker = join(workspace, "shared-marker");
-        // Always on the first instance.
-        expect(await runTurn(session, 1, "touch shared-marker")).toBe("asked");
-        await approve(session, 1, "2");
-        expect(existsSync(marker)).toBe(true);
-        rmSync(marker);
-        expect(await runTurn(session, 2, "touch shared-marker")).toBe("done");
-        expect(existsSync(marker)).toBe(true);
-        rmSync(marker);
-
-        // The second instance never approved it, so it asks.
-        await switchAgent(session, "next");
-        await session.waitForPane((pane) => pane.includes("fx 2/2"), 15_000);
-        expect(await runTurn(session, 3, "touch shared-marker")).toBe("asked");
-        await approve(session, 3, "1");
-        rmSync(marker);
-
-        // A new session on the second ends only its own approvals.
-        await session.waitForComposer(15_000);
-        await session.sendText("/new");
-        await session.waitForPane((pane) => !pane.includes("PERM_DONE_3") && pane.includes("fx 2/2"), 15_000);
-        await switchAgent(session, "previous");
-        await session.waitForPane((pane) => pane.includes("fx 1/2"), 15_000);
-        expect(await runTurn(session, 4, "touch shared-marker")).toBe("done");
-        expect(existsSync(marker)).toBe(true);
-      });
-    },
-    TIMEOUT,
-  );
 
   test(
     "/close on the first instance hands over to the next, and the host keeps running",
@@ -1048,12 +992,12 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
 
 
   test(
-    "a launched instance's model and speed changes reach its own turns and no other's",
+    "a launched instance's model and effort changes reach its own turns and no other's",
     async () => {
       for (const launch of ["instances", "launch"] as const) {
         const requests: Array<{ body: string; headers: Headers }> = [];
         await withHost(echoMarker, {
-          args: `${launch === "instances" ? "--instances 2 " : ""}--model openai/gpt-5 --effort high --fast`,
+          args: `${launch === "instances" ? "--instances 2 " : ""}--model openai/gpt-5 --effort high`,
           env: { FX_MODEL: undefined },
           models: PREFERENCE_MODELS,
           requests,
@@ -1066,7 +1010,7 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
           }
           await session.waitForPane((pane) => pane.includes("fx 2/2"), 15_000);
           await session.waitForComposer(15_000);
-          await session.sendText("/model other/model low normal");
+          await session.sendText("/model other/model low");
           await session.waitForText("Switched to other/model", 15_000);
           await session.waitForComposer(15_000);
           await promptMarker(session, "SECOND_AFTER");
@@ -1076,7 +1020,7 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
           await promptMarker(session, "FIRST_AFTER");
         });
         expect(preferencesOf(requests, "SECOND_AFTER"), launch).toEqual({ model: "other/model", reasoning: "low", speed: null });
-        expect(preferencesOf(requests, "FIRST_AFTER"), launch).toEqual({ model: "openai/gpt-5", reasoning: "high", speed: "fast" });
+        expect(preferencesOf(requests, "FIRST_AFTER"), launch).toEqual({ model: "openai/gpt-5", reasoning: "high", speed: null });
       }
     },
     TIMEOUT * 2,

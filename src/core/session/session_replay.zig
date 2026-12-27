@@ -5,6 +5,7 @@ const session_codec = @import("session_codec.zig");
 const session_event = @import("session_event.zig");
 const session_projection = @import("session_projection.zig");
 const text_utils = @import("../shared/text_utils.zig");
+const types = @import("../shared/types.zig");
 
 const Allocator = std.mem.Allocator;
 const Identifier = session_event.Identifier;
@@ -696,7 +697,6 @@ test "session replay parser honors exact copied boundary" {
             .preferences = .{
                 .model = @constCast("model-a"),
                 .effort = .auto,
-                .fast_mode = false,
             },
         } },
     });
@@ -706,7 +706,7 @@ test "session replay parser honors exact copied boundary" {
         .seq = 2,
         .event_id = second_id,
         .timestamp_ms = 20,
-        .event = .{ .preferences_changed = .{ .fast_mode = true } },
+        .event = .{ .preferences_changed = .{ .effort = types.ReasoningEffort.literal("high") } },
     });
     defer alloc.free(second);
 
@@ -733,7 +733,7 @@ test "session replay parser honors exact copied boundary" {
     var state = try replayBoundary(alloc, file, copied);
     defer state.deinit(alloc);
     try std.testing.expectEqualStrings("replay-boundary", state.id);
-    try std.testing.expect(!state.preferences.fast_mode);
+    try std.testing.expectEqual(types.ReasoningEffort.auto, state.preferences.effort);
     try std.testing.expectError(
         error.InvalidSessionFormat,
         replayExactPosition(
@@ -753,7 +753,7 @@ test "session replay parser honors exact copied boundary" {
     );
     defer imported.deinit(alloc);
     try std.testing.expectEqualStrings("replay-boundary", imported.state.id);
-    try std.testing.expect(!imported.state.preferences.fast_mode);
+    try std.testing.expectEqual(types.ReasoningEffort.auto, imported.state.preferences.effort);
 
     const complete = CommitPosition{
         .log_generation = generation,
@@ -770,7 +770,7 @@ test "session replay parser honors exact copied boundary" {
         complete,
     );
     defer resumed.deinit(alloc);
-    try std.testing.expect(resumed.preferences.fast_mode);
+    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), resumed.preferences.effort);
 
     const exact_state = try replayBoundary(alloc, file, copied);
     var exact = try replayFromCheckpoint(
@@ -781,7 +781,7 @@ test "session replay parser honors exact copied boundary" {
         copied,
     );
     defer exact.deinit(alloc);
-    try std.testing.expect(!exact.preferences.fast_mode);
+    try std.testing.expectEqual(types.ReasoningEffort.auto, exact.preferences.effort);
 
     var mismatched = complete;
     mismatched.through_event_id = @splat(0xff);
@@ -905,7 +905,6 @@ test "bounded child identity reads stop at their limit" {
             .preferences = .{
                 .model = @constCast("model-a"),
                 .effort = .auto,
-                .fast_mode = false,
             },
         } },
     });
@@ -981,7 +980,6 @@ test "session replay parser frees line allocation on every caller path" {
             .preferences = .{
                 .model = @constCast("model-a"),
                 .effort = .auto,
-                .fast_mode = false,
             },
         } },
     });

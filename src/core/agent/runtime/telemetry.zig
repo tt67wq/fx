@@ -294,16 +294,10 @@ pub fn traceCancelObserved(ctx: TraceContext, active_tool_known: bool) void {
     debug_trace.eventf("interrupt", "cancel_observed", ctx, "active_tool_known={s}", .{if (active_tool_known) "true" else "false"});
 }
 
-pub fn traceGatewayProviderOptions(ctx: TraceContext, model: []const u8, fast_mode: bool, effort: ReasoningEffort, provider_opts: model_capabilities.ResolvedProviderOptions) void {
+pub fn traceGatewayProviderOptions(ctx: TraceContext, model: []const u8, effort: ReasoningEffort, provider_opts: model_capabilities.ResolvedProviderOptions) void {
     const reasoning_outcome = if (provider_opts.reasoning != null)
         "selected"
     else if (effort.isDefault())
-        "default"
-    else
-        "unsupported_or_missing";
-    const fast_outcome = if (provider_opts.fast)
-        "selected"
-    else if (!fast_mode)
         "default"
     else
         "unsupported_or_missing";
@@ -311,13 +305,11 @@ pub fn traceGatewayProviderOptions(ctx: TraceContext, model: []const u8, fast_mo
         "gateway",
         "provider_options",
         ctx,
-        "model={s} fast_mode={s} effort={s} reasoning={s} fast={s}",
+        "model={s} effort={s} reasoning={s}",
         .{
             model,
-            if (fast_mode) "true" else "false",
             effort.label(),
             reasoning_outcome,
-            fast_outcome,
         },
     );
 }

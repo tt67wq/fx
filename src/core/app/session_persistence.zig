@@ -762,12 +762,9 @@ pub const Persistence = struct {
     v2_children: ?*subagent_child_state.V2Children = null,
     workspace_preferences: ?session_codec.DurableSessionPreferences = null,
     session_preferences: ?session_codec.DurableSessionPreferences = null,
-    fast_mode_model_bound: bool = false,
     process_provider_override: ?model_provider.ProviderId = null,
     process_model_override: ?[]u8 = null,
     process_effort_override: ?types.ReasoningEffort = null,
-    process_fast_override: ?bool = null,
-    process_ultrafast_override: ?bool = null,
     session_picker: SessionPicker = .{},
     session_picker_load: SessionPickerLoad = .{},
     session_picker_cache: SessionPickerCatalogCache = .{},
@@ -798,7 +795,7 @@ pub const Persistence = struct {
     /// in a static release-binary template.
     pub fn initInto(storage: *Persistence) void {
         comptime {
-            if (@typeInfo(Persistence).@"struct".field_names.len != 28) {
+            if (@typeInfo(Persistence).@"struct".field_names.len != 25) {
                 @compileError("update Persistence.initInto for the changed field set");
             }
         }
@@ -808,12 +805,9 @@ pub const Persistence = struct {
         storage.v2_children = null;
         storage.workspace_preferences = null;
         storage.session_preferences = null;
-        storage.fast_mode_model_bound = false;
         storage.process_provider_override = null;
         storage.process_model_override = null;
         storage.process_effort_override = null;
-        storage.process_fast_override = null;
-        storage.process_ultrafast_override = null;
         storage.session_picker = .{};
         storage.session_picker_load = .{};
         storage.session_picker_cache = .{};
@@ -904,7 +898,6 @@ test "persistence in-place initialization preserves empty ownership" {
     try std.testing.expect(persistence.v2_store == null);
     try std.testing.expect(persistence.v2 == null);
     try std.testing.expect(persistence.subagent_host == null);
-    try std.testing.expect(!persistence.fast_mode_model_bound);
     try std.testing.expect(!persistence.session_picker.active);
     try std.testing.expect(persistence.session_picker_load.task == null);
     try std.testing.expect(!persistence.session_picker_cache.ready);

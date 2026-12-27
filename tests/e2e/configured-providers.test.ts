@@ -809,12 +809,12 @@ describe("configured providers", () => {
     } finally { f.close(); }
   }, 25000);
 
-  test("declared fast mode on a custom connection keeps requests at standard speed", async () => {
+  test("legacy supports_fast_mode metadata is ignored and requests stay at standard speed", async () => {
     const f = fixture();
     try {
       (f.settings.providers as any).local.model_metadata["local-model"].supports_fast_mode = true;
       f.save();
-      const result = await runFx(["ask", "--json", "--no-save", "--fast", "hello"], { cwd: f.workspace, env: f.env, timeoutMs: 20000 });
+      const result = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: f.env, timeoutMs: 20000 });
       if (result.code !== 0) throw new Error(result.stdout + result.stderr);
       expect(f.requests).toHaveLength(1);
       // Fast is a gateway service tier; a chat-completions connection has no

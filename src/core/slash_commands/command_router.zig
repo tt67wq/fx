@@ -37,8 +37,6 @@ pub const ParsedCommand = union(enum) {
     settings: []const u8,
     credits,
     paste,
-    fast: []const u8,
-    ultrafast: []const u8,
     statusline: []const u8,
     notifications: []const u8,
     workspace: []const u8,
@@ -82,8 +80,6 @@ pub const CommandHandlers = struct {
     handle_settings: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     show_credits: *const fn (ctx: *anyopaque) anyerror!void,
     paste_clipboard: *const fn (ctx: *anyopaque) anyerror!void,
-    handle_fast: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
-    handle_ultrafast: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     handle_statusline: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     rename_session: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     handle_notifications: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
@@ -130,8 +126,6 @@ fn parsedCommand(kind: SlashKind, payload: []const u8) ParsedCommand {
         .settings => .{ .settings = payload },
         .credits => .credits,
         .paste => .paste,
-        .fast => .{ .fast = payload },
-        .ultrafast => .{ .ultrafast = payload },
         .statusline => .{ .statusline = payload },
         .notifications => .{ .notifications = payload },
         .workspace => .{ .workspace = payload },
@@ -199,8 +193,6 @@ pub fn route(registry: SlashRegistry, handlers: *const CommandHandlers, cmd: []c
         .settings => |rest| try handlers.handle_settings(handlers.ctx, rest),
         .credits => try handlers.show_credits(handlers.ctx),
         .paste => try handlers.paste_clipboard(handlers.ctx),
-        .fast => |rest| try handlers.handle_fast(handlers.ctx, rest),
-        .ultrafast => |rest| try handlers.handle_ultrafast(handlers.ctx, rest),
         .statusline => |rest| try handlers.handle_statusline(handlers.ctx, rest),
         .notifications => |rest| try handlers.handle_notifications(handlers.ctx, rest),
         .workspace => |rest| try handlers.handle_workspace(handlers.ctx, rest),
@@ -312,28 +304,6 @@ test "parse recognizes exact no-payload commands" {
     try std.testing.expectEqual(ParsedCommand.credits, parse(testSlashRegistry(), "/balance"));
     try std.testing.expectEqual(ParsedCommand.paste, parse(testSlashRegistry(), "/paste"));
     try std.testing.expectEqual(ParsedCommand.version, parse(testSlashRegistry(), "/version"));
-}
-
-test "parse extracts fast command payload" {
-    switch (parse(testSlashRegistry(), "/fast")) {
-        .fast => |rest| try std.testing.expectEqualStrings("", rest),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(testSlashRegistry(), "/fast off")) {
-        .fast => |rest| try std.testing.expectEqualStrings("off", rest),
-        else => return error.TestExpectedEqual,
-    }
-}
-
-test "parse extracts ultrafast command payload" {
-    switch (parse(testSlashRegistry(), "/ultrafast")) {
-        .ultrafast => |rest| try std.testing.expectEqualStrings("", rest),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(testSlashRegistry(), "/ultrafast status")) {
-        .ultrafast => |rest| try std.testing.expectEqualStrings("status", rest),
-        else => return error.TestExpectedEqual,
-    }
 }
 
 test "parse extracts settings command payload" {
@@ -530,8 +500,6 @@ fn testHandlers(ctx: *TestContext) CommandHandlers {
         .handle_settings = unexpectedPayload,
         .show_credits = unexpectedNoPayload,
         .paste_clipboard = unexpectedNoPayload,
-        .handle_fast = unexpectedPayload,
-        .handle_ultrafast = unexpectedPayload,
         .handle_statusline = unexpectedPayload,
         .rename_session = unexpectedPayload,
         .handle_notifications = unexpectedPayload,

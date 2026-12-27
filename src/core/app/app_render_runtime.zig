@@ -533,7 +533,6 @@ pub fn Runtime(comptime App: type) type {
         var model_completions_buf: [32][]const u8 = undefined;
         var effort_picker_values_buf: [types.ReasoningEffort.max_options + 1]types.ReasoningEffort = undefined;
         var effort_picker_labels_buf: [types.ReasoningEffort.max_options + 1][]const u8 = undefined;
-        var fast_picker_labels_buf: [3][]const u8 = undefined;
         var provider_picker_column: provider_picker_runtime.ColumnBuffer = .{};
         noinline fn footerContext(
             app: *App,
@@ -587,19 +586,6 @@ pub fn Runtime(comptime App: type) type {
                         if (effort_command and count > 0) {
                             effort_command_preview = types.ReasoningEffort.parseDisplayLabel(picker_items[picker_index % count]);
                         }
-                    },
-                    .fast => {
-                        const count = input_completion_runtime.CompletionRuntime(App).speedPickerLabels(
-                            app,
-                            picker_query.query,
-                            &fast_picker_labels_buf,
-                        );
-                        picker_items = fast_picker_labels_buf[0..count];
-                        picker_index = input_completion_runtime.CompletionRuntime(App).speedPickerIndex(
-                            app,
-                            picker_items,
-                        );
-                        picker_window_start = app.input_runtime.picker.model_picker_fast_window_start;
                     },
                 }
             }
@@ -663,7 +649,6 @@ pub fn Runtime(comptime App: type) type {
             const visible_model = pending_model orelse provider_runtime.modelOf(app, agent);
             const visible_capabilities = model_capabilities.resolveForApp(App, app, visible_model);
             const active_capabilities_pending = pending_model == null and app.isModelCacheLoading();
-            const model_supports_fast = visible_capabilities.supports_fast_mode;
             const model_supports_effort = visible_capabilities.reasoning_efforts.len > 0 or
                 (active_capabilities_pending and !agent.effort.isDefault());
             const visible_effort = if (effort_command_preview) |effort|
@@ -674,16 +659,7 @@ pub fn Runtime(comptime App: type) type {
                 agent.effort
             else
                 .auto;
-            const active_fast_mode_model_bound = if (comptime @hasDecl(App, "fastModeModelBound"))
-                app.fastModeModelBound(agent)
-            else
-                true;
-            const fast_indicator_active = if (pending_model != null)
-                visible_capabilities.intrinsic_fast or
-                    (model_supports_fast and pendingPickerFastMode(model_query, app.input_runtime.picker.model_picker_fast_index))
-            else
-                visible_capabilities.intrinsic_fast or
-                    (app.fast_mode and active_fast_mode_model_bound);
+            const fast_indicator_active = visible_capabilities.intrinsic_fast;
 
             const upgrade_label = app.upgrader.statusLabel(upgrade_status_buf);
             const yolo_warning_active =
@@ -720,13 +696,7 @@ pub fn Runtime(comptime App: type) type {
                 }
             }
 
-            var statusline = buildStatuslineItems(app, agent, visible_model);
-            statusline.ultrafast_indicator_active = if (pending_model != null)
-                visible_capabilities.supports_ultrafast_mode and std.mem.eql(u8, pendingPickerSpeed(model_query, app.input_runtime.picker.model_picker_fast_index), "ultrafast")
-            else if (comptime @hasField(@TypeOf(agent.worker), "agent_turn_settings"))
-                agent.worker.agent_turn_settings.ultrafast_mode
-            else
-                false;
+            const statusline = buildStatuslineItems(app, agent, visible_model);
 
             return .{
                 .slash_registry = app.slashRegistry(),
@@ -914,22 +884,6 @@ pub fn Runtime(comptime App: type) type {
             return items;
         }
 
-        fn pendingPickerSpeed(query: ?picker_state.ModelPickerQuery, speed_index: usize) []const u8 {
-            if (query) |picker_query| {
-                if (picker_query.stage == .fast) {
-                    const typed = std.mem.trim(u8, picker_query.query, " \t");
-                    for (picker_state.model_picker_speed_options) |speed| {
-                        if (std.ascii.eqlIgnoreCase(typed, speed)) return speed;
-                    }
-                }
-            }
-            return picker_state.model_picker_speed_options[speed_index % picker_state.model_picker_speed_options.len];
-        }
-
-        fn pendingPickerFastMode(query: ?picker_state.ModelPickerQuery, speed_index: usize) bool {
-            return std.mem.eql(u8, pendingPickerSpeed(query, speed_index), "fast");
-        }
-
         pub fn flushRequestedFrame(app: *App, agent: *AppAgent) !void {
             if (comptime @hasDecl(@TypeOf(app.shell), "sessionScrollbackHandoffPending")) {
                 if (app.shell.sessionScrollbackHandoffPending()) return;
@@ -1086,7 +1040,6 @@ pub fn Runtime(comptime App: type) type {
                 },
             );
         }
-
         fn attemptRequestedFrame(
             app: *App,
             agent: *AppAgent,
@@ -3863,7 +3816,6 @@ const CoordinatorTestApp = struct {
     skills: skill_runtime.Runtime = .{},
     model_cache: model_cache_runtime.Runtime = model_cache_runtime.Runtime.init(std.testing.allocator, "/v1/models"),
     model_cache_loading: bool = false,
-    fast_mode: bool = false,
     statusline_context: bool = false,
     intrinsic_fast_model: ?[]const u8 = null,
     gateway_metadata_model: ?[]const u8 = null,
@@ -4155,11 +4107,11 @@ test "core.app_render_runtime keeps configured controls visible while model capa
         .alloc = alloc,
         .shell = .{},
         .model_cache_loading = true,
-        .fast_mode = true,
+        .intrinsic_fast_model = "anthropic/claude-opus-4.8-fast",
         .main_agent = .{ .effort = types.ReasoningEffort.literal("xhigh") },
     };
     defer app.deinit();
-    try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8");
+    try app.selected_model.appendSlice(alloc, "anthropic/claude-opus-4.8-fast");
 
     var upgrade_status_buf: [64]u8 = undefined;
 
@@ -4188,22 +4140,19 @@ test "core.app_render_runtime keeps configured controls visible while model capa
         &hint_buf,
     );
     try std.testing.expectEqualStrings(
-        "run /login · ask · opus 4.8 · xhigh · ⚡︎",
+        "run /login · ask · opus 4.8-fast · xhigh · ⚡︎",
         line,
     );
 }
 
-test "core.app_render_runtime keeps Kimi fast indicator stable across catalog hydration" {
+test "core.app_render_runtime keeps the intrinsic fast indicator stable across catalog hydration" {
     const cases = [_]struct {
         model: []const u8,
-        fast_mode: bool,
         intrinsic_fast: bool,
-        supports_fast_mode: bool,
         expected_indicator: bool,
     }{
-        .{ .model = "moonshotai/kimi-k3", .fast_mode = false, .intrinsic_fast = false, .supports_fast_mode = true, .expected_indicator = false },
-        .{ .model = "moonshotai/kimi-k3", .fast_mode = true, .intrinsic_fast = false, .supports_fast_mode = true, .expected_indicator = true },
-        .{ .model = "moonshotai/kimi-k3-fast", .fast_mode = false, .intrinsic_fast = true, .supports_fast_mode = false, .expected_indicator = true },
+        .{ .model = "moonshotai/kimi-k3", .intrinsic_fast = false, .expected_indicator = false },
+        .{ .model = "moonshotai/kimi-k3-fast", .intrinsic_fast = true, .expected_indicator = true },
     };
 
     for (cases) |case| {
@@ -4212,10 +4161,7 @@ test "core.app_render_runtime keeps Kimi fast indicator stable across catalog hy
                 .alloc = std.testing.allocator,
                 .shell = .{},
                 .model_cache_loading = catalog_loading,
-                .fast_mode = case.fast_mode,
                 .intrinsic_fast_model = if (case.intrinsic_fast) case.model else null,
-                .gateway_metadata_model = if (catalog_loading) null else case.model,
-                .gateway_metadata = .{ .supports_fast_mode = case.supports_fast_mode },
             };
             defer app.deinit();
             try app.selected_model.appendSlice(std.testing.allocator, case.model);
@@ -4236,32 +4182,6 @@ test "core.app_render_runtime keeps Kimi fast indicator stable across catalog hy
             try std.testing.expectEqual(case.expected_indicator, ctx.fast_indicator_active);
         }
     }
-}
-
-test "core.app_render_runtime keeps a bound fast preference stable after catalog hydration" {
-    var app = CoordinatorTestApp{
-        .alloc = std.testing.allocator,
-        .shell = .{},
-        .fast_mode = true,
-        .gateway_metadata_model = "anthropic/claude-fable-5",
-    };
-    defer app.deinit();
-    try app.selected_model.appendSlice(std.testing.allocator, "anthropic/claude-fable-5");
-
-    var upgrade_status_buf: [64]u8 = undefined;
-
-    var waiting_note_buf: [128]u8 = undefined;
-    const steering: SteeringProjection = .{};
-    const ctx = Runtime(CoordinatorTestApp).footerContext(
-        &app,
-        (&app).agent(),
-        &upgrade_status_buf,
-        &waiting_note_buf,
-        0,
-        &steering,
-    );
-
-    try std.testing.expect(ctx.fast_indicator_active);
 }
 
 test "core.app_render_runtime projects only the visible inline completion suffix" {

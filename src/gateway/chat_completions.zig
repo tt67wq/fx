@@ -233,7 +233,6 @@ fn metadata_entry(metadata: definitions.ModelMetadata) catalog.ModelCatalogEntry
             .capacity = 0,
             .pointer_stability = .{},
         },
-        .supports_fast_mode = metadata.supports_fast_mode orelse false,
         .has_explicit_caching = metadata.supports_explicit_caching orelse false,
         .has_implicit_caching = metadata.supports_implicit_caching orelse false,
         // Chat completions sends images as inline base64 content parts, so
@@ -272,7 +271,7 @@ fn fetch_catalog(raw: ?*anyopaque, alloc: Allocator, input: catalog.FetchInput) 
 test "configured capability lookup matches catalog projection and preserves unknowns" {
     const alloc = std.testing.allocator;
     var registry = try definitions.Registry.parse_json(alloc,
-        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"},"model_metadata":{"small":{"context_window":8192,"max_output_tokens":512,"supports_tool_use":true,"supports_vision":true,"supports_fast_mode":true,"supports_explicit_caching":true,"supports_implicit_caching":true,"reasoning_efforts":["low","high"]},"large":{"context_window":32768,"max_output_tokens":1024,"supports_tool_use":false},"partial":{"max_output_tokens":128},"unknown":{}}}}
+        \\{"local":{"protocol":"openai-chat-completions","base_url":"http://localhost:1234/v1","auth":{"type":"none"},"model_metadata":{"small":{"context_window":8192,"max_output_tokens":512,"supports_tool_use":true,"supports_vision":true,"supports_explicit_caching":true,"supports_implicit_caching":true,"reasoning_efforts":["low","high"]},"large":{"context_window":32768,"max_output_tokens":1024,"supports_tool_use":false},"partial":{"max_output_tokens":128},"unknown":{}}}}
     );
     defer registry.deinit(alloc);
     const provider = bundle(registry.get("local").?).model_catalog.?;
@@ -294,7 +293,6 @@ test "configured capability lookup matches catalog projection and preserves unkn
     try std.testing.expect(provider.lookupCapabilities("unknown").?.max_output_tokens == null);
     try std.testing.expectEqualDeep(model_capabilities.Capabilities{}, provider.lookupCapabilities("missing-fast").?);
     const small = provider.lookupCapabilities("small").?;
-    try std.testing.expect(small.supports_fast_mode);
     try std.testing.expect(small.supports_explicit_caching);
     try std.testing.expect(small.supports_implicit_caching);
     try std.testing.expect(small.supports_reasoning);
@@ -302,7 +300,6 @@ test "configured capability lookup matches catalog projection and preserves unkn
     try std.testing.expectEqualStrings("low", small.reasoning_efforts.values[0].label());
     try std.testing.expectEqualStrings("high", small.reasoning_efforts.values[1].label());
     const large = provider.lookupCapabilities("large").?;
-    try std.testing.expect(!large.supports_fast_mode);
     try std.testing.expect(!large.supports_reasoning);
     try std.testing.expectEqual(@as(usize, 0), large.reasoning_efforts.len);
 }

@@ -1096,21 +1096,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                     var values: [types.ReasoningEffort.max_options + 1]types.ReasoningEffort = undefined;
                     navigatePickerOptions(&app.input_runtime.picker.model_picker_effort_index, &app.input_runtime.picker.model_picker_effort_window_start, effortCompletionValues(app, effortPickerModel(app, query.command), query.query, &values), delta);
                 },
-                .fast => {
-                    var labels: [3][]const u8 = undefined;
-                    const count = speedPickerLabels(app, query.query, &labels);
-                    if (count == 0) return;
-                    var display_index = speedPickerIndex(app, labels[0..count]);
-                    navigatePickerOptions(
-                        &display_index,
-                        &app.input_runtime.picker.model_picker_fast_window_start,
-                        count,
-                        delta,
-                    );
-                    app.input_runtime.picker.model_picker_fast_index = speedOptionIndex(
-                        labels[display_index % count],
-                    );
-                },
             }
         }
 
@@ -1207,20 +1192,8 @@ pub fn CompletionRuntime(comptime App: type) type {
                         app.alloc,
                         model,
                         model_capabilities.reasoningEffortIndex(capabilities, effort),
-                        capabilities.supports_fast_mode,
-                        false,
                         .effort,
                     );
-                },
-                .fast => {
-                    const model = try app.alloc.dupe(u8, app.input_runtime.picker.model_picker_pending_model.items);
-                    defer app.alloc.free(model);
-                    const capabilities = model_capabilities.resolveForApp(App, app, model);
-                    const effort = model_capabilities.reasoningEffortAtIndex(capabilities, app.input_runtime.picker.model_picker_effort_index);
-                    const effort_index = model_capabilities.reasoningEffortIndex(capabilities, effort);
-                    const speed = selectedSpeedCompletion(app) orelse return;
-                    try setModelComposerText(app, "/model {s} {s} {s}", .{ model, effort.label(), speed.label });
-                    try app.input_runtime.picker.beginModelPickerFlow(app.alloc, model, effort_index, speed.fast_mode, speed.ultrafast_mode, .fast);
                 },
             }
             app.shell.render_requests.request(.footer);
@@ -1241,15 +1214,9 @@ pub fn CompletionRuntime(comptime App: type) type {
                     if (!app.input_runtime.picker.hasPendingModelPickerSelection()) return false;
                     const model = try app.alloc.dupe(u8, app.input_runtime.picker.model_picker_pending_model.items);
                     defer app.alloc.free(model);
-                    const effort = exactEffortCompletion(app, model, query.query) orelse return false;
-                    const capabilities = model_capabilities.resolveForApp(App, app, model);
-                    if (!capabilities.supports_fast_mode and !capabilities.supports_ultrafast_mode) return false;
-
-                    try setModelComposerText(app, "/model {s} {s} ", .{ model, effort.label() });
-                    try app.input_runtime.picker.beginModelPickerFlow(app.alloc, model, model_capabilities.reasoningEffortIndex(capabilities, effort), capabilities.supports_fast_mode, false, .fast);
-                    return true;
+                    _ = exactEffortCompletion(app, model, query.query) orelse return false;
+                    return false;
                 },
-                .fast => return false,
             }
         }
 
@@ -1289,27 +1256,7 @@ pub fn CompletionRuntime(comptime App: type) type {
                         app.shell.render_requests.request(.footer);
                         return true;
                     };
-                    const capabilities = model_capabilities.resolveForApp(App, app, model);
-                    if (capabilities.supports_fast_mode) {
-                        try setModelComposerText(app, "/model {s} {s} ", .{ model, effort.label() });
-                        try app.input_runtime.picker.beginModelPickerFlow(app.alloc, model, model_capabilities.reasoningEffortIndex(capabilities, effort), true, false, .fast);
-                    } else {
-                        try session_commands.Commands(App).selectModelFromPicker(app, agent, model, effort, app.fast_mode, false);
-                        app.input_runtime.inputResetState().clearCurrent(app.alloc);
-                    }
-                    app.shell.render_requests.request(.footer);
-                    return true;
-                },
-                .fast => {
-                    if (!app.input_runtime.picker.hasPendingModelPickerSelection()) return false;
-                    const model = try app.alloc.dupe(u8, app.input_runtime.picker.model_picker_pending_model.items);
-                    defer app.alloc.free(model);
-                    const speed = selectedSpeedCompletion(app) orelse {
-                        app.shell.render_requests.request(.footer);
-                        return true;
-                    };
-                    const effort = model_capabilities.reasoningEffortAtIndex(model_capabilities.resolveForApp(App, app, model), app.input_runtime.picker.model_picker_effort_index);
-                    try session_commands.Commands(App).selectModelFromPicker(app, agent, model, effort, speed.fast_mode, speed.ultrafast_mode);
+                    try session_commands.Commands(App).selectModelFromPicker(app, agent, model, effort);
                     app.input_runtime.inputResetState().clearCurrent(app.alloc);
                     app.shell.render_requests.request(.footer);
                     return true;
@@ -1367,32 +1314,20 @@ pub fn CompletionRuntime(comptime App: type) type {
 
         fn beginModelPickerOptions(app: *App, agent: *AppAgent, model: []const u8) !void {
             const capabilities = model_capabilities.resolveForApp(App, app, model);
-            const supports_effort = capabilities.reasoning_efforts.len > 0;
-            const supports_fast = capabilities.supports_fast_mode;
-            const supports_ultrafast = capabilities.supports_ultrafast_mode;
-            const supports_speed = supports_fast or supports_ultrafast;
-
-            if (!supports_effort and !supports_speed) {
-                try session_commands.Commands(App).selectModelFromPicker(app, agent, model, agent.effort, app.fast_mode, false);
+            if (capabilities.reasoning_efforts.len == 0) {
+                try session_commands.Commands(App).selectModelFromPicker(app, agent, model, agent.effort);
                 app.input_runtime.inputResetState().clearCurrent(app.alloc);
                 app.shell.render_requests.request(.footer);
                 return;
             }
 
-            const stage: ModelPickerStage = if (supports_effort) .effort else .fast;
-            if (supports_effort) {
-                try setModelComposerText(app, "/model {s} ", .{model});
-            } else {
-                try setModelComposerText(app, "/model {s} auto ", .{model});
-            }
-            // Preselect the product effort default and Fast mode when supported.
+            try setModelComposerText(app, "/model {s} ", .{model});
+            // Preselect the product effort default.
             try app.input_runtime.picker.beginModelPickerFlow(
                 app.alloc,
                 model,
                 model_capabilities.reasoningEffortIndex(capabilities, .auto),
-                supports_fast,
-                false,
-                stage,
+                .effort,
             );
             app.shell.render_requests.request(.footer);
         }
@@ -1401,7 +1336,7 @@ pub fn CompletionRuntime(comptime App: type) type {
             try beginModelPickerOptions(app, agent, model);
         }
 
-        pub fn stepBackModelPicker(app: *App, agent: *AppAgent) !bool {
+        pub fn stepBackModelPicker(app: *App, _: *AppAgent) !bool {
             const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return false;
             if (query.stage == .model or query.command == .effort) return false;
             if (!app.input_runtime.picker.hasPendingModelPickerSelection()) return false;
@@ -1412,17 +1347,6 @@ pub fn CompletionRuntime(comptime App: type) type {
                 .model => return false,
                 .effort => {
                     try restoreModelPickerModelStage(app, model);
-                    return true;
-                },
-                .fast => {
-                    const capabilities = model_capabilities.resolveForApp(App, app, model);
-                    if (capabilities.reasoning_efforts.len > 0) {
-                        const effort_index = model_capabilities.reasoningEffortIndex(capabilities, model_capabilities.reasoningEffortAtIndex(capabilities, app.input_runtime.picker.model_picker_effort_index));
-                        try setModelComposerText(app, "/model {s} ", .{model});
-                        try app.input_runtime.picker.beginModelPickerFlow(app.alloc, model, effort_index, app.fast_mode, agent.worker.agent_turn_settings.ultrafast_mode, .effort);
-                    } else {
-                        try restoreModelPickerModelStage(app, model);
-                    }
                     return true;
                 },
             }
@@ -1528,78 +1452,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             const count = effortCompletionValues(app, model, normalized_query, &values);
             if (count == 0) return null;
             return values[app.input_runtime.picker.model_picker_effort_index % count];
-        }
-
-        const SpeedSelection = struct {
-            label: []const u8,
-            fast_mode: bool,
-            ultrafast_mode: bool,
-        };
-
-        pub fn speedPickerLabels(app: *App, query: []const u8, out: *[3][]const u8) usize {
-            const capabilities = model_capabilities.resolveForApp(
-                App,
-                app,
-                app.input_runtime.picker.model_picker_pending_model.items,
-            );
-            var options: [3][]const u8 = .{ picker_state.model_picker_speed_options[0], undefined, undefined };
-            var option_count: usize = 1;
-            if (capabilities.supports_fast_mode) {
-                options[option_count] = picker_state.model_picker_speed_options[1];
-                option_count += 1;
-            }
-            if (capabilities.supports_ultrafast_mode) {
-                options[option_count] = picker_state.model_picker_speed_options[2];
-                option_count += 1;
-            }
-            return picker_state.filterCompletionLabels(query, options[0..option_count], out[0..]);
-        }
-
-        pub fn speedPickerIndex(app: *const App, labels: []const []const u8) usize {
-            const selected = picker_state.model_picker_speed_options[
-                app.input_runtime.picker.model_picker_fast_index % picker_state.model_picker_speed_options.len
-            ];
-            for (labels, 0..) |label, index| {
-                if (std.ascii.eqlIgnoreCase(label, selected)) return index;
-            }
-            return 0;
-        }
-
-        fn speedOptionIndex(label: []const u8) usize {
-            for (picker_state.model_picker_speed_options, 0..) |option, index| {
-                if (std.ascii.eqlIgnoreCase(label, option)) return index;
-            }
-            return 0;
-        }
-
-        fn speedSelection(label: []const u8) ?SpeedSelection {
-            if (std.ascii.eqlIgnoreCase(label, picker_state.model_picker_speed_options[0])) {
-                return .{ .label = picker_state.model_picker_speed_options[0], .fast_mode = false, .ultrafast_mode = false };
-            }
-            if (std.ascii.eqlIgnoreCase(label, picker_state.model_picker_speed_options[1])) {
-                return .{ .label = picker_state.model_picker_speed_options[1], .fast_mode = true, .ultrafast_mode = false };
-            }
-            if (std.ascii.eqlIgnoreCase(label, picker_state.model_picker_speed_options[2])) {
-                return .{ .label = picker_state.model_picker_speed_options[2], .fast_mode = false, .ultrafast_mode = true };
-            }
-            return null;
-        }
-
-        fn selectedSpeedCompletion(app: *App) ?SpeedSelection {
-            const query = app.input_runtime.picker.activeModelPickerQuery(&app.input_runtime.edit_state) orelse return null;
-            if (query.stage != .fast) return null;
-
-            const normalized_query = std.mem.trim(u8, query.query, " \t");
-            var labels: [3][]const u8 = undefined;
-            const count = speedPickerLabels(app, normalized_query, &labels);
-            if (count == 0) return null;
-            if (speedSelection(normalized_query)) |selection| {
-                for (labels[0..count]) |label| {
-                    if (std.ascii.eqlIgnoreCase(label, selection.label)) return selection;
-                }
-                return null;
-            }
-            return speedSelection(labels[speedPickerIndex(app, labels[0..count])]);
         }
     };
 }
@@ -1825,7 +1677,7 @@ test "model picker effort completion labels survive capability resolution" {
     const rt = CompletionRuntime(ModelPickerCompletionTestApp);
     var app = ModelPickerCompletionTestApp{ .alloc = alloc };
     defer app.deinit();
-    try app.input_runtime.picker.beginModelPickerFlow(alloc, "test/model", 0, false, false, .effort);
+    try app.input_runtime.picker.beginModelPickerFlow(alloc, "test/model", 0, .effort);
 
     var values: [types.ReasoningEffort.max_options + 1]types.ReasoningEffort = undefined;
     const count = rt.effortCompletionValues(&app, rt.effortPickerModel(&app, .model), "", &values);

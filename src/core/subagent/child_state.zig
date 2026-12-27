@@ -637,7 +637,7 @@ pub const TestParent = struct {
 
     pub fn seed(self: *TestParent, instructions: []const u8) session_adapter.Seed {
         return .{
-            .preferences = .{ .model = &self.model, .effort = .auto, .fast_mode = false },
+            .preferences = .{ .model = &self.model, .effort = .auto },
             .language = types.ConversationLanguage.default(),
             .permission_state = .{},
             .instructions = instructions,
@@ -1675,7 +1675,7 @@ test "v2 children live in the parent's log and come back after a reopen (D22)" {
     defer store.deinit(alloc);
     var model = "test-model".*;
     const seed: session_adapter.Seed = .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .model = &model, .effort = .auto },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     };
@@ -1738,7 +1738,7 @@ test "a v2 child keeps the profile it started in after a reopen" {
     defer store.deinit(alloc);
     var model = "test-model".*;
     const seed: session_adapter.Seed = .{
-        .preferences = .{ .model = &model, .effort = .auto, .fast_mode = false },
+        .preferences = .{ .model = &model, .effort = .auto },
         .language = types.ConversationLanguage.default(),
         .permission_state = .{},
     };

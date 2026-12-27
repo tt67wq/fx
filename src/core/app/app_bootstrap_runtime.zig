@@ -96,12 +96,7 @@ fn BootstrapDeps(comptime App: type) type {
             config_runtime.ModelSource,
             []const u8,
             types.ReasoningEffort,
-            bool,
-            bool,
-            bool,
-            ?bool,
             ?types.ReasoningEffort,
-            ?bool,
             ?model_provider.ProviderId,
         ) anyerror!void;
         const InitializePersistenceFn = *const fn (*App, bool) anyerror!void;
@@ -132,8 +127,6 @@ pub fn Runtime(comptime App: type) type {
             provider: ?model_provider.ProviderId = null,
             model: ?[]const u8 = null,
             effort: ?types.ReasoningEffort = null,
-            fast: ?bool = null,
-            ultrafast: ?bool = null,
             /// Borrowed from the launch arguments; StartupState dupes on apply.
             provider_order: ?[]const []const u8 = null,
             provider_strict: ?bool = null,
@@ -199,12 +192,7 @@ pub fn Runtime(comptime App: type) type {
             model_source: config_runtime.ModelSource,
             selected_model: []const u8,
             effort: types.ReasoningEffort,
-            fast_mode: bool,
-            fast_mode_model_bound: bool,
-            configured_ultrafast_mode: bool,
-            ultrafast_process_override: ?bool,
             effort_process_override: ?types.ReasoningEffort,
-            fast_process_override: ?bool,
             provider_process_override: ?model_provider.ProviderId,
         ) !void {
             try app_session_runtime.Runtime(App).configureStartupPreferences(
@@ -215,12 +203,7 @@ pub fn Runtime(comptime App: type) type {
                 model_source,
                 selected_model,
                 effort,
-                fast_mode,
-                fast_mode_model_bound,
-                configured_ultrafast_mode,
-                ultrafast_process_override,
                 effort_process_override,
-                fast_process_override,
                 provider_process_override,
             );
         }
@@ -455,12 +438,10 @@ pub fn Runtime(comptime App: type) type {
                 try provider_runtime.replaceModel(app, selected_model);
             }
             const active_model = provider_runtime.modelOf(app, agent);
-            // Per-launch --effort/--fast flags shape runtime state only; the
+            // Per-launch --effort flags shape runtime state only; the
             // configured and stored preferences keep their pre-flag values.
             const persisted_effort = startup.effort;
-            const persisted_fast_mode = startup.fast_mode;
-            const persisted_ultrafast_mode = startup.configured_ultrafast_mode;
-            startup.applyLaunchTurnOverrides(launch_overrides.effort, launch_overrides.fast, launch_overrides.ultrafast);
+            startup.applyLaunchTurnOverrides(launch_overrides.effort);
             if (launch_overrides.provider_order != null or launch_overrides.provider_strict != null) {
                 try startup.applyLaunchProviderRouting(app.alloc, launch_overrides.provider_order, launch_overrides.provider_strict);
             }
@@ -471,12 +452,7 @@ pub fn Runtime(comptime App: type) type {
                 startup.model_source,
                 active_model,
                 persisted_effort,
-                persisted_fast_mode,
-                startup.fast_mode_model_bound,
-                persisted_ultrafast_mode,
-                startup.ultrafast_process_override,
                 launch_overrides.effort,
-                launch_overrides.fast,
                 launch_overrides.provider,
             );
             // Every later instance starts from what the first did.
@@ -488,12 +464,7 @@ pub fn Runtime(comptime App: type) type {
                     startup.model_source,
                     active_model,
                     persisted_effort,
-                    persisted_fast_mode,
-                    startup.fast_mode_model_bound,
-                    persisted_ultrafast_mode,
-                    startup.ultrafast_process_override,
                     launch_overrides.effort,
-                    launch_overrides.fast,
                     launch_overrides.provider,
                 );
             }
@@ -508,13 +479,10 @@ pub fn Runtime(comptime App: type) type {
             agent.worker.agent_turn_settings.auto_compact_tokens = startup.auto_compact_tokens;
             if (comptime @hasField(App, "context_limits")) app.context_limits = startup.context_limits;
             agent.worker.agent_turn_settings.first_call_tool_choice = startup.first_call_tool_choice;
-            agent.worker.agent_turn_settings.fast_mode = startup.fast_mode;
-            agent.worker.agent_turn_settings.ultrafast_mode = startup.ultrafast_mode;
             agent.worker.agent_turn_settings.effort = startup.effort;
             // Worker-owned memory uses the C allocator, matching worker deinit.
             try agent.worker.setProviderRouting(std.heap.c_allocator, startup.provider_order, startup.provider_strict);
             app.context_enabled = startup.context_enabled;
-            app.fast_mode = startup.fast_mode;
             app.input_runtime.slash_menu_categories = startup.slash_menu_categories;
             app.shell.collapse_tool_calls = startup.collapse_tool_calls;
             if (comptime @hasField(App, "show_thinking")) app.show_thinking = startup.show_thinking;
@@ -702,12 +670,7 @@ const TestCapture = struct {
     runtime_model: [64]u8 = undefined,
     runtime_model_len: usize = 0,
     configured_effort: types.ReasoningEffort = .auto,
-    configured_fast_mode: bool = false,
-    configured_fast_mode_model_bound: bool = false,
-    configured_ultrafast_mode: bool = false,
-    ultrafast_process_override: ?bool = null,
     effort_process_override: ?types.ReasoningEffort = null,
-    fast_process_override: ?bool = null,
     provider_process_override: ?model_provider.ProviderId = null,
     initialize_required: bool = false,
     load_skills_workspace: []const u8 = "",
@@ -780,7 +743,6 @@ const TestApp = struct {
     input_runtime: core_input_runtime.Runtime = .{},
     terminal_input_runtime: ui_input.Runtime = .{},
     context_enabled: bool = true,
-    fast_mode: bool = false,
     auto_upgrade_enabled: bool = true,
     upgrader: auto_upgrade.AutoUpgrade = .{},
     main_agent: struct {
@@ -934,11 +896,6 @@ fn makeStartupState(alloc: Allocator) !app_lifecycle.StartupState {
     state.model_source = .process_override;
     state.permission_mode = .auto;
     state.context_enabled = false;
-    state.fast_mode = true;
-    state.fast_mode_model_bound = true;
-    state.configured_ultrafast_mode = true;
-    state.ultrafast_mode = false;
-    state.ultrafast_process_override = false;
     state.auto_upgrade = false;
     state.update_channel = .dev;
     state.effort = types.ReasoningEffort.literal("high");
@@ -1000,12 +957,7 @@ fn configureSessionPreferencesForTest(
     model_source: config_runtime.ModelSource,
     selected_model: []const u8,
     effort: types.ReasoningEffort,
-    fast_mode: bool,
-    fast_mode_model_bound: bool,
-    configured_ultrafast_mode: bool,
-    ultrafast_process_override: ?bool,
     effort_process_override: ?types.ReasoningEffort,
-    fast_process_override: ?bool,
     provider_process_override: ?model_provider.ProviderId,
 ) !void {
     const capture = active_capture.?;
@@ -1027,12 +979,7 @@ fn configureSessionPreferencesForTest(
         selected_model[0..capture.runtime_model_len],
     );
     capture.configured_effort = effort;
-    capture.configured_fast_mode = fast_mode;
-    capture.configured_fast_mode_model_bound = fast_mode_model_bound;
-    capture.configured_ultrafast_mode = configured_ultrafast_mode;
-    capture.ultrafast_process_override = ultrafast_process_override;
     capture.effort_process_override = effort_process_override;
-    capture.fast_process_override = fast_process_override;
     capture.provider_process_override = provider_process_override;
 }
 
@@ -1112,26 +1059,16 @@ test "app_bootstrap_runtime applies interactive launch flag overrides" {
     try runBootstrapWithOverridesForTest(&app, &capture, .{
         .model = "launch-model",
         .effort = types.ReasoningEffort.literal("low"),
-        .fast = true,
-        .ultrafast = false,
     });
 
     try std.testing.expectEqualStrings("launch-model", capture.runtimeModel());
     try std.testing.expectEqualStrings("launch-model", app.selected_model.items);
-    try std.testing.expect(app.fast_mode);
-    try std.testing.expect(!app.agent().worker.agent_turn_settings.ultrafast_mode);
     try std.testing.expect(app.agent().effort.eql(types.ReasoningEffort.literal("low")));
     // Stored preferences keep the configured values; the flags stay per-launch.
     try std.testing.expect(capture.configured_effort.eql(types.ReasoningEffort.literal("high")));
-    try std.testing.expect(!capture.configured_fast_mode);
-    // --fast binds to the launch model so the footer indicator reflects it.
-    try std.testing.expect(capture.configured_fast_mode_model_bound);
-    try std.testing.expect(capture.configured_ultrafast_mode);
-    try std.testing.expectEqual(@as(?bool, false), capture.ultrafast_process_override);
     try std.testing.expectEqualStrings("configured-model", capture.configuredModel());
     // The process overrides carry the flag values so a resume re-applies them.
     try std.testing.expect(capture.effort_process_override.?.eql(types.ReasoningEffort.literal("low")));
-    try std.testing.expectEqual(@as(?bool, true), capture.fast_process_override);
     try std.testing.expectEqual(@as(?model_provider.ProviderId, null), capture.provider_process_override);
 }
 
@@ -1169,7 +1106,7 @@ test "app_bootstrap_runtime launch provider override marks the provider for resu
     );
 }
 
-test "app_bootstrap_runtime model override drops compiled-default fast mode" {
+test "app_bootstrap_runtime model override keeps configured effort" {
     const alloc = std.testing.allocator;
     var capture = TestCapture.init(alloc);
     var app = TestApp.init(alloc);
@@ -1181,11 +1118,8 @@ test "app_bootstrap_runtime model override drops compiled-default fast mode" {
 
     try std.testing.expectEqualStrings("other-model", capture.runtimeModel());
     try std.testing.expectEqualStrings("other-model", app.selected_model.items);
-    try std.testing.expect(!app.fast_mode);
-    try std.testing.expect(!capture.configured_fast_mode);
     try std.testing.expect(capture.configured_effort.eql(types.ReasoningEffort.literal("high")));
     try std.testing.expectEqual(@as(?types.ReasoningEffort, null), capture.effort_process_override);
-    try std.testing.expectEqual(@as(?bool, null), capture.fast_process_override);
 }
 
 test "app_bootstrap_runtime transfers startup state and starts a fresh session" {
@@ -1214,10 +1148,6 @@ test "app_bootstrap_runtime transfers startup state and starts a fresh session" 
         types.ReasoningEffort.literal("high"),
         capture.configured_effort,
     );
-    try std.testing.expect(capture.configured_fast_mode);
-    try std.testing.expect(capture.configured_fast_mode_model_bound);
-    try std.testing.expect(capture.configured_ultrafast_mode);
-    try std.testing.expectEqual(@as(?bool, false), capture.ultrafast_process_override);
     try std.testing.expectEqual(
         update_target.Channel.dev,
         app.upgrader.channel(),
@@ -1249,11 +1179,8 @@ test "app_bootstrap_runtime transfers startup state and starts a fresh session" 
     try std.testing.expectEqual(@as(usize, 19), app.agent_step_limit);
     try std.testing.expectEqual(@as(usize, 131072), app.agent().worker.agent_turn_settings.max_tool_result_bytes);
     try std.testing.expectEqual(types.ToolChoice.none, app.agent().worker.agent_turn_settings.first_call_tool_choice);
-    try std.testing.expect(app.agent().worker.agent_turn_settings.fast_mode);
-    try std.testing.expect(!app.agent().worker.agent_turn_settings.ultrafast_mode);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), app.agent().worker.agent_turn_settings.effort);
     try std.testing.expect(!app.context_enabled);
-    try std.testing.expect(app.fast_mode);
     try std.testing.expect(!app.auto_upgrade_enabled);
     try std.testing.expectEqual(types.ReasoningEffort.literal("high"), app.agent().effort);
     try std.testing.expect(app.workspace_identity.enabled);
@@ -1401,7 +1328,7 @@ test "writeSessionAssemblyBody renders bounded facts" {
         "provider: gateway · model: kimi-k3 · effort: high\n" ++
             "system prompt: ready · 12345 bytes\n" ++
             "tools: 3 advertised (read_file, edit_file, run_command)\n" ++
-            "skills: 7 in catalog",
+            "skills: 7 in catalog\n",
         body.written(),
     );
 }

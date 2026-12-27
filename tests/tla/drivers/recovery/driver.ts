@@ -28,7 +28,7 @@ type Edge = { to: string; label: string };
 type Graph = { states: Map<string, Model>; next: Map<string, Edge[]>; init: string };
 type Op = Record<string, unknown>;
 type Result = {
-  plan: { save: boolean; send: { compact: boolean; no_fast: boolean } | null; status: { kind: string; need: string | null } | null; finish: string | null } | null;
+  plan: { save: boolean; send: { compact: boolean } | null; status: { kind: string; need: string | null } | null; finish: string | null } | null;
   state: { phase: string; need: string | null; attempt: number; deaths: number; clean: boolean; flowing: boolean };
   disk: { ph: string; clean: boolean; deaths: number; need: string | null } | null;
   error: string | null;

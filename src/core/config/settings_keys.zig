@@ -121,8 +121,8 @@ pub const keys = [_]Key{
     .{ .name = "credential_source", .where = .profile, .kind = .string, .values = &.{ "vercel_oidc_token", "ai_gateway_api_key", "fx_login", "stored_key" }, .description = "The saved credential fx uses; fx login sets it" },
     .{ .name = "effort", .where = .profile, .kind = .string_or_null, .description = "Reasoning effort: auto or a name the model supports; null means auto" },
     .{ .name = "experimental", .where = .profile, .kind = .switches, .children = &.{ "codemode", "codemode_derived_surface", "codemode_python", "codemode_engine" }, .child_descriptions = &.{ "Deprecated: codemode is always on; this switch is ignored (kept for compatibility)", "Let codemode scripts name the registry-derived tool surface instead of the shipped four", "Python interpreter for codemode run_script: an absolute path or a PATH command name; defaults to python3", "Script engine for the codemode sandbox: lua only (js/QuickJS removed; omit or set lua)" }, .child_kinds = &.{ .boolean, .boolean, .string, .string }, .description = "Experimental features" },
-    .{ .name = "fast_mode", .where = .profile, .kind = .boolean, .description = "Use faster inference when the model supports it" },
-    .{ .name = "fast_mode_model_bound", .where = .profile, .kind = .boolean, .description = "Managed by fx alongside fast_mode" },
+    .{ .name = "fast_mode", .where = .retired, .kind = .any, .description = retired_description },
+    .{ .name = "fast_mode_model_bound", .where = .retired, .kind = .any, .description = retired_description },
     .{ .name = "first_call_tool_choice", .where = .profile, .kind = .string, .values = &.{ "auto", "none" }, .description = "Tool choice for the first request of a turn" },
     .{ .name = "grok_model", .where = .retired, .kind = .any, .description = retired_description },
     .{ .name = "input_appearance", .where = .retired, .kind = .any, .description = retired_description },
@@ -154,7 +154,7 @@ pub const keys = [_]Key{
     .{ .name = "statusLine", .where = .profile, .kind = .switches, .children = &status_line_children, .child_descriptions = &status_line_child_descriptions, .renamed_to = "status_line", .description = "Renamed to status_line" },
     .{ .name = "status_line", .where = .profile, .kind = .switches, .children = &status_line_children, .child_descriptions = &status_line_child_descriptions, .description = "What the footer shows" },
     .{ .name = "theme", .where = .profile, .kind = .string, .description = "light, dark, or the name of a theme file in ~/.fx/themes" },
-    .{ .name = "ultrafast_mode", .where = .profile, .kind = .boolean, .description = "Request the higher-priced Ultrafast tier for an eligible AI Gateway model" },
+    .{ .name = "ultrafast_mode", .where = .retired, .kind = .any, .description = retired_description },
     .{ .name = "update_channel", .where = .profile, .kind = .string, .values = &.{ "stable", "dev" }, .description = "Release channel for updates" },
     .{ .name = "web_fetch_worker_model", .where = .retired, .kind = .any, .description = retired_description },
     .{ .name = "workspaces", .where = .profile, .kind = .workspaces, .map = true, .top_level_only = true, .description = "Overrides for each workspace, by absolute path" },
@@ -162,9 +162,15 @@ pub const keys = [_]Key{
 };
 
 const names = blk: {
+    // Retired keys are not settings, so they never become suggestions.
     var list: [keys.len][]const u8 = undefined;
-    for (keys, 0..) |key, index| list[index] = key.name;
-    break :blk list;
+    var count: usize = 0;
+    for (keys) |key| {
+        if (key.where == .retired) continue;
+        list[count] = key.name;
+        count += 1;
+    }
+    break :blk list[0..count].*;
 };
 
 pub fn find(name: []const u8) ?Key {
@@ -394,7 +400,7 @@ test "older names map to the current ones, in paths and in files" {
         .{ .path = "notifications.max", .expected = "sound.max" },
         .{ .path = "status_line.context", .expected = "status_line.context" },
         .{ .path = "statusLine.contxt", .expected = "statusLine.contxt" },
-        .{ .path = "fast_mode", .expected = "fast_mode" },
+        .{ .path = "show_thinking", .expected = "show_thinking" },
     };
     for (cases) |case| try std.testing.expectEqualStrings(case.expected, currentPath(case.path));
     // A mistyped child of an older name is reported under the current one.
@@ -460,7 +466,7 @@ test "experimental children are known in the profile and ignored in projects" {
 test "unknown keys are found at the top level, in fixed objects, and in workspace overrides" {
     const alloc = std.testing.allocator;
     const text =
-        \\{"fast_mdoe":true,"model":"m","maxxing_mode":1,"sandbox":"os",
+        \\{"show_thikning":true,"model":"m","maxxing_mode":1,"sandbox":"os",
         \\ "statusLine":{"context":true,"contxt":false},
         \\ "notifications":"off",
         \\ "models":{"anything":"m"},
@@ -473,7 +479,7 @@ test "unknown keys are found at the top level, in fixed objects, and in workspac
     defer alloc.free(unknown);
     try std.testing.expectEqual(@as(usize, 4), unknown.len);
 
-    try std.testing.expectEqualStrings("fast_mdoe", unknown[0].name);
+    try std.testing.expectEqualStrings("show_thikning", unknown[0].name);
     try std.testing.expect(unknown[0].parent == null and unknown[0].workspace == null);
     try std.testing.expectEqual(@as(usize, keys.len), unknown[0].known.len);
 
@@ -507,12 +513,12 @@ test "a project file is checked at its top level only" {
 }
 
 test "dotted paths name listed keys, fixed children, and paths into maps" {
-    for ([_][]const u8{ "fast_mode", "status_line", "status_line.context", "statusLine.context", "models", "models.codex", "providers.local.base_url" }) |path| {
+    for ([_][]const u8{ "show_thinking", "status_line", "status_line.context", "statusLine.context", "models", "models.codex", "providers.local.base_url" }) |path| {
         try std.testing.expect(unknownPart(path) == null);
     }
 
-    const top = unknownPart("fast_mdoe").?;
-    try std.testing.expectEqualStrings("fast_mdoe", top.name);
+    const top = unknownPart("show_thikning").?;
+    try std.testing.expectEqualStrings("show_thikning", top.name);
     try std.testing.expect(top.parent == null and top.known.len == keys.len);
 
     const child = unknownPart("status_line.contxt").?;
@@ -520,7 +526,7 @@ test "dotted paths name listed keys, fixed children, and paths into maps" {
     try std.testing.expectEqualStrings("status_line", child.parent.?);
     try std.testing.expectEqual(@as(usize, 3), child.known.len);
 
-    const under_value = unknownPart("fast_mode.on").?;
+    const under_value = unknownPart("show_thinking.on").?;
     try std.testing.expectEqualStrings("on", under_value.name);
     try std.testing.expectEqual(@as(usize, 0), under_value.known.len);
 

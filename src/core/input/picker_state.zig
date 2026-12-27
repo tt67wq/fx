@@ -10,7 +10,6 @@ const Allocator = std.mem.Allocator;
 pub const ModelPickerStage = enum {
     model,
     effort,
-    fast,
 };
 
 /// Columns of the `/provider` picker, left to right. Each stage owns one
@@ -45,8 +44,6 @@ const InlinePickerSuppression = union(enum) {
         };
     }
 };
-
-pub const model_picker_speed_options = [_][]const u8{ "normal", "fast", "ultrafast" };
 
 /// The composer text that opens the effort column for the current model.
 pub const effort_prefix = "/effort ";
@@ -151,8 +148,6 @@ pub const State = struct {
     model_picker_pending_model: std.ArrayList(u8) = .empty,
     model_picker_effort_index: usize = 0,
     model_picker_effort_window_start: usize = 0,
-    model_picker_fast_index: usize = 0,
-    model_picker_fast_window_start: usize = 0,
     provider_picker_stage: ProviderPickerStage = .provider,
     provider_picker_pending_provider: std.ArrayList(u8) = .empty,
     provider_picker_pending_method: std.ArrayList(u8) = .empty,
@@ -320,14 +315,6 @@ pub const State = struct {
                     .token_start = trim_start + token_start,
                 };
             },
-            .fast => {
-                const token_start = modelPickerTokenStart(trimmed, self.model_picker_pending_model.items, .fast) orelse return null;
-                return .{
-                    .stage = .fast,
-                    .query = trimmed[token_start..],
-                    .token_start = trim_start + token_start,
-                };
-            },
         }
     }
 
@@ -452,10 +439,6 @@ pub const State = struct {
                 self.model_picker_effort_index = 0;
                 self.model_picker_effort_window_start = 0;
             },
-            .fast => {
-                self.model_picker_fast_index = 0;
-                self.model_picker_fast_window_start = 0;
-            },
         }
     }
 
@@ -464,8 +447,6 @@ pub const State = struct {
         alloc: Allocator,
         model: []const u8,
         effort_index: usize,
-        fast_mode: bool,
-        ultrafast_mode: bool,
         stage: ModelPickerStage,
     ) Allocator.Error!void {
         const stable_model = try alloc.dupe(u8, model);
@@ -477,8 +458,6 @@ pub const State = struct {
         self.model_picker_stage = stage;
         self.model_picker_effort_index = effort_index;
         self.model_picker_effort_window_start = 0;
-        self.model_picker_fast_index = if (ultrafast_mode) 2 else if (fast_mode) 1 else 0;
-        self.model_picker_fast_window_start = 0;
     }
 
     pub fn clearModelPickerFlow(self: *State) void {
@@ -486,8 +465,6 @@ pub const State = struct {
         self.model_picker_pending_model.clearRetainingCapacity();
         self.model_picker_effort_index = 0;
         self.model_picker_effort_window_start = 0;
-        self.model_picker_fast_index = 0;
-        self.model_picker_fast_window_start = 0;
         self.model_completion_index = 0;
         self.model_completion_window_start = 0;
         self.model_completion_anchor_current = false;
@@ -499,14 +476,6 @@ pub const State = struct {
 
     pub fn selectedModelPickerEffortIndex(self: *const State) usize {
         return self.model_picker_effort_index;
-    }
-
-    pub fn selectedModelPickerSpeed(self: *const State) []const u8 {
-        return model_picker_speed_options[self.model_picker_fast_index % model_picker_speed_options.len];
-    }
-
-    pub fn selectedModelPickerFast(self: *const State) bool {
-        return std.mem.eql(u8, self.selectedModelPickerSpeed(), "fast");
     }
 };
 
@@ -631,15 +600,9 @@ fn modelPickerTokenStart(trimmed: []const u8, model: []const u8, stage: ModelPic
     const after_prefix = trimmed[prefix.len..];
     if (after_prefix.len < model.len or !std.mem.eql(u8, after_prefix[0..model.len], model)) return null;
 
+    _ = stage;
     const after_model = prefix.len + model.len;
-    if (stage == .effort) return skipPickerSpaces(trimmed, after_model);
-
-    const effort_start = skipPickerSpaces(trimmed, after_model);
-    if (effort_start >= trimmed.len) return null;
-
-    var effort_end = effort_start;
-    while (effort_end < trimmed.len and trimmed[effort_end] != ' ' and trimmed[effort_end] != '\t') : (effort_end += 1) {}
-    return skipPickerSpaces(trimmed, effort_end);
+    return skipPickerSpaces(trimmed, after_model);
 }
 
 fn providerPickerPrefixLen(trimmed: []const u8) ?usize {
@@ -693,7 +656,7 @@ test "picker deinit releases owned text and restores declared defaults" {
     try state.model_picker_pending_model.appendSlice(alloc, "model");
     try state.provider_picker_pending_provider.appendSlice(alloc, "provider");
     try state.provider_picker_pending_method.appendSlice(alloc, "method");
-    state.model_picker_stage = .fast;
+    state.model_picker_stage = .effort;
     state.provider_picker_stage = .api_key;
     state.slash_completion_index = 7;
     state.inline_picker_suppression = .history_slash_recall_until_edit;
@@ -849,16 +812,13 @@ test "model picker flow accepts aliased pending model input" {
     var state: State = .{};
     defer state.deinit(alloc);
 
-    try state.beginModelPickerFlow(alloc, "openai/gpt-5", 2, false, false, .effort);
+    try state.beginModelPickerFlow(alloc, "openai/gpt-5", 2, .effort);
     const aliased_model = state.model_picker_pending_model.items;
-    try state.beginModelPickerFlow(alloc, aliased_model, 3, true, false, .fast);
+    try state.beginModelPickerFlow(alloc, aliased_model, 3, .effort);
 
-    try std.testing.expectEqual(ModelPickerStage.fast, state.model_picker_stage);
+    try std.testing.expectEqual(ModelPickerStage.effort, state.model_picker_stage);
     try std.testing.expectEqualStrings("openai/gpt-5", state.model_picker_pending_model.items);
     try std.testing.expectEqual(@as(usize, 3), state.selectedModelPickerEffortIndex());
-    try std.testing.expectEqualStrings("fast", state.selectedModelPickerSpeed());
-    try state.beginModelPickerFlow(alloc, aliased_model, 3, false, true, .fast);
-    try std.testing.expectEqualStrings("ultrafast", state.selectedModelPickerSpeed());
 }
 
 test "model picker flow preserves state when allocation fails" {
@@ -866,7 +826,7 @@ test "model picker flow preserves state when allocation fails" {
     var state: State = .{};
     defer state.deinit(alloc);
 
-    try state.beginModelPickerFlow(alloc, "old", 2, false, false, .effort);
+    try state.beginModelPickerFlow(alloc, "old", 2, .effort);
 
     var failing = std.testing.FailingAllocator.init(alloc, .{
         .fail_index = 1,
@@ -880,16 +840,13 @@ test "model picker flow preserves state when allocation fails" {
             failing.allocator(),
             &large_model,
             5,
-            true,
-            false,
-            .fast,
+            .effort,
         ),
     );
 
     try std.testing.expectEqual(ModelPickerStage.effort, state.model_picker_stage);
     try std.testing.expectEqualStrings("old", state.model_picker_pending_model.items);
     try std.testing.expectEqual(@as(usize, 2), state.model_picker_effort_index);
-    try std.testing.expect(!state.selectedModelPickerFast());
 }
 
 test "completion label filtering is trimmed and case insensitive" {

@@ -1,6 +1,6 @@
 ---------------------------- MODULE LaunchSelection ----------------------------
 (***************************************************************************)
-(* Launch-time model, speed and effort flags for `fx` and `fx ask`.        *)
+(* Launch-time model and effort flags for `fx` and `fx ask`.               *)
 (*                                                                         *)
 (* One scenario fixes what the user asked for, what the catalog load       *)
 (* returns, and what the chosen model supports. The machine then runs the  *)
@@ -10,9 +10,9 @@
 (*   interactive:  FirstFrame, then CatalogReady and Submit in the order   *)
 (*                 the scenario fixes (early = submit before the catalog). *)
 (*                                                                         *)
-(* Send applies the turn-time gates that exist in both designs: Fast is    *)
-(* masked unless the catalog confirms it, Ultra fails the turn unless the  *)
-(* catalog confirms it, and effort is dropped unless the catalog lists it. *)
+(* Send applies the turn-time gate that exists in both designs: effort is  *)
+(* dropped unless the catalog lists it. Speed controls no longer exist;    *)
+(* retired flags and settings keys must be ignored without notice.         *)
 (*                                                                         *)
 (* Design = "current" has no launch validation at all. Design =          *)
 (* "proposed" validates at launch. Mutant plants one bug in the proposed  *)
@@ -39,7 +39,7 @@ Paths      == {"ask", "interactive"}
 (* private_hidden: a real team model that only an authenticated catalog     *)
 (* lists; the anonymous public catalog does not.                            *)
 ModelReqs  == {"none", "exact", "partial_unique", "partial_ambiguous", "unknown", "private_hidden"}
-SpeedReqs  == {"none", "fast", "ultrafast", "off"}
+SpeedReqs  == {"none"}
 EffortReqs == {"none", "supported", "unsupported"}
 (* absent: a provider without a catalog, such as a configured provider.     *)
 Catalogs   == {"authenticated", "anonymous", "failed", "absent"}
@@ -51,8 +51,6 @@ ScenarioSpace ==
 Ideal(s) ==
   /\ s.catalog = "authenticated"
   /\ s.model \in {"none", "exact"}
-  /\ s.speed = "fast" => s.fastCap
-  /\ s.speed = "ultrafast" => s.ultraCap
   /\ s.effort # "unsupported"
   /\ ~s.early
 
@@ -137,8 +135,6 @@ AskValidate ==
                 k == CapKnownFor(S, m)
                 reason ==
                   CASE ModelRejected(S)                                  -> "rejected_model"
-                    [] st.sel.ultra /\ ~(k /\ S.ultraCap)                -> "rejected_ultrafast"
-                    [] st.sel.fast /\ k /\ ~S.fastCap                    -> "rejected_fast"
                     [] st.sel.effort = "unsupported" /\ k                -> "rejected_effort"
                     [] OTHER                                             -> "none"
             IN st' = [st EXCEPT !.sel.model = m,
@@ -227,11 +223,9 @@ Decided == st.req.after
 (* With an authenticated catalog, fx never sends a model that does not exist. *)
 ValidModel == Decided /\ Authoritative(S) => GatewayAccepts(S, st.req.model)
 
-(* When fx knows the capabilities, the speed it shows is the speed it sends. *)
-HonestSpeed ==
-  Decided /\ CapKnownFor(S, st.req.model) =>
-    /\ st.req.claimedFast = st.req.wireFast
-    /\ st.req.claimedUltra = st.req.wireUltra
+(* Speed controls are retired: no request ever claims or sends a speed.     *)
+HonestSpeed == Decided => /\ ~st.req.claimedFast /\ ~st.req.wireFast
+                          /\ ~st.req.claimedUltra /\ ~st.req.wireUltra
 
 (* When fx knows the capabilities, the effort it claims is the effort it sends. *)
 HonestEffort ==
@@ -244,12 +238,8 @@ AskFailsEarly == S.path = "ask" => st.outcome # "turn_error"
 NoFalseReject ==
   /\ (st.outcome = "rejected_model" \/ "model" \in st.corrections) =>
        Authoritative(S) /\ S.model \in {"partial_ambiguous", "unknown"}
-  /\ (st.outcome = "rejected_fast" \/ "fast" \in st.corrections) =>
-       CapKnownFor(S, st.sel.model) /\ ~S.fastCap
   /\ (st.outcome = "rejected_effort" \/ "effort" \in st.corrections) =>
        CapKnownFor(S, st.sel.model) /\ S.effort = "unsupported"
-  /\ (st.outcome = "rejected_ultrafast" \/ "ultrafast" \in st.corrections) =>
-       ~(CapKnownFor(S, st.sel.model) /\ S.ultraCap)
 
 (* A unique partial name runs on its catalog ID.                            *)
 Canonical == Decided /\ S.model = "partial_unique" /\ Loaded(S) => st.req.model = "canonical"

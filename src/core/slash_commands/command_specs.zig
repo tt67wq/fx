@@ -65,8 +65,6 @@ pub const SlashKind = enum {
     settings,
     credits,
     paste,
-    fast,
-    ultrafast,
     statusline,
     notifications,
     workspace,

@@ -606,7 +606,6 @@ const App = struct {
     file_index: file_index_mod.FileIndex = .{},
     context_enabled: bool = true,
     context_limits: config_runtime.context_limits.Values = .{},
-    fast_mode: bool = false,
     auto_upgrade_enabled: bool = true,
     /// Resolved review-model override for automatic permission review
     /// (`review_model` setting or FX_REVIEW_MODEL). Owned; empty keeps the
@@ -696,8 +695,6 @@ const App = struct {
                 .provider = launch.modifiers.provider_override,
                 .model = launch.modifiers.model_override orelse launch_profile.model,
                 .effort = launch.modifiers.effort_override orelse launch_profile.effort,
-                .fast = launch.modifiers.fast_override,
-                .ultrafast = launch.modifiers.ultrafast_override,
                 .provider_order = launch.modifiers.provider_order_override,
                 .provider_strict = launch.modifiers.provider_strict_override,
                 .permission_mode = launch.modifiers.permission_override,
@@ -2773,10 +2770,6 @@ const App = struct {
         return SessionAppRuntime.commitRuntimePreferences(self, agent, patch);
     }
 
-    pub fn fastModeModelBound(self: *const App, agent: *const agents.Agent) bool {
-        return SessionAppRuntime.fastModeModelBound(self, agent);
-    }
-
     pub fn finishPromptPresentation(self: *App, agent: *agents.Agent, finished: types.FinishedPrompt) !assistant_pacer.FinishResult {
         return app_callbacks.Bindings(App).finishPromptPresentation(self, agent, finished);
     }
@@ -4001,7 +3994,6 @@ test "early threaded io is resolved after global launch args" {
     try std.testing.expect(needsEarlyThreadedIo(&.{
         @as([:0]const u8, "--model"),
         @as([:0]const u8, "provider/model"),
-        @as([:0]const u8, "--fast"),
         @as([:0]const u8, "status"),
     }));
     try std.testing.expect(needsEarlyThreadedIo(&.{
@@ -4015,7 +4007,6 @@ test "early threaded io is resolved after global launch args" {
     }));
     try std.testing.expect(needsFullEntryConfig(&.{
         @as([:0]const u8, "--effort=high"),
-        @as([:0]const u8, "--no-fast"),
         @as([:0]const u8, "ask"),
     }));
 }
@@ -5549,7 +5540,6 @@ test "a child agent's worker thread starts for that agent and stops at shutdown"
 fn testChildRun(
     alloc: Allocator,
     resolver: *@import("core/subagent/authority.zig").Resolver,
-    ultrafast_mode: bool,
     credential: ?credentials.Credential,
 ) !agents.ChildRun {
     return .{
@@ -5559,7 +5549,6 @@ fn testChildRun(
             .source_id = try alloc.dupe(u8, "main-session"),
             .model = try alloc.dupe(u8, "child/model"),
             .effort = types.ReasoningEffort.literal("high"),
-            .ultrafast_mode = ultrafast_mode,
             .permission_mode = .ask,
             .tool_names = try alloc.alloc([]u8, 0),
             .rules = .{},
@@ -5583,7 +5572,7 @@ test "a subagent's run ends only once the turn carrying its work id is saved" {
     defer App.AgentsAppRuntime.shutdownChildren(&app);
     var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
     var completion: agents.ChildRunCompletion = .{};
-    var child_run = try testChildRun(alloc, &resolver, false, null);
+    var child_run = try testChildRun(alloc, &resolver, null);
     child_run.work_id = try alloc.dupe(u8, "work-1");
     child_run.completion = &completion;
     App.AgentsAppRuntime.installChildRun(&app, child, child_run);
@@ -5610,7 +5599,7 @@ test "a subagent's run ends only once the turn carrying its work id is saved" {
     try App.AgentsAppRuntime.visit(&app, child, &completion, Check.run);
 }
 
-test "each agent keeps its own fast mode across switches, and a run leaves the subagent's alone" {
+test "each agent keeps its own effort across switches, and a run leaves the subagent's alone" {
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);
@@ -5618,30 +5607,26 @@ test "each agent keeps its own fast mode across switches, and a run leaves the s
     defer App.AgentsAppRuntime.deinitChildren(&app);
     const child = try addTestChildAgent(&app, "child-1");
     defer App.AgentsAppRuntime.shutdownChildren(&app);
-    app.fast_mode = true;
+    app.main_agent.worker.agent_turn_settings.effort = types.ReasoningEffort.literal("high");
 
     const Check = struct {
-        fn fresh(_: void, a: *App, agent: *agents.Agent) anyerror!void {
+        fn fresh(_: void, _: *App, agent: *agents.Agent) anyerror!void {
             // The subagent's own, not main's.
-            try std.testing.expect(!a.fast_mode);
-            a.fast_mode = true;
-            agent.worker.agent_turn_settings.fast_mode = true;
+            try std.testing.expect(agent.worker.agent_turn_settings.effort.isDefault());
+            agent.worker.agent_turn_settings.effort = types.ReasoningEffort.literal("low");
         }
-        fn kept(_: void, a: *App, _: *agents.Agent) anyerror!void {
-            try std.testing.expect(a.fast_mode);
+        fn kept(_: void, _: *App, agent: *agents.Agent) anyerror!void {
+            try std.testing.expect(agent.worker.agent_turn_settings.effort.eql(types.ReasoningEffort.literal("low")));
         }
     };
     try App.AgentsAppRuntime.visit(&app, child, {}, Check.fresh);
-    try std.testing.expect(app.fast_mode);
-    app.fast_mode = false;
+    try std.testing.expect(app.main_agent.worker.agent_turn_settings.effort.eql(types.ReasoningEffort.literal("high")));
     try App.AgentsAppRuntime.visit(&app, child, {}, Check.kept);
-    try std.testing.expect(!app.fast_mode);
 
-    // A run main sends keeps the subagent's fast mode.
-    app.main_agent.worker.agent_turn_settings.fast_mode = false;
+    // A run main sends keeps the subagent's effort.
     var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, false, null));
-    try std.testing.expect(child.agent.worker.agent_turn_settings.fast_mode);
+    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, null));
+    try std.testing.expect(child.agent.worker.agent_turn_settings.effort.eql(types.ReasoningEffort.literal("high")));
 }
 
 test "a subagent's tools work under its admission, with no subagent host" {
@@ -5653,7 +5638,7 @@ test "a subagent's tools work under its admission, with no subagent host" {
     const child = try addTestChildAgent(&app, "child-1");
     defer App.AgentsAppRuntime.shutdownChildren(&app);
     var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    var child_run = try testChildRun(alloc, &resolver, false, null);
+    var child_run = try testChildRun(alloc, &resolver, null);
     child_run.subagent_id = 7;
     App.AgentsAppRuntime.installChildRun(&app, child, child_run);
     app.main_agent.permission_mode = .yolo;
@@ -5697,7 +5682,7 @@ test "a subagent's turn is stamped with its run's model, permissions, credential
         .token = try alloc.dupe(u8, "CHILD_TOKEN"),
         .source = .stored_key,
     };
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, false, credential));
+    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, credential));
 
     const Snapshot = struct {
         fn run(_: void, a: *App, agent: *agents.Agent) anyerror!void {
@@ -5731,7 +5716,7 @@ test "a report reaches the agent that owns its host as its subagent's message" {
         .token = try alloc.dupe(u8, "CHILD_TOKEN"),
         .source = .stored_key,
     };
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, false, credential));
+    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, credential));
     // An image waiting in the composer stays there.
     try child.agent.pending_images.append(alloc, .{ .id = 1, .path = try alloc.dupe(u8, "/tmp/shot.png"), .media_type = try alloc.dupe(u8, "image/png") });
 
@@ -5746,7 +5731,7 @@ test "a report reaches the agent that owns its host as its subagent's message" {
     try std.testing.expect(queued.delivery == .continuation);
 }
 
-test "installing a subagent's run sets its effort, keeps ultrafast only when main has it, and frees the last run" {
+test "installing a subagent's run sets its effort and frees the last run" {
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);
@@ -5756,18 +5741,14 @@ test "installing a subagent's run sets its effort, keeps ultrafast only when mai
     defer App.AgentsAppRuntime.shutdownChildren(&app);
     var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
     app.main_agent.worker.agent_turn_settings.effort = types.ReasoningEffort.literal("low");
-    app.main_agent.worker.agent_turn_settings.ultrafast_mode = false;
     app.main_agent.worker.agent_turn_settings.max_tool_result_bytes = 4321;
 
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, true, null));
+    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, null));
     const settings = child.agent.worker.agent_turn_settings;
     try std.testing.expect(settings.effort.eql(types.ReasoningEffort.literal("high")));
-    try std.testing.expect(!settings.ultrafast_mode);
     try std.testing.expectEqual(@as(usize, 4321), settings.max_tool_result_bytes);
 
-    app.main_agent.worker.agent_turn_settings.ultrafast_mode = true;
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, true, null));
-    try std.testing.expect(child.agent.worker.agent_turn_settings.ultrafast_mode);
+    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, null));
     try std.testing.expect(app.main_agent.child_run == null);
 }
 

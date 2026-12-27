@@ -33,8 +33,6 @@ pub const SettingId = enum {
     session_titles,
     model,
     effort,
-    fast_mode,
-    ultrafast_mode,
     permission_mode,
     sound_level,
     startup_scrollback,
@@ -52,10 +50,6 @@ pub const Snapshot = struct {
     model: []const u8 = "",
     effort: []const u8 = "default",
     reasoning_efforts: model_capabilities.ReasoningEffortOptions = .{},
-    fast_mode: bool = false,
-    supports_fast_mode: bool = false,
-    ultrafast_mode: bool = false,
-    supports_ultrafast_mode: bool = false,
     permission_mode: []const u8 = "ask",
     statusline_context: bool = false,
     statusline_session: bool = false,
@@ -72,8 +66,6 @@ pub const Snapshot = struct {
         return switch (id) {
             .model => self.model,
             .effort => self.effort,
-            .fast_mode => onOff(self.fast_mode),
-            .ultrafast_mode => onOff(self.ultrafast_mode),
             .permission_mode => if (std.mem.eql(u8, self.permission_mode, "yolo")) "full access" else self.permission_mode,
             .statusline_context => onOff(self.statusline_context),
             .statusline_session => onOff(self.statusline_session),
@@ -271,8 +263,6 @@ const specs = [_]Spec{
     .{ .id = .show_thinking, .category = .interface, .label = "Show model thinking", .description = "Show model thinking live while it streams; thinking is not saved in session history" },
     .{ .id = .model, .category = .agent, .label = "Model", .description = "Choose the model used for new turns" },
     .{ .id = .effort, .category = .agent, .label = "Reasoning effort", .description = "Control how much reasoning the model applies" },
-    .{ .id = .fast_mode, .category = .agent, .label = "Fast mode", .description = "Use faster inference when the model supports it" },
-    .{ .id = .ultrafast_mode, .category = .agent, .label = "Ultra mode", .description = "Request the highest-speed mode when the model supports it" },
     .{ .id = .permission_mode, .category = .agent, .label = "Permission mode", .description = "Choose when fx asks before taking actions" },
     .{ .id = .session_titles, .category = .agent, .label = "Session titles", .description = "Generate a short session title from the first prompt" },
     .{ .id = .sound_level, .category = .notifications, .label = "Sound level", .description = "Choose off, on, or max sounds and terminal bells" },
@@ -305,8 +295,6 @@ pub fn optionCount(snapshot: *const Snapshot, id: SettingId) usize {
             snapshot.reasoning_efforts.len + 1
         else
             0,
-        .fast_mode => if (snapshot.supports_fast_mode or snapshot.fast_mode) on_off_options.len else 0,
-        .ultrafast_mode => if (snapshot.supports_ultrafast_mode or snapshot.ultrafast_mode) on_off_options.len else 0,
         else => staticOptionsFor(id).len,
     };
 }
@@ -354,8 +342,6 @@ pub fn changeAt(snapshot: *const Snapshot, id: SettingId, option_index: usize) ?
 fn staticOptionsFor(id: SettingId) []const []const u8 {
     return switch (id) {
         .model, .effort => &.{},
-        .fast_mode,
-        .ultrafast_mode,
         .statusline_context,
         .statusline_session,
         .statusline_workspace,
@@ -417,7 +403,6 @@ test "settings catalog projects grouped searchable preferences" {
     const snapshot: Snapshot = .{
         .model = "zai/glm-5.2",
         .effort = "default",
-        .fast_mode = true,
         .permission_mode = "ask",
         .statusline_context = true,
         .statusline_workspace = false,
@@ -459,8 +444,6 @@ test "settings catalog returns typed edit choices without effects" {
         .model = "zai/glm-5.2",
         .effort = "future-tier",
         .reasoning_efforts = .fromSlice(&efforts),
-        .fast_mode = true,
-        .supports_fast_mode = true,
         .permission_mode = "ask",
         .statusline_context = true,
         .startup_scrollback = true,
@@ -522,7 +505,6 @@ test "settings menu navigates rows and changes selected values inline" {
     const snapshot: Snapshot = .{
         .model = "zai/glm-5.2",
         .effort = "default",
-        .fast_mode = true,
         .permission_mode = "ask",
         .statusline_context = true,
         .startup_scrollback = true,

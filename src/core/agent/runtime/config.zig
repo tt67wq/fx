@@ -50,8 +50,6 @@ pub const Config = struct {
     /// flag. Without it, such a request ends the turn.
     recovery_continue_flag: ?*std.atomic.Value(bool) = null,
     review_enabled: bool = false,
-    fast_mode: bool = false,
-    ultrafast_mode: bool = false,
     effort: ReasoningEffort = .auto,
     /// Borrowed gateway provider slugs in preference order; empty leaves
     /// routing to the gateway. Backing memory is owned by the caller and must

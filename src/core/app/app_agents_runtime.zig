@@ -46,9 +46,6 @@ pub const ScreenSlot = struct {
     transcript: transcript_runtime.TranscriptSlot = .{},
     pacer: AssistantPacer = .{},
     draft: composer_stash.State = .{},
-    /// The agent's fast mode while it is out of context: `App.fast_mode`
-    /// always holds the one of the agent in context, as in a second fx.
-    fast_mode: bool = false,
 
     pub fn deinit(self: *ScreenSlot, alloc: Allocator) void {
         TranscriptRuntime.deinitSlot(&self.transcript, alloc);
@@ -459,9 +456,7 @@ pub fn Runtime(comptime App: type) type {
             app.screen_owner = agent;
             app.shell.swapSlot(&screen.transcript);
             std.mem.swap(AssistantPacer, &app.pacer, &screen.pacer);
-            std.mem.swap(bool, &app.fast_mode, &screen.fast_mode);
             defer {
-                std.mem.swap(bool, &app.fast_mode, &screen.fast_mode);
                 std.mem.swap(AssistantPacer, &app.pacer, &screen.pacer);
                 app.shell.swapSlot(&screen.transcript);
                 app.screen_owner = previous;
@@ -1309,10 +1304,8 @@ pub fn Runtime(comptime App: type) type {
             leaving.draft = composer_stash.State.capture(app.input_runtime.composerStashView());
             app.shell.swapSlot(&leaving.transcript);
             std.mem.swap(AssistantPacer, &app.pacer, &leaving.pacer);
-            std.mem.swap(bool, &app.fast_mode, &leaving.fast_mode);
             app.shell.swapSlot(&arriving.transcript);
             std.mem.swap(AssistantPacer, &app.pacer, &arriving.pacer);
-            std.mem.swap(bool, &app.fast_mode, &arriving.fast_mode);
             arriving.draft.restore(app.alloc, app.input_runtime.composerStashView());
             app.agent_on_screen = target;
             app.screen_owner = if (target) |child| &child.agent else null;
@@ -2092,16 +2085,13 @@ pub fn Runtime(comptime App: type) type {
 
         /// Gives a child agent its next run, replacing the last one, and takes
         /// ownership of `run`, which `app.alloc` owns. The child's turns take
-        /// their effort from the admission and use ultrafast only when both main
-        /// and the admission have it; every other setting follows main's. Call
+        /// their effort from the admission; every other setting follows
+        /// main's. Call
         /// on the main loop while the child is idle.
         pub fn installChildRun(app: *App, child: *ChildAgent, run: agents.ChildRun) void {
             if (child.agent.child_run) |*previous| previous.deinit(app.alloc);
             var settings = (firstInstance(app) orelse &app.main_agent).worker.agent_turn_settings;
             settings.effort = run.admission.effort;
-            // Its own fast mode, not main's.
-            settings.fast_mode = child.agent.worker.agent_turn_settings.fast_mode;
-            settings.ultrafast_mode = settings.ultrafast_mode and run.admission.ultrafast_mode;
             child.agent.worker.agent_turn_settings = settings;
             var owned = run;
             // Its tool calls and hooks name it, as a subagent turn's do.

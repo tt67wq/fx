@@ -274,12 +274,10 @@ fn buildAgentRequestForProvider(
 fn resolveGatewayProviderOptions(
     model: []const u8,
     effort: shared_types.ReasoningEffort,
-    fast_mode: bool,
 ) model_capabilities.ResolvedProviderOptions {
     return model_capabilities.resolveProviderOptionsForCapabilities(
         vercel_model_policy.capabilitiesForModel(model),
         effort,
-        fast_mode,
     );
 }
 
@@ -402,11 +400,7 @@ test "agent request builder keeps default reasoning silent and emits output limi
         .instructions = &instructions,
         .messages = &messages,
         .tool_choice = .auto,
-        .provider_options = resolveGatewayProviderOptions(
-            "anthropic/claude-opus-4.8",
-            .auto,
-            false,
-        ),
+        .provider_options = resolveGatewayProviderOptions("anthropic/claude-opus-4.8", .auto, "anthropic/claude-opus-4.8"),
         .max_output_tokens = 32_000,
     });
     defer std.testing.allocator.free(body);
@@ -434,7 +428,7 @@ test "agent request builder sends stable cache markers in each family's syntax" 
         .{ .model = "openai/gpt-5", .anthropic = 0, .openai = 0 },
         .{ .model = "google/gemini-3-flash", .anthropic = 0, .openai = 0 },
     }) |case| {
-        var options = resolveGatewayProviderOptions(case.model, .auto, false);
+        var options = resolveGatewayProviderOptions(case.model, .auto);
         options.prompt_caching = true;
         const body = try buildAgentRequest(alloc, .{
             .model = case.model,
@@ -475,7 +469,7 @@ test "agent requests carry delivered rules in the tool result for every family, 
         "alibaba/qwen3.8-max",
         "meta/llama-4-maverick",
     }) |model| {
-        var options = resolveGatewayProviderOptions(model, .auto, false);
+        var options = resolveGatewayProviderOptions(model, .auto);
         options.prompt_caching = true;
         const body = try buildAgentRequest(arena, .{
             .model = model,
@@ -513,7 +507,7 @@ test "agent requests to Qwen send the instructions as one system message" {
             .instructions = &instructions,
             .messages = &messages,
             .tool_choice = .auto,
-            .provider_options = resolveGatewayProviderOptions(case.model, .auto, false),
+            .provider_options = resolveGatewayProviderOptions(case.model, .auto),
         });
         try std.testing.expectEqual(case.systems, std.mem.count(u8, body, "{\"role\":\"system\""));
     }
@@ -535,7 +529,7 @@ test "agent request builder scopes the product user agent to GLM 5.2" {
             .model = case.model,
             .messages = &messages,
             .tool_choice = .auto,
-            .provider_options = resolveGatewayProviderOptions(case.model, .auto, false),
+            .provider_options = resolveGatewayProviderOptions(case.model, .auto),
         });
         defer alloc.free(body);
 
@@ -572,11 +566,7 @@ test "agent request builder overlays selected dynamic schemas" {
             .description = "Read",
             .input_schema = selected_schema.value,
         }} },
-        .provider_options = resolveGatewayProviderOptions(
-            "anthropic/claude",
-            .auto,
-            false,
-        ),
+        .provider_options = resolveGatewayProviderOptions("anthropic/claude", .auto, "anthropic/claude"),
         .max_output_tokens = 64_000,
     });
     defer std.testing.allocator.free(body);
@@ -644,11 +634,7 @@ test "required vision request contains only the registered vision schema" {
         .messages = &messages,
         .tool_choice = .none,
         .vision_mode = .required,
-        .provider_options = resolveGatewayProviderOptions(
-            "zai/glm-5.2",
-            .auto,
-            false,
-        ),
+        .provider_options = resolveGatewayProviderOptions("zai/glm-5.2", .auto, "zai/glm-5.2"),
         .max_output_tokens = 128_000,
     });
     defer std.testing.allocator.free(body);
@@ -2783,7 +2769,6 @@ fn parseModelCatalogEntry(alloc: std.mem.Allocator, entry: std.json.Value) !?Mod
     var reasoning_efforts = try parseReasoningEfforts(alloc, entry.object.get("reasoning_options"));
     errdefer reasoning_efforts.deinit(alloc);
     const has_reasoning = optionalTagListContains(tags_value, "reasoning") or reasoning_efforts.items.len > 0;
-    const supports_fast_mode = supportsFastMode(entry.object);
     const has_vision = optionalTagListContains(tags_value, "vision");
     const has_file_input = optionalTagListContains(tags_value, "file-input");
     const has_web_search = optionalTagListContains(tags_value, "web-search");
@@ -2810,8 +2795,6 @@ fn parseModelCatalogEntry(alloc: std.mem.Allocator, entry: std.json.Value) !?Mod
         .has_tool_use = has_tool_use,
         .has_reasoning = has_reasoning,
         .reasoning_efforts = reasoning_efforts,
-        .supports_fast_mode = supports_fast_mode,
-        .supports_ultrafast_mode = supportsUltrafastMode(entry.object),
         .has_vision = has_vision,
         .has_file_input = has_file_input,
         .has_web_search = has_web_search,
@@ -2865,55 +2848,6 @@ fn hasToggleOption(options: ?std.json.Value) bool {
         if (option_type == .string and std.mem.eql(u8, option_type.string, "toggle")) return true;
     }
     return false;
-}
-
-fn supportsFastMode(entry: std.json.ObjectMap) bool {
-    if (hasToggleOption(entry.get("fast_options"))) return true;
-
-    const pricing = entry.get("pricing");
-    if (hasObjectField(pricing, "fast")) return true;
-
-    const owned_by = entry.get("owned_by") orelse return false;
-    if (owned_by != .string or !std.ascii.eqlIgnoreCase(owned_by.string, "openai")) return false;
-    return hasObjectField(objectField(pricing, "service_tiers"), "priority");
-}
-
-fn supportsUltrafastMode(entry: std.json.ObjectMap) bool {
-    const owner = entry.get("owned_by") orelse return false;
-    if (owner != .string or !std.ascii.eqlIgnoreCase(owner.string, "openai")) return false;
-    const pricing = entry.get("pricing");
-    const tier = objectField(objectField(pricing, "service_tiers"), "ultrafast") orelse return false;
-    if (!positivePrice(objectField(tier, "input")) or !positivePrice(objectField(tier, "output"))) return false;
-    if (objectField(pricing, "input_cache_read") != null and !positivePrice(objectField(tier, "input_cache_read"))) return false;
-    return true;
-}
-
-fn positivePrice(value: ?std.json.Value) bool {
-    const actual = value orelse return false;
-    const price: f64 = switch (actual) {
-        .string => std.fmt.parseFloat(f64, actual.string) catch return false,
-        .float => actual.float,
-        .integer => @floatFromInt(actual.integer),
-        else => return false,
-    };
-    return std.math.isFinite(price) and price > 0;
-}
-
-test "Ultrafast catalog support requires OpenAI priced metadata rather than model names or tags" {
-    const json =
-        \\{"data":[
-        \\{"id":"openai/gpt-6-astra","type":"language","owned_by":"openai","pricing":{"input_cache_read":"0.000001","service_tiers":{"ultrafast":{"input":"0.00006","output":"0.0003","input_cache_read":"0.000006"}}}},
-        \\{"id":"openai/gpt-5.6-sol","type":"language","owned_by":"openai","tags":["ultrafast"],"pricing":{"service_tiers":{"priority":{"input":"0.1","output":"0.2"}}}},
-        \\{"id":"openai/incomplete","type":"language","owned_by":"openai","pricing":{"service_tiers":{"ultrafast":{"input":"0.1"}}}},
-        \\{"id":"provider/model","type":"language","owned_by":"provider","pricing":{"service_tiers":{"ultrafast":{"input":"0.1","output":"0.2"}}}}
-        \\]}
-    ;
-    var catalog = try parseSortedModelCatalog(std.testing.allocator, json);
-    defer freeModelCatalog(std.testing.allocator, &catalog);
-    try std.testing.expectEqual(@as(usize, 4), catalog.items.len);
-    for (catalog.items) |entry| {
-        try std.testing.expectEqual(std.mem.eql(u8, entry.id, "openai/gpt-6-astra"), entry.supports_ultrafast_mode);
-    }
 }
 
 test "Gateway catalog entries keep the trimmed display name" {
@@ -3191,37 +3125,6 @@ test "gateway catalog recognizes structured reasoning without a reasoning tag" {
     try std.testing.expectEqual(@as(usize, 2), catalog.items[0].reasoning_efforts.items.len);
     try std.testing.expectEqualStrings("future-tier", catalog.items[0].reasoning_efforts.items[0].label());
     try std.testing.expectEqualStrings("high", catalog.items[0].reasoning_efforts.items[1].label());
-    try std.testing.expect(catalog.items[0].supports_fast_mode);
-}
-
-test "gateway catalog derives Fast support from explicit provider metadata" {
-    const json_text =
-        \\{"object":"list","data":[
-        \\  {"id":"provider/tagged-fast","type":"language","owned_by":"provider","tags":["fast"]},
-        \\  {"id":"provider/priced-fast","type":"language","owned_by":"provider","pricing":{"fast":{"input":"0.1","output":"0.2"}}},
-        \\  {"id":"openai/priority","type":"language","owned_by":"openai","pricing":{"service_tiers":{"priority":{"input":"0.1","output":"0.2"}}}},
-        \\  {"id":"google/priority","type":"language","owned_by":"google","pricing":{"service_tiers":{"priority":{"input":"0.1","output":"0.2"}}}},
-        \\  {"id":"provider/malformed-fast","type":"language","owned_by":"provider","pricing":{"fast":"0.1","service_tiers":{"priority":"0.2"}}}
-        \\ ]}
-    ;
-
-    var catalog = try parseSortedModelCatalog(std.testing.allocator, json_text);
-    defer freeModelCatalog(std.testing.allocator, &catalog);
-
-    const expected = [_]struct { id: []const u8, supports_fast_mode: bool }{
-        .{ .id = "google/priority", .supports_fast_mode = false },
-        .{ .id = "openai/priority", .supports_fast_mode = true },
-        .{ .id = "provider/malformed-fast", .supports_fast_mode = false },
-        .{ .id = "provider/priced-fast", .supports_fast_mode = true },
-        .{ .id = "provider/tagged-fast", .supports_fast_mode = false },
-    };
-    try std.testing.expectEqual(expected.len, catalog.items.len);
-    for (expected) |wanted| {
-        const supports_fast_mode = for (catalog.items) |actual| {
-            if (std.mem.eql(u8, wanted.id, actual.id)) break actual.supports_fast_mode;
-        } else return error.TestExpectedEqual;
-        try std.testing.expectEqual(wanted.supports_fast_mode, supports_fast_mode);
-    }
 }
 
 test "gateway catalog controls are explicit ordered and bounded" {
@@ -3242,11 +3145,8 @@ test "gateway catalog controls are explicit ordered and bounded" {
     try std.testing.expectEqual(shared_types.ReasoningEffort.max_options, adversarial.reasoning_efforts.items.len);
     try std.testing.expectEqualStrings("first", adversarial.reasoning_efforts.items[0].label());
     try std.testing.expectEqualStrings("sixteenth", adversarial.reasoning_efforts.items[15].label());
-    try std.testing.expect(!adversarial.supports_fast_mode);
 
     try std.testing.expectEqualStrings("provider/explicit-fast", catalog.items[1].id);
-    try std.testing.expect(catalog.items[1].supports_fast_mode);
     try std.testing.expectEqualStrings("provider/malformed", catalog.items[2].id);
     try std.testing.expectEqual(@as(usize, 0), catalog.items[2].reasoning_efforts.items.len);
-    try std.testing.expect(!catalog.items[2].supports_fast_mode);
 }

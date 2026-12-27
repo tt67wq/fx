@@ -340,15 +340,10 @@ fn appendCompactFacts(
     if (capabilities.context_window) |tokens| try appendTokenFact(alloc, facts, tokens, "context");
     if (capabilities.max_output_tokens) |tokens| try appendTokenFact(alloc, facts, tokens, "output");
     if (capabilities.intrinsic_fast) try appendMetadataFact(alloc, facts, fast_fact);
-    if (capabilities.supports_fast_mode) try appendMetadataFact(alloc, facts, fast_mode_fact);
-    if (capabilities.supports_ultrafast_mode) try appendMetadataFact(alloc, facts, ultra_mode_fact);
 }
 
-// A `-fast` model always runs fast, so it reads "Fast". "Fast mode" and "Ultra mode"
-// name speed options the model offers, so they are not mistaken for a fast model.
+// A `-fast` model always runs fast, so it reads "Fast".
 const fast_fact = "Fast";
-const fast_mode_fact = "Fast mode";
-const ultra_mode_fact = "Ultra mode";
 
 fn compactFactsWidth(capabilities: model_capabilities.Capabilities) usize {
     var width: usize = 0;
@@ -363,14 +358,6 @@ fn compactFactsWidth(capabilities: model_capabilities.Capabilities) usize {
     if (capabilities.intrinsic_fast) {
         if (width > 0) width += display_width.visibleWidth(" · ");
         width += display_width.visibleWidth(fast_fact);
-    }
-    if (capabilities.supports_fast_mode) {
-        if (width > 0) width += display_width.visibleWidth(" · ");
-        width += display_width.visibleWidth(fast_mode_fact);
-    }
-    if (capabilities.supports_ultrafast_mode) {
-        if (width > 0) width += display_width.visibleWidth(" · ");
-        width += display_width.visibleWidth(ultra_mode_fact);
     }
     return width;
 }
@@ -478,8 +465,6 @@ test "model menu renders provider tabs and compact model facts" {
                 .supports_vision = true,
                 .supports_file_input = true,
                 .supports_web_search = true,
-                .supports_fast_mode = true,
-                .supports_ultrafast_mode = true,
                 .context_window = 1_000_000,
                 .max_output_tokens = 128_000,
             },
@@ -509,7 +494,7 @@ test "model menu renders provider tabs and compact model facts" {
     try std.testing.expect(std.mem.find(u8, title.items, "anthropic/claude-opus-4.8") != null);
     try std.testing.expect(std.mem.find(u8, title.items, "●") == null);
     try std.testing.expect(std.mem.find(u8, title.items, "○") == null);
-    try std.testing.expect(std.mem.find(u8, title.items, "1M context · 128K output · Fast mode · Ultra mode") != null);
+    try std.testing.expect(std.mem.find(u8, title.items, "1M context · 128K output") != null);
     try std.testing.expect(std.mem.find(u8, title.items, "Anthropic") == null);
     try std.testing.expect(std.mem.find(u8, title.items, "Current") == null);
     try std.testing.expect(std.mem.find(u8, title.items, "Reasoning") == null);
@@ -843,7 +828,6 @@ test "model menu keeps only compact facts beside the model" {
             .context_window = 1_000_000,
             .max_output_tokens = 128_000,
             .supports_reasoning = true,
-            .supports_fast_mode = true,
             .supports_vision = true,
             .supports_tool_use = true,
         },
@@ -859,7 +843,7 @@ test "model menu keeps only compact facts beside the model" {
     var title = try composeModelMenuRow(alloc, projection, 2, 100, rows);
     defer title.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, title.items, "anthropic/claude-opus-4.8") != null);
-    try std.testing.expect(std.mem.find(u8, title.items, "1M context · 128K output · Fast mode") != null);
+    try std.testing.expect(std.mem.find(u8, title.items, "1M context · 128K output") != null);
     try std.testing.expect(std.mem.find(u8, title.items, "Anthropic") == null);
     try std.testing.expect(std.mem.find(u8, title.items, "Current") == null);
     try std.testing.expect(std.mem.find(u8, title.items, "Reasoning") == null);
@@ -867,7 +851,7 @@ test "model menu keeps only compact facts beside the model" {
     try std.testing.expect(std.mem.find(u8, title.items, "Tools") == null);
 }
 
-test "model menu labels -fast models Fast and models that offer Fast mode as Fast mode" {
+test "model menu labels -fast models Fast and other models without a speed fact" {
     const alloc = std.testing.allocator;
     const items = [_]model_cache_runtime.ModelMenuItem{
         .{
@@ -875,7 +859,7 @@ test "model menu labels -fast models Fast and models that offer Fast mode as Fas
             .provider = "anthropic",
             .capabilities = model_capabilities.resolveCapabilities(
                 "anthropic/claude-opus-4.8",
-                .{ .supports_fast_mode = true, .context_window = 1_000_000 },
+                .{ .context_window = 1_000_000 },
             ),
         },
         .{
@@ -884,14 +868,6 @@ test "model menu labels -fast models Fast and models that offer Fast mode as Fas
             .capabilities = model_capabilities.resolveCapabilities(
                 "anthropic/claude-opus-4.8-fast",
                 .{ .context_window = 1_000_000 },
-            ),
-        },
-        .{
-            .id = @constCast("xai/grok-4.7-fast"),
-            .provider = "xai",
-            .capabilities = model_capabilities.resolveCapabilities(
-                "xai/grok-4.7-fast",
-                .{ .supports_fast_mode = true, .context_window = 1_000_000 },
             ),
         },
     };
@@ -904,16 +880,11 @@ test "model menu labels -fast models Fast and models that offer Fast mode as Fas
 
     var regular = try composeModelMenuRow(alloc, projection, 2, 100, rows);
     defer regular.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, regular.items, "1M context · Fast mode") != null);
+    try std.testing.expect(std.mem.find(u8, regular.items, "1M context") != null);
+    try std.testing.expect(std.mem.find(u8, regular.items, "Fast") == null);
 
     var always_fast = try composeModelMenuRow(alloc, projection, 3, 100, rows);
     defer always_fast.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, always_fast.items, "anthropic/claude-opus-4.8-fast") != null);
     try std.testing.expect(std.mem.find(u8, always_fast.items, "1M context · Fast") != null);
-    try std.testing.expect(std.mem.find(u8, always_fast.items, "Fast mode") == null);
-
-    var fast_with_option = try composeModelMenuRow(alloc, projection, 4, 100, rows);
-    defer fast_with_option.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, fast_with_option.items, "xai/grok-4.7-fast") != null);
-    try std.testing.expect(std.mem.find(u8, fast_with_option.items, "1M context · Fast · Fast mode") != null);
 }
