@@ -5279,11 +5279,6 @@ fn configureTestPreferences(app: *TestApp) !void {
         .user_workspace,
         "configured/model",
         types.ReasoningEffort.literal("high"),
-        true,
-        true,
-        false,
-        null,
-        null,
         null,
         null,
     );
@@ -7042,11 +7037,6 @@ test "upgrade resume restores active session with the installed version notice" 
         .process_override,
         "env/model",
         types.ReasoningEffort.literal("high"),
-        true,
-        false,
-        false,
-        null,
-        null,
         null,
         null,
     );
