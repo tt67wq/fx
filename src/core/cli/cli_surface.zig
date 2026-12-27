@@ -3415,7 +3415,6 @@ fn workflowConfig(cfg: Config) @import("cli_ask.zig").Config {
         .max_tool_result_bytes = cfg.max_tool_result_bytes,
         .max_history_turns = cfg.max_history_turns,
         .mode_registry = cfg.mode_registry,
-        .load_mcp_host = cfg.load_mcp_host,
     };
 }
 

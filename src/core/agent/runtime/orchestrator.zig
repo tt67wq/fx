@@ -75,7 +75,6 @@ const observation = @import("observation.zig");
 const resend_strategy = @import("resend_strategy.zig");
 const runtime_request_recovery = @import("request_recovery.zig");
 const response_language = @import("response_language.zig");
-const tool_mcp_runtime = @import("../../tooling/tool_mcp_runtime.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -2571,47 +2570,6 @@ fn prepareAvailabilityTerminal(
     };
 }
 
-/// Advertises live MCP tools the model called without loading them first, so
-/// those calls reach normal validation and MCP permission instead of failing
-/// as unselected. Names that do not resolve, including lookups that fail or
-/// are cancelled, keep the unsupported-tool path, where the turn's normal
-/// cancellation handling still applies.
-fn advertiseUnselectedMcpCalls(
-    deps: *const AgentRuntimeDeps,
-    arena: Allocator,
-    calls: []const ToolCall,
-    selected: *std.ArrayList(agent_stream_provider.DynamicFunctionTool),
-    advertised_tools: *[]const agent_stream_provider.DynamicFunctionTool,
-    advertised_names: *[][]const u8,
-) !void {
-    const resolve = deps.resolve_unselected_mcp_tool orelse return;
-    for (calls) |call| {
-        if (deps.tool_registry.lookup(call.name) != null) continue;
-        if (containsString(advertised_names.*, call.name)) continue;
-        const resolved = resolve(deps.ctx, arena, call.name) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => {
-                debug_trace.logf("mcp", "unselected MCP tool lookup failed tool={s} err={s}", .{ call.name, @errorName(err) });
-                continue;
-            },
-        };
-        const definition = resolved orelse continue;
-        if (!std.mem.eql(u8, definition.name, call.name) or definition.mcp_binding == null) continue;
-        try runtime_gateway_step.recordSelectedDynamicTool(arena, selected, definition);
-        const tool = for (selected.items) |item| {
-            if (std.mem.eql(u8, item.name, call.name)) break item;
-        } else unreachable;
-        const tools = try arena.alloc(agent_stream_provider.DynamicFunctionTool, advertised_tools.len + 1);
-        @memcpy(tools[0..advertised_tools.len], advertised_tools.*);
-        tools[advertised_tools.len] = tool;
-        const names = try arena.alloc([]const u8, advertised_names.len + 1);
-        @memcpy(names[0..advertised_names.len], advertised_names.*);
-        names[advertised_names.len] = tool.name;
-        advertised_tools.* = tools;
-        advertised_names.* = names;
-        debug_trace.logf("mcp", "loaded unselected MCP tool for direct call tool={s}", .{call.name});
-    }
-}
 
 fn containsString(items: []const []const u8, item: []const u8) bool {
     for (items) |candidate| {
@@ -8122,7 +8080,7 @@ fn processQueuedPromptLoop(
             try stream_ctx.beginRecoveryAttempt();
         }
 
-        var advertised_dynamic_tools = try runtime_gateway_step.snapshotDynamicTools(arena, deps, &selected_dynamic_tools);
+        const advertised_dynamic_tools: []const agent_stream_provider.DynamicFunctionTool = selected_dynamic_tools.items;
         var advertised_dynamic_tool_names = try arena.alloc([]const u8, advertised_dynamic_tools.len);
         for (advertised_dynamic_tools, 0..) |tool, index| advertised_dynamic_tool_names[index] = tool.name;
         var stream_result: runtime_gateway_step.StreamResult = undefined;
@@ -10320,14 +10278,6 @@ fn processQueuedPromptLoop(
             }
         }
 
-        try advertiseUnselectedMcpCalls(
-            deps,
-            arena,
-            completion.tool_calls,
-            &selected_dynamic_tools,
-            &advertised_dynamic_tools,
-            &advertised_dynamic_tool_names,
-        );
         const prepared_tool_calls = try arena.alloc(
             PreparedToolCall,
             completion.tool_calls.len,
@@ -10937,7 +10887,7 @@ fn processQueuedPromptLoop(
                     const maybe_parallel_permission: ?command_admission.PermissionOutcome = if (parallel_preserved_review_hold) |outcome|
                         outcome
                     else
-                        runtime_tool_admission.requestToolPermissionTraced(deps, arena, parallel_call, parallel_review_context, root_action_permission_mode, local_grants.items, null, null, advertised_dynamic_tool_names, advertised_dynamic_tools, config.workspace_root, step_ctx) catch |err| blk: {
+                        runtime_tool_admission.requestToolPermissionTraced(deps, arena, parallel_call, parallel_review_context, root_action_permission_mode, local_grants.items, null, null, advertised_dynamic_tool_names, config.workspace_root, step_ctx) catch |err| blk: {
                             if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
                             break :blk null;
                         };
@@ -11578,17 +11528,11 @@ fn processQueuedPromptLoop(
                 }
             else
                 true;
-            var expected_mcp_runtime_generation: ?u64 = null;
-            const requires_action_validation = requires_legacy_classification or
-                tool_mcp_runtime.isAdvertisedDynamicToolName(
-                    advertised_dynamic_tool_names,
-                    tool_call.name,
-                );
+            const requires_action_validation = requires_legacy_classification;
             if (requires_action_validation) {
                 const validation_failure: ?ToolExecutionResult = switch (try runtime_tool_admission.toolCallValidation(deps, arena, tool_call)) {
                     .not_registered => null,
-                    .valid => |witness| valid: {
-                        expected_mcp_runtime_generation = witness.mcp_runtime_generation;
+                    .valid => valid: {
                         break :valid null;
                     },
                     .failure => |reason| .{
@@ -11985,7 +11929,6 @@ fn processQueuedPromptLoop(
                         if (live_authority) |resolved| resolved.authority else null,
                         null,
                         advertised_dynamic_tool_names,
-                        advertised_dynamic_tools,
                         config.workspace_root,
                         step_ctx,
                     )) catch |err| blk: {
@@ -12083,7 +12026,6 @@ fn processQueuedPromptLoop(
                         .human_approval = exact_human_approval,
                     } },
                     advertised_dynamic_tool_names,
-                    advertised_dynamic_tools,
                     config.workspace_root,
                     step_ctx,
                 ) catch |err| blk: {
@@ -12461,10 +12403,6 @@ fn processQueuedPromptLoop(
                 .live_authority = if (live_authority) |resolved| resolved.authority else null,
                 .advertised_dynamic_tool_names = advertised_dynamic_tool_names,
                 .max_tool_result_bytes = config.max_tool_result_bytes,
-                .expected_mcp_runtime_generation = expected_mcp_runtime_generation,
-                .expected_mcp_binding = for (advertised_dynamic_tools) |tool| {
-                    if (std.mem.eql(u8, tool.name, execution_call.name)) break tool.mcp_binding;
-                } else null,
                 .classification_complete = if (preparation_batch.preparations[tool_call_index]) |preparation|
                     switch (preparation) {
                         .candidate => |candidate| preparedCandidateClassificationComplete(candidate),

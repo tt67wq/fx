@@ -4,7 +4,6 @@ const app_agents_runtime = @import("app_agents_runtime.zig");
 const testing_allocator = @import("../shared/testing_allocator.zig");
 const skill_contract = @import("../skills/skill_contract.zig");
 const agent_runtime = @import("../agent/agent_runtime.zig");
-const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
 const agent_stream_provider = @import("../agent/stream_provider.zig");
 const command_admission = @import("../permissions/command_admission.zig");
 const auth_runtime = @import("../auth/auth_runtime.zig");
@@ -313,8 +312,6 @@ pub fn Bindings(comptime App: type) type {
                 .append_runtime_context = agentAppendRuntimeContext,
                 .append_static_context = agentAppendStaticContext,
                 .validate_tool_call = agentValidateToolCall,
-                .snapshot_mcp_definition = agentSnapshotMcpDefinition,
-                .resolve_unselected_mcp_tool = if (comptime @hasDecl(App, "resolveUnselectedMcpTool")) agentResolveUnselectedMcpTool else null,
                 .prepare_skill_call = if (comptime @hasField(App, "skills") and @hasDecl(App, "toolRegistry")) agentPrepareSkillCall else null,
                 .check_tool_availability = agentCheckToolAvailability,
                 .request_tool_permission = agentRequestToolPermission,
@@ -704,24 +701,6 @@ pub fn Bindings(comptime App: type) type {
             try app_worker_runtime.Runtime(App).pushCommandOutput(app, agent, lifecycle_id, stream, chunk);
         }
 
-        pub fn onMcpProgress(ctx: *anyopaque, lifecycle_id: types.ToolLifecycleId, text: []const u8) void {
-            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
-            const app = appOf(agent);
-            var label_buf: [512]u8 = undefined;
-            const label = std.mem.print(
-                &label_buf,
-                "{s}● {s}{s}",
-                .{ ui_render.bold_style, text, reset_style },
-            ) catch ui_render.bold_style ++ "● MCP progress" ++ reset_style;
-            app_worker_runtime.Runtime(App).pushToolLifecycle(app, agent, .{ .progress = .{
-                .id = lifecycle_id,
-                .text = label,
-            } }) catch |err| {
-                debug_trace.logf("mcp", "failed to publish MCP tool progress err={s}", .{@errorName(err)});
-                return;
-            };
-            debug_trace.logf("mcp", "queued MCP tool progress turn_id={d}", .{lifecycle_id.turn_id});
-        }
 
         pub fn onToolProgress(ctx: *anyopaque, lifecycle_id: types.ToolLifecycleId, text: []const u8) void {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
@@ -926,10 +905,10 @@ pub fn Bindings(comptime App: type) type {
             return model_capabilities.capabilitiesForModel(model);
         }
 
-        fn agentRequestToolPermission(ctx: *anyopaque, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8, mcp_review_schema_json: ?[]const u8) !command_admission.PermissionOutcome {
+        fn agentRequestToolPermission(ctx: *anyopaque, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             const app = appOf(agent);
-            return app.requestToolPermissionSyncWithAdvertised(agent, arena, call, review_turn, permission_mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names, mcp_review_schema_json);
+            return app.requestToolPermissionSyncWithAdvertised(agent, arena, call, review_turn, permission_mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names);
         }
 
         fn agentSnapshotRootPermissionMode(ctx: *anyopaque) PermissionMode {
@@ -944,18 +923,7 @@ pub fn Bindings(comptime App: type) type {
             return app.requestPreparedFileMutationPermissionSyncWithAdvertised(agent, arena, call, prepared, review_turn, permission_mode, local_grants, live_authority, advertised_dynamic_tool_names);
         }
 
-        fn agentSnapshotMcpDefinition(ctx: *anyopaque, arena: Allocator, name: []const u8, known: tool_mcp_runtime.Binding) !tool_mcp_runtime.DefinitionSnapshot {
-            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
-            const app = appOf(agent);
-            if (comptime @hasDecl(App, "snapshotMcpDefinition")) return app.snapshotMcpDefinition(arena, name, known);
-            return .unavailable;
-        }
 
-        fn agentResolveUnselectedMcpTool(ctx: *anyopaque, arena: Allocator, name: []const u8) !?tool_mcp_runtime.SelectedTool {
-            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
-            const app = appOf(agent);
-            return app.resolveUnselectedMcpTool(agent, arena, name);
-        }
 
         fn agentValidateToolCall(ctx: *anyopaque, arena: Allocator, call: ToolCall) !agent_runtime.ToolCallValidationResult {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
@@ -2755,28 +2723,6 @@ test "web progress callback keeps typed lifecycle facts during cancellation" {
         .query_started = "ignored",
     });
     try std.testing.expectEqual(@as(usize, 1), app.agent().worker.events.items.len);
-}
-
-test "MCP progress callback publishes the owning tool lifecycle" {
-    var app = FakeApp.init(std.testing.allocator);
-    defer app.deinit();
-    const lifecycle_id = types.ToolLifecycleId{
-        .turn_id = 42,
-        .call_id = "mcp-progress",
-    };
-
-    Bindings(FakeApp).onMcpProgress((&app).agent(), lifecycle_id, "MCP fixture halfway");
-
-    try std.testing.expectEqual(@as(usize, 1), app.agent().worker.events.items.len);
-    const lifecycle = app.agent().worker.events.items[0].tool_lifecycle;
-    try std.testing.expect(lifecycle == .progress);
-    try std.testing.expectEqual(@as(u64, 42), lifecycle.progress.id.turn_id);
-    try std.testing.expectEqualStrings("mcp-progress", lifecycle.progress.id.call_id);
-    try std.testing.expect(std.mem.find(
-        u8,
-        lifecycle.progress.text,
-        "● MCP fixture halfway",
-    ) != null);
 }
 
 test "subagent status renderer honors session and parent workspace toggles" {

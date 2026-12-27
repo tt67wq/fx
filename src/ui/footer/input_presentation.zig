@@ -27,7 +27,7 @@ pub const composeDividerRow = row_text.composeDividerRow;
 pub const appendClipped = row_text.appendClipped;
 pub const appendAbsoluteColumn = row_text.appendAbsoluteColumn;
 
-pub const PickerKind = enum { model_stage, provider_stage, models, effort, file, slash, skills, help, settings, sessions, fork, agents, mcp, auth };
+pub const PickerKind = enum { model_stage, provider_stage, models, effort, file, slash, skills, help, settings, sessions, fork, agents, auth };
 pub const CappedInputRows = struct {
     row_limit: usize,
     total_lines: u16,
@@ -521,10 +521,8 @@ pub fn composeHintRow(
     // shows on the right, as in "fx 3 finished · fx 1/3 ↓".
     const status_text = if (ctx.waiting_note.len > 0)
         ctx.waiting_note
-    else if (ctx.upgrade_status.len > 0)
-        ctx.upgrade_status
     else
-        ctx.mcp_status;
+        ctx.upgrade_status;
     var indicated_buf: [max_status_line_len + 192]u8 = undefined;
     const indicated_text = if (ctx.agent_label.len == 0)
         status_text

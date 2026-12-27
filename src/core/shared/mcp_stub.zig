@@ -1,5 +1,23 @@
 //! Inert compatibility surface for the removed MCP engine (no servers, no connections).
 
+const DeletedToolMcpRuntime = struct {
+    pub const RuntimeCapabilities = struct {};
+    pub const ValidationResult = union(enum) { valid, invalid: []const u8, not_available };
+    pub const CallResult = struct {};
+    pub const SearchResult = struct {};
+    pub const ToolSchemaResult = struct {};
+    pub const DefinitionSnapshot = struct {};
+    pub const SelectedTool = struct {};
+    pub const Binding = struct {};
+    pub const Progress = struct {};
+    pub const Status = enum { ok };
+};
+const DeletedMcpCallCapability = struct {
+    pub const Capability = struct {};
+    pub const Authorization = union(enum) { allow: struct {}, deny: []const u8 };
+    pub const CallOutcome = struct {};
+};
+
 pub const ns_access_policy = struct {
     const std = @import("std");
     const Allocator = std.mem.Allocator;
@@ -99,7 +117,7 @@ pub const ns_elicitation_interaction = struct {
     const mem_utils = @import("mem_utils.zig");
     const testing_allocator = @import("testing_allocator.zig");
     const text_utils = @import("text_utils.zig");
-    const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
+    const tool_mcp_runtime = DeletedToolMcpRuntime;
     const types = @import("types.zig");
     pub fn respond(_: anytype, _: anytype, _: anytype, _: anytype) anyerror![]const u8 {
         return &.{};
@@ -197,26 +215,26 @@ pub const ns_host = struct {
         pub fn modelSnapshot(_: anytype, _: anytype) !ns_model_catalog.Snapshot {
             return .{};
         }
-        pub fn runtimeCapabilities(_: anytype) @import("../tooling/tool_mcp_runtime.zig").RuntimeCapabilities {
+        pub fn runtimeCapabilities(_: anytype) DeletedToolMcpRuntime.RuntimeCapabilities {
             return undefined;
         }
 
         pub fn hasTool(_: anytype, _: anytype, _: anytype) bool {
             return false;
         }
-        pub fn validateTool(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !@import("../tooling/tool_mcp_runtime.zig").ValidationResult {
+        pub fn validateTool(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !DeletedToolMcpRuntime.ValidationResult {
             return undefined;
         }
-        pub fn callTool(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !?@import("../tooling/tool_mcp_runtime.zig").CallResult {
+        pub fn callTool(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !?DeletedToolMcpRuntime.CallResult {
             return null;
         }
-        pub fn searchTools(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !@import("../tooling/tool_mcp_runtime.zig").SearchResult {
+        pub fn searchTools(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !DeletedToolMcpRuntime.SearchResult {
             return undefined;
         }
-        pub fn toolSchema(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !?@import("../tooling/tool_mcp_runtime.zig").ToolSchemaResult {
+        pub fn toolSchema(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !?DeletedToolMcpRuntime.ToolSchemaResult {
             return null;
         }
-        pub fn snapshotToolDefinition(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !@import("../tooling/tool_mcp_runtime.zig").DefinitionSnapshot {
+        pub fn snapshotToolDefinition(_: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype, _: anytype) !DeletedToolMcpRuntime.DefinitionSnapshot {
             return undefined;
         }
     };
@@ -277,7 +295,7 @@ pub const ns_mcp_call = struct {
 pub const ns_mcp_call_bridge = struct {
     const std = @import("std");
     const Allocator = std.mem.Allocator;
-    const capability_mod = @import("../tooling/mcp_call_capability.zig");
+    const capability_mod = DeletedMcpCallCapability;
     const command_runner = @import("../execution/command_runner.zig");
     const debug_trace = @import("debug_trace.zig");
     const io_mod = @import("io.zig");
@@ -295,13 +313,13 @@ pub const ns_mcp_call_bridge = struct {
 pub const ns_mcp_call_client = struct {
     const std = @import("std");
     const Allocator = std.mem.Allocator;
-    const capability_mod = @import("../tooling/mcp_call_capability.zig");
+    const capability_mod = DeletedMcpCallCapability;
     const io_mod = @import("io.zig");
 };
 pub const ns_mcp_call_wire = struct {
     const std = @import("std");
     const Allocator = std.mem.Allocator;
-    const capability_mod = @import("../tooling/mcp_call_capability.zig");
+    const capability_mod = DeletedMcpCallCapability;
     pub const token_hex_len: usize = 64;
 };
 pub const ns_mcp_contract = struct {
@@ -1014,7 +1032,7 @@ pub const ns_model = struct {
     const lexical_relevance = @import("lexical_relevance.zig");
     const permissions = @import("../permissions/permissions.zig");
     const tool_dispatch = @import("../tooling/tool_dispatch.zig");
-    const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
+    const tool_mcp_runtime = DeletedToolMcpRuntime;
     const tool_result_limits = @import("../tooling/tool_result_limits.zig");
     const tool_runtime = @import("../tooling/tool_runtime.zig");
     const types = @import("types.zig");
@@ -1022,7 +1040,7 @@ pub const ns_model = struct {
 pub const ns_model_catalog = struct {
     const std = @import("std");
     const Allocator = std.mem.Allocator;
-    const mcp_call_capability = @import("../tooling/mcp_call_capability.zig");
+    const mcp_call_capability = DeletedMcpCallCapability;
     const model_context_encoding = @import("model_context_encoding.zig");
     const sort_utils = @import("sort_utils.zig");
     const testing_allocator = @import("testing_allocator.zig");
@@ -1138,7 +1156,7 @@ pub const ns_runtime = struct {
     const observation = @import("../agent/runtime/observation.zig");
     const secret = @import("../auth/secret.zig");
     const text_utils = @import("text_utils.zig");
-    const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
+    const tool_mcp_runtime = DeletedToolMcpRuntime;
     const url_opener = @import("../hosts/url_opener.zig");
     pub const Notify = ns_host.Notify;
     pub const Notice = struct {};
@@ -1179,7 +1197,7 @@ pub const ns_selected_schema = struct {
     const model_context_encoding = @import("model_context_encoding.zig");
     const model_tool_schema = @import("../tooling/model_tool_schema.zig");
     const testing_allocator = @import("testing_allocator.zig");
-    const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
+    const tool_mcp_runtime = DeletedToolMcpRuntime;
 };
 pub const ns_tool_lookup = struct {
     const std = @import("std");

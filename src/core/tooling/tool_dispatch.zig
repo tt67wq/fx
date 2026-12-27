@@ -26,8 +26,6 @@ const model_tool_schema = @import("model_tool_schema.zig");
 const host = @import("../hosts/host.zig");
 const tool_result_errors = @import("tool_result_errors.zig");
 const tool_result_limits = @import("tool_result_limits.zig");
-const tool_mcp_runtime = @import("tool_mcp_runtime.zig");
-const mcp_call_capability = @import("mcp_call_capability.zig");
 const web_search_contract = @import("web_search_contract.zig");
 const context_limits = @import("../config/context_limits.zig");
 const workspace_access = @import("../workspace/workspace_access.zig");
@@ -115,13 +113,6 @@ pub const VisionProvider = struct {
         return self.execute_fn(self.ctx, ctx, input);
     }
 };
-
-pub const SelectedDynamicToolSinkFn = *const fn (
-    ?*anyopaque,
-    []const u8,
-    []const u8,
-    ?tool_mcp_runtime.Binding,
-) error{OutOfMemory}!void;
 
 pub const ContextNoticeSinkFn = *const fn (?*anyopaque, []const u8) error{OutOfMemory}!void;
 
@@ -276,21 +267,6 @@ pub const DispatchContext = struct {
     on_web_search_progress: ?WebSearchProgressFn = null,
     web_fetch_progress_ctx: ?*anyopaque = null,
     on_web_fetch_progress: ?WebFetchProgressFn = null,
-    mcp_ctx: ?*anyopaque = null,
-    mcp_call_tool: ?tool_mcp_runtime.CallToolFn = null,
-    mcp_search_tools: ?tool_mcp_runtime.SearchToolsFn = null,
-    mcp_tool_schema: ?tool_mcp_runtime.ToolSchemaFn = null,
-    mcp_access: tool_mcp_runtime.Access = .unrestricted,
-    mcp_input_responder: ?tool_mcp_runtime.InputResponder = null,
-    mcp_call_options: tool_mcp_runtime.CallOptions = .{},
-    mcp_call_status_sink: ?*?tool_mcp_runtime.CallStatus = null,
-    mcp_execution_error_sink: ?*?anyerror = null,
-    /// Lent to `fx mcp call` while this tool call runs; see
-    /// `mcp_call_capability.zig`. Only the shell tool uses it.
-    mcp_call_capability: ?mcp_call_capability.Capability = null,
-    mcp_permission_rules: core_types.PermissionRuleSet = .{},
-    selected_dynamic_tool_ctx: ?*anyopaque = null,
-    on_selected_dynamic_tool: ?SelectedDynamicToolSinkFn = null,
     context_notice_ctx: ?*anyopaque = null,
     on_context_notice: ?ContextNoticeSinkFn = null,
     inner_usage_sink: ?*?core_types.ToolUsage = null,
@@ -385,8 +361,6 @@ pub const ExecutorKind = enum {
     skill,
     install_skill,
     subagent,
-    capability_search,
-    mcp_select_tool,
     ask_user_question,
     vision,
     codemode,
@@ -535,13 +509,7 @@ pub fn dispatchRunCommandCompatibility(
 }
 
 pub fn toolActivityKind(registry: Registry, tool_name: []const u8) core_types.ToolActivityKind {
-    return if (registry.lookup(tool_name)) |tool| tool.activity_kind else unregisteredActivityKind(tool_name);
-}
-
-/// A name the registry does not hold is an MCP server's tool when it has the
-/// `mcp_` prefix every MCP tool name gets, and is otherwise treated as a command.
-fn unregisteredActivityKind(tool_name: []const u8) core_types.ToolActivityKind {
-    return if (std.mem.startsWith(u8, tool_name, "mcp_")) .mcp else .command;
+    return if (registry.lookup(tool_name)) |tool| tool.activity_kind else .command;
 }
 
 pub fn staticPresentation(tool: Tool) CallPresentation {
@@ -582,7 +550,7 @@ pub fn toolActivityKindForCall(
     call: core_types.ToolCall,
 ) core_types.ToolActivityKind {
     const presentation = toolCallPresentation(alloc, registry, call) orelse
-        return unregisteredActivityKind(call.name);
+        return .command;
     return presentation.activity_kind;
 }
 
@@ -926,16 +894,6 @@ pub fn reportCommandResultJson(ctx: DispatchContext, json: []const u8) void {
 pub fn reportResultCommit(ctx: DispatchContext, token: result_commit.Token) void {
     const sink = ctx.result_commit_sink orelse return;
     sink.* = token;
-}
-
-pub fn reportSelectedDynamicTool(
-    ctx: DispatchContext,
-    name: []const u8,
-    schema_json: []const u8,
-    binding: ?tool_mcp_runtime.Binding,
-) error{OutOfMemory}!void {
-    const sink = ctx.on_selected_dynamic_tool orelse return;
-    try sink(ctx.selected_dynamic_tool_ctx, name, schema_json, binding);
 }
 
 pub fn reportContextNotice(ctx: DispatchContext, notice: []const u8) error{OutOfMemory}!void {

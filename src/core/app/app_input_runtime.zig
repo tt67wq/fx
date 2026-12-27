@@ -1025,9 +1025,6 @@ pub fn Runtime(comptime App: type) type {
                 return .done;
             }
 
-            if (resolved == .cursor_left and try backMcpHostMenuScreen(app)) return .done;
-            if (resolved == .cursor_right and try enterMcpHostMenuItem(app)) return .done;
-
             if (try full_transcript_rt.routeComposerAction(app, agents.screenAgentOf(app), resolved)) return .done;
 
             if (composer_shortcut) |action| {
@@ -1209,7 +1206,6 @@ pub fn Runtime(comptime App: type) type {
                 }
                 return true;
             }
-            if (try routeMcpHostMenuByte(app, byte)) return true;
             if (activeCompactCommandMenu(app)) |menu| {
                 if (byte >= 0x80) {
                     input_reset.resetPendingTextScalarWithTrace(
@@ -1419,7 +1415,6 @@ pub fn Runtime(comptime App: type) type {
                     if (try submitAgentsMenuSelection(app)) return;
                     if (try submitSettingsMenuSelection(app, agent)) return;
                     if (try submitHelpMenuSelection(app, max_input_len, max_prompt_history)) return;
-                    if (try submitMcpHostMenu(app)) return;
                     if (try submitAuthPickerSelection(app, agent)) return;
                     if (try submitModelMenuSelection(app, agent)) return;
                     if (try submitSkillsMenuSelection(app, max_input_len)) return;
@@ -1535,22 +1530,8 @@ pub fn Runtime(comptime App: type) type {
             return true;
         }
 
-        /// Ctrl+C closes the MCP menu from any screen instead of arming the
-        /// exit; its filter lives in the composer, so that goes too, as when
-        /// Esc closes the list.
-        fn exitMcpHostMenuIfActive(app: *App) bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            if (!mcpHostMenuActive(app)) return false;
-            app.mcp.closeHostMenu();
-            app.input_runtime.inputResetState().clearCurrent(app.alloc);
-            paste_blocks.clearBlocks(app.alloc, &app.input_runtime.entities.pasted_blocks);
-            app.shell.render_requests.request(.footer);
-            return true;
-        }
-
         fn handleSemanticCtrlC(app: *App, agent: *AppAgent) !void {
             if (exitModelPickerShortcutIfActive(app)) return;
-            if (exitMcpHostMenuIfActive(app)) return;
             if (agent.stream.active and draftHasState(app, agent)) {
                 clearDraftState(app, agent, "ctrl_c");
                 app.shell.render_requests.request(.footer);
@@ -1648,8 +1629,6 @@ pub fn Runtime(comptime App: type) type {
 
         fn activeCatalogMenuOwnsByte(app: *App, agent: *AppAgent, byte: u8) bool {
             if (settingsMenuActive(app)) return true;
-            // Typing filters its list.
-            if (mcpHostMenuActive(app)) return true;
             if (helpMenuActive(app)) return true;
             if (modelMenuActive(app)) return true;
             if (sessionMenuActive(agent)) return true;
@@ -1849,93 +1828,6 @@ pub fn Runtime(comptime App: type) type {
             return app.input_runtime.settings_menu.active;
         }
 
-        /// The `/mcp` menu.
-        fn mcpHostMenuActive(app: *App) bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            return app.mcp.hostMenuActive();
-        }
-
-        fn cancelMcpHostMenu(app: *App) !bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            if (!mcpHostMenuActive(app)) return false;
-            // Back a screen; closing the list clears its filter too.
-            try app.mcpHostMenuKey(.escape);
-            if (!mcpHostMenuActive(app)) {
-                app.input_runtime.inputResetState().clearCurrent(app.alloc);
-                paste_blocks.clearBlocks(app.alloc, &app.input_runtime.entities.pasted_blocks);
-            }
-            return true;
-        }
-
-        /// Whether the menu asks Remove or Reject on the choice's row, where
-        /// ← and → choose between yes and no.
-        fn mcpHostMenuAsksOnRow(app: *App) bool {
-            const menu_state = &app.mcp.host_menu;
-            if (menu_state.screen != .confirm) return false;
-            const c = menu_state.confirm orelse return false;
-            return c.asksOnRow();
-        }
-
-        /// ← goes back a screen, like Esc, from a server's screen or an
-        /// approval; on a question asked on its row it chooses yes. With a
-        /// filter typed it moves the composer's cursor, and on the list there
-        /// is nothing to go back to.
-        fn backMcpHostMenuScreen(app: *App) !bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            if (!mcpHostMenuActive(app) or app.mcp.host_menu.screen == .list) return false;
-            if (mcpHostMenuAsksOnRow(app)) {
-                try app.mcpHostMenuKey(.left);
-                return true;
-            }
-            if (app.input_runtime.edit_state.input.items.len > 0) return false;
-            try app.mcpHostMenuKey(.escape);
-            return true;
-        }
-
-        /// → acts like Enter on the list and on a server's screen: it opens
-        /// the server or runs the selected choice. On a question asked on its
-        /// row it chooses no, and an approval still takes Enter, so → never
-        /// confirms by accident. With the cursor inside a typed filter, →
-        /// moves it instead.
-        fn enterMcpHostMenuItem(app: *App) !bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            if (!mcpHostMenuActive(app)) return false;
-            if (mcpHostMenuAsksOnRow(app)) {
-                try app.mcpHostMenuKey(.right);
-                return true;
-            }
-            if (app.mcp.host_menu.screen == .confirm) return false;
-            const edit = &app.input_runtime.edit_state;
-            if (edit.cursor != edit.input.items.len) return false;
-            try app.mcpHostMenuKey(.enter);
-            return true;
-        }
-
-        /// On the list and on a server's screen, typing goes to the composer,
-        /// which filters the servers or the server's tools. On a
-        /// confirmation any printable byte means no, like `[y/N]`. Control
-        /// bytes pass, so Ctrl+C and Ctrl+J/K still work.
-        fn routeMcpHostMenuByte(app: *App, byte: u8) !bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            if (!mcpHostMenuActive(app) or app.mcp.host_menu.screen == .list) return false;
-            if (app.mcp.host_menu.screen == .server and byte != '\r') return false;
-            if (byte == '\r') {
-                try app.mcpHostMenuKey(.enter);
-                return true;
-            }
-            if (byte < 0x20) return false;
-            if (byte >= 0x80) input_reset.resetPendingTextScalarWithTrace(&app.input_runtime.text_scalar, "mcp_host_menu");
-            if (app.mcp.host_menu.screen == .confirm) try app.mcpHostMenuKey(.escape);
-            return true;
-        }
-
-        fn submitMcpHostMenu(app: *App) !bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            if (!mcpHostMenuActive(app)) return false;
-            try app.mcpHostMenuKey(.enter);
-            return true;
-        }
-
         const CompactCommandMenuKind = enum {
             statusline,
             info_panel,
@@ -2063,7 +1955,7 @@ pub fn Runtime(comptime App: type) type {
         /// borrowing a composer they are already using.
         fn modelPickerShortcutBlocked(app: *App, agent: *AppAgent) bool {
             if (settingsMenuActive(app) or helpMenuActive(app) or
-                skillsMenuActive(app) or sessionMenuActive(agent) or forkMenuActive(agent) or mcpHostMenuActive(app) or
+                skillsMenuActive(app) or sessionMenuActive(agent) or forkMenuActive(agent) or
                 agentsMenuActive(app)) return true;
             if (comptime @hasField(App, "auth")) {
                 if (app.auth.pickerView().active) return true;
@@ -2591,12 +2483,6 @@ pub fn Runtime(comptime App: type) type {
             syncSkillsMenu(app);
             syncModelMenu(app);
             syncSessionMenu(app, agent);
-            syncMcpHostMenu(app);
-        }
-
-        fn syncMcpHostMenu(app: *App) void {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return;
-            app.mcp.hostMenuFilterChanged(app.input_runtime.edit_state.input.items);
         }
 
         fn syncSettingsMenu(app: *App) void {
@@ -2836,7 +2722,7 @@ pub fn Runtime(comptime App: type) type {
                     try question_rt.cancelQuestionPrompt(app, agent);
                     return;
                 }
-                if (cancelCompactCommandMenu(app) or (try cancelMcpHostMenu(app)) or cancelSettingsMenu(app) or cancelHelpMenu(app) or cancelModelMenu(app) or cancelSkillsMenu(app) or cancelSessionMenu(app, agent) or cancelForkMenu(app, agent) or cancelEffortMenu(app)) {
+                if (cancelCompactCommandMenu(app) or cancelSettingsMenu(app) or cancelHelpMenu(app) or cancelModelMenu(app) or cancelSkillsMenu(app) or cancelSessionMenu(app, agent) or cancelForkMenu(app, agent) or cancelEffortMenu(app)) {
                     _ = disarmEscapeClear(app);
                     _ = disarmEscapeInterrupt(app, "menu");
                     app.shell.render_requests.request(.footer);
@@ -2886,7 +2772,7 @@ pub fn Runtime(comptime App: type) type {
                 return;
             }
 
-            if (cancelCompactCommandMenu(app) or (try cancelMcpHostMenu(app)) or cancelSettingsMenu(app) or cancelHelpMenu(app) or cancelModelMenu(app) or cancelSkillsMenu(app) or cancelSessionMenu(app, agent) or cancelForkMenu(app, agent) or cancelEffortMenu(app)) {
+            if (cancelCompactCommandMenu(app) or cancelSettingsMenu(app) or cancelHelpMenu(app) or cancelModelMenu(app) or cancelSkillsMenu(app) or cancelSessionMenu(app, agent) or cancelForkMenu(app, agent) or cancelEffortMenu(app)) {
                 _ = disarmEscapeClear(app);
                 app.shell.render_requests.request(.footer);
                 return;

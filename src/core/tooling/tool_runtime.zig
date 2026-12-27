@@ -39,7 +39,6 @@ const command_replay_store = @import("../session/command_replay_store.zig");
 const session_store = @import("../session/session_store.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
-const mcp_access_policy = @import("../shared/mcp_stub.zig").ns_access_policy;
 const tool_admission = @import("tool_admission.zig");
 const tool_args = @import("tool_args.zig");
 const command_result_mapping = @import("command_result_mapping.zig");
@@ -49,14 +48,10 @@ const tool_result_errors = @import("tool_result_errors.zig");
 const tool_result_limits = @import("tool_result_limits.zig");
 const compactor = @import("../compactor/compactor.zig");
 const file_mutation_execution = @import("file_mutation_execution.zig");
-const tool_mcp_registry = @import("tool_mcp_registry.zig");
-const tool_mcp_runtime = @import("tool_mcp_runtime.zig");
-const mcp_call_capability = @import("mcp_call_capability.zig");
 const model_tool_schema = @import("model_tool_schema.zig");
 const auto_classifier_context = @import("../shared/root_user_context.zig");
 const capability_retrieval = @import("capability_retrieval.zig");
 const lexical_relevance = @import("../shared/lexical_relevance.zig");
-const mcp_tool_lookup = @import("../shared/mcp_stub.zig").ns_tool_lookup;
 const tool_presentation = @import("tool_presentation.zig");
 const shell_impl = @import("../../tools/shell/shell.zig");
 const shell_resolver = @import("../terminal/shell_resolver.zig");
@@ -119,6 +114,12 @@ pub const ToolLifecyclePublisher = struct {
         return self.push_fn(self.context, event);
     }
 };
+
+pub fn withAdvertisedDynamicToolNames(ctx: Context, advertised_dynamic_tool_names: []const []const u8) Context {
+    var copy = ctx;
+    copy.advertised_dynamic_tool_names = advertised_dynamic_tool_names;
+    return copy;
+}
 
 pub const Context = struct {
     observer: ?*observation.Observer = null,
@@ -183,6 +184,7 @@ pub const Context = struct {
     subagent_caller_id: ?[]const u8 = null,
     permission_mode: PermissionMode,
     permission_grants: []const PermissionGrant,
+    advertised_dynamic_tool_names: []const []const u8 = &.{},
     session_grants: []const PermissionGrant = &.{},
     permission_rules: types.PermissionRuleSet,
     permission_state_override: ?*const session_permission_state.State = null,
@@ -216,27 +218,11 @@ pub const Context = struct {
     command_replay_capture: ?*command_replay_store.Capture = null,
     command_replay_unavailable: bool = false,
     tracker: ?*change_tracker.ChangeTracker = null,
-    mcp_ctx: ?*anyopaque = null,
-    mcp_has_tool: ?tool_mcp_runtime.HasToolFn = null,
-    mcp_validate_tool: ?tool_mcp_runtime.ValidateToolFn = null,
-    mcp_call_tool: ?tool_mcp_runtime.CallToolFn = null,
-    mcp_search_tools: ?tool_mcp_runtime.SearchToolsFn = null,
-    mcp_tool_schema: ?tool_mcp_runtime.ToolSchemaFn = null,
-    mcp_snapshot_tool: ?tool_mcp_runtime.SnapshotToolFn = null,
-    expected_mcp_runtime_generation: ?u64 = null,
-    expected_mcp_binding: ?types.McpToolBinding = null,
-    mcp_review_schema_json: ?[]const u8 = null,
-    mcp_access: tool_mcp_runtime.Access = .unrestricted,
-    mcp_input_responder: ?tool_mcp_runtime.InputResponder = null,
-    mcp_progress_ctx: ?*anyopaque = null,
-    on_mcp_progress: ?*const fn (*anyopaque, types.ToolLifecycleId, []const u8) void = null,
     tool_progress_ctx: ?*anyopaque = null,
     on_tool_progress: ?*const fn (*anyopaque, types.ToolLifecycleId, []const u8) void = null,
-    /// Where a tool call shows rows for tool calls it makes itself: the MCP
-    /// calls of an `fx mcp call` its command runs. Null shows none.
+    /// Where a tool call shows rows for tool calls it makes itself. Null shows none.
     nested_tool_lifecycle: ?ToolLifecyclePublisher = null,
     subagent_status_renderer: ?types.SubagentStatusRenderer = null,
-    advertised_dynamic_tool_names: []const []const u8 = &.{},
     web_fetch_runtime: ?*web_fetch_runtime.Runtime = null,
     web_fetch_artifact_store: ?*web_fetch_artifacts.Store = null,
     web_fetch_artifact_error: ?anyerror = null,
@@ -277,10 +263,7 @@ pub const Context = struct {
             },
             .tool_registry = self.tool_registry,
             .worker = self.worker,
-            .mcp_review_schema_json = self.mcp_review_schema_json,
             .permission_prompter = self.permission_prompter,
-            .advertised_dynamic_tool_names = self.advertised_dynamic_tool_names,
-            .mcp_runtime = mcpRuntimeCapabilities(self),
             .context_limits = self.context_limits,
             .terminal_review_context = self.terminalReviewContext(),
         };
@@ -325,7 +308,6 @@ pub const Context = struct {
             if (live.permission_state != null) {
                 input.session_permission_state_provider = null;
             }
-            input.advertised_dynamic_tool_names = live.integrations;
         }
         return input;
     }
@@ -357,20 +339,8 @@ pub fn validateToolCall(ctx: Context, arena: Allocator, call: ToolCall) !tool_co
     if (providerDisablesTool(ctx.provider_capabilities, call.name)) {
         return .{ .failure = try arena.print("Unsupported tool: {s}", .{call.name}) };
     }
-    const spec = registeredToolSpec(ctx, call.name) orelse {
-        return switch (try tool_mcp_runtime.validateAdvertisedDynamicTool(.{
-            .is_registered_tool = false,
-            .advertised_dynamic_tool_names = ctx.advertised_dynamic_tool_names,
-            .runtime = mcpRuntimeCapabilities(ctx),
-        }, arena, call.name, call.arguments_json)) {
-            .valid => |generation| .{ .valid = .{ .mcp_runtime_generation = generation } },
-            .invalid => |reason| .{ .failure = reason },
-            .not_available => .not_registered,
-        };
-    };
+    const spec = registeredToolSpec(ctx, call.name) orelse return .not_registered;
     switch (spec.executor_kind) {
-        // Preserve execution-time argument failures for MCP control tool calls.
-        .mcp_select_tool => return .{ .valid = .{} },
         // File mutation arguments are decoded once by shared permission preflight.
         .write_file, .edit_file => return .{ .valid = .{} },
         else => {},
@@ -422,19 +392,10 @@ pub fn executeToolCallAuthorized(
         execution_ctx.permission_grants = authority.grants;
         execution_ctx.session_grants = authority.grants;
         execution_ctx.permission_rules = authority.rules;
-        execution_ctx.advertised_dynamic_tool_names = authority.integrations;
-        execution_ctx.mcp_access = rebindMcpAuthorityGeneration(
-            execution_ctx.mcp_access,
-            authority.generation,
-        );
     } else {
         execution_ctx.session_grants = request.session_grants;
-        execution_ctx.advertised_dynamic_tool_names =
-            request.advertised_dynamic_tool_names;
     }
     execution_ctx.max_tool_result_bytes = request.max_tool_result_bytes;
-    execution_ctx.expected_mcp_runtime_generation = request.expected_mcp_runtime_generation;
-    execution_ctx.expected_mcp_binding = request.expected_mcp_binding;
     execution_ctx.current_turn_messages = request.current_turn_messages;
     execution_ctx.output_chunk_lifecycle_id = request.lifecycle_id;
     execution_ctx.output_chunk_presentation_group_id = request.presentation_group_id;
@@ -612,21 +573,6 @@ test "executed file mutation failures classify as tool failures, not rejections"
     );
 }
 
-fn rebindMcpAuthorityGeneration(
-    access: tool_mcp_runtime.Access,
-    authority_generation: u64,
-) tool_mcp_runtime.Access {
-    return switch (access) {
-        .scoped => |scope| .{ .scoped = .{
-            .captured = scope.captured,
-            .admission_authority_generation = scope.admission_authority_generation,
-            .live = scope.live,
-            .action_authority_generation = authority_generation,
-        } },
-        else => access,
-    };
-}
-
 fn containsName(values: []const []const u8, needle: []const u8) bool {
     for (values) |value| {
         if (std.mem.eql(u8, value, needle)) return true;
@@ -646,7 +592,6 @@ pub fn executeToolCall(
         .authority = .ordinary,
         .current_turn_messages = ctx.current_turn_messages,
         .session_grants = ctx.session_grants,
-        .advertised_dynamic_tool_names = ctx.advertised_dynamic_tool_names,
         .max_tool_result_bytes = ctx.max_tool_result_bytes,
     });
 }
@@ -654,7 +599,6 @@ pub fn executeToolCall(
 const ToolDispatchPrelude = union(enum) {
     completed: ToolExecutionResult,
     registered_static,
-    registered_dynamic: tool_dispatch.Tool,
 };
 
 fn executeToolCallInner(
@@ -680,17 +624,6 @@ fn executeToolCallInner(
             authorized_image_catalog,
             ctx.tool_registry,
         ),
-        .registered_dynamic => |dynamic_tool| blk: {
-            const tools = [_]tool_dispatch.Tool{dynamic_tool};
-            break :blk try executeRegisteredTool(
-                ctx,
-                arena,
-                call,
-                authority,
-                authorized_image_catalog,
-                .{ .tools = tools[0..] },
-            );
-        },
     };
 }
 
@@ -767,62 +700,9 @@ fn resolveToolDispatchPrelude(
         }
     }
     if (registeredToolSpec(ctx, call.name) != null) return .registered_static;
-    const mcp_runtime = mcpRuntimeCapabilities(ctx);
-    return switch (tool_mcp_registry.resolve(
-        ctx.advertised_dynamic_tool_names,
-        mcp_runtime,
-        call.name,
-    )) {
-        .registered => |tool| .{ .registered_dynamic = tool },
-        .not_selected => .{ .completed = semanticFailure(
-            try tool_mcp_runtime.notSelectedOutput(arena, call.name),
-        ) },
-        .unsupported => .{ .completed = semanticFailure(
-            try arena.print("Unsupported tool: {s}", .{call.name}),
-        ) },
-    };
-}
-
-const McpProgressBridge = struct {
-    ctx: Context,
-};
-
-fn emitMcpProgress(raw_context: *anyopaque, progress: tool_mcp_runtime.Progress) void {
-    const bridge: *McpProgressBridge = @ptrCast(@alignCast(raw_context));
-    var clipped_buf: [256]u8 = undefined;
-    var generated_buf: [96]u8 = undefined;
-    const text = if (progress.message) |message|
-        text_utils.clippedLabel(&clipped_buf, message, clipped_buf.len)
-    else if (progress.total) |total|
-        std.mem.print(
-            &generated_buf,
-            "MCP progress {d:.2}/{d:.2}",
-            .{ progress.progress, total },
-        ) catch "MCP progress"
-    else
-        std.mem.print(
-            &generated_buf,
-            "MCP progress {d:.2}",
-            .{progress.progress},
-        ) catch "MCP progress";
-    if (bridge.ctx.on_mcp_progress) |publish| {
-        if (bridge.ctx.output_chunk_lifecycle_id) |lifecycle_id| {
-            publish(
-                bridge.ctx.mcp_progress_ctx orelse bridge.ctx.output_chunk_ctx,
-                lifecycle_id,
-                text,
-            );
-            return;
-        }
-    }
-    bridge.ctx.on_output_chunk(
-        bridge.ctx.output_chunk_ctx,
-        bridge.ctx.output_chunk_lifecycle_id,
-        .stdout,
-        text,
-    ) catch |err| {
-        debug_trace.logf("mcp", "failed to publish MCP progress err={s}", .{@errorName(err)});
-    };
+    return .{ .completed = semanticFailure(
+        try arena.print("Unsupported tool: {s}", .{call.name}),
+    ) };
 }
 
 fn executeRegisteredTool(
@@ -833,7 +713,6 @@ fn executeRegisteredTool(
     authorized_image_catalog: []const types.ImageAttachment,
     registry: tool_dispatch.Registry,
 ) !ToolExecutionResult {
-    var selected_dynamic_tool_sink = SelectedDynamicToolSinkState{ .allocator = arena };
     var context_notice_sink = ContextNoticeSinkState{ .allocator = arena };
     var command_backend = RunCommandBackendState{ .runtime = ctx };
     // Injected unconditionally; with the gate off, enforcement stays in the
@@ -850,16 +729,12 @@ fn executeRegisteredTool(
         .runtime = ctx,
         .authorized_image_catalog = authorized_image_catalog,
     };
-    var mcp_progress_bridge = McpProgressBridge{ .ctx = ctx };
-    var mcp_call_status: ?tool_mcp_runtime.CallStatus = null;
-    var mcp_execution_error: ?anyerror = null;
     var dispatch_metadata: DispatchMetadata = .{};
     var subagent_provider = SubagentProviderState{
         .runtime = ctx,
         .call = call,
         .completion_sink = &dispatch_metadata.subagent_completion,
     };
-    var mcp_call_bridge = McpCallBridgeState{ .runtime = ctx };
     var dispatch_ctx = typedDispatchContextForCall(ctx, arena, call);
     dispatch_metadata.attach(&dispatch_ctx);
     var result_commit_token: ?result_commit.Token = null;
@@ -870,23 +745,6 @@ fn executeRegisteredTool(
     errdefer if (result_commit_token) |token| token.cancel();
     dispatch_ctx.execution_authority = authority;
     dispatch_ctx.codemode_host = &codemode_host;
-    dispatch_ctx.mcp_call_options = .{
-        .observer = ctx.observer,
-        .call_id = call.id,
-        .expected_runtime_generation = ctx.expected_mcp_runtime_generation,
-        .expected_binding = ctx.expected_mcp_binding,
-        .cancel_flag = dispatch_ctx.cancel_flag,
-        .progress = .{
-            .context = @ptrCast(&mcp_progress_bridge),
-            .callback = emitMcpProgress,
-        },
-        .input_responder = ctx.mcp_input_responder,
-        .access = ctx.mcp_access,
-    };
-    dispatch_ctx.mcp_call_status_sink = &mcp_call_status;
-    if (ctx.mcp_ctx != null and ctx.mcp_call_tool != null) {
-        dispatch_ctx.mcp_call_capability = mcp_call_bridge.capability();
-    }
     const runtime_provider = if (registry.lookup(call.name)) |tool|
         tool.runtime_provider
     else
@@ -909,8 +767,6 @@ fn executeRegisteredTool(
             .execute_fn = executeSubagentProvider,
         },
     }
-    dispatch_ctx.mcp_execution_error_sink = &mcp_execution_error;
-    attachSelectedDynamicToolSink(&dispatch_ctx, &selected_dynamic_tool_sink);
     attachContextNoticeSink(&dispatch_ctx, &context_notice_sink);
     const dispatched = try tool_dispatch.dispatchAuthorizedToolCall(
         dispatch_ctx,
@@ -925,11 +781,6 @@ fn executeRegisteredTool(
         dispatched.deinit(arena);
         return err;
     }
-    if (mcp_execution_error) |err| {
-        dispatched.deinit(arena);
-        if (err == error.McpAdvertisedToolChanged) return refreshChangedMcpTool(ctx, arena, call.name);
-        return err;
-    }
 
     var execution = if (command_backend.completion) |completion|
         completion
@@ -938,11 +789,6 @@ fn executeRegisteredTool(
     else
         toolExecutionResultFromDispatch(dispatched, dispatch_metadata);
     execution.model_output = dispatched.body;
-    if (mcp_call_status == .input_required) {
-        execution.finish_turn = true;
-        execution.status_detail = "McpInputRequired";
-    }
-    execution.selected_dynamic_tools = selected_dynamic_tool_sink.tools.items;
     execution.context_notices = context_notice_sink.notices.items;
     execution.result_commit = result_commit_token;
     // ISSUE-65: a codemode envelope can hide failed nested shell calls,
@@ -960,327 +806,11 @@ fn executeRegisteredTool(
     return execution;
 }
 
-/// Lends this tool call's permission check and MCP call to the `fx mcp call`
-/// bridge while the call runs (`mcp_call_capability.zig`).
-const McpCallBridgeState = struct {
-    runtime: Context,
-
-    fn capability(self: *McpCallBridgeState) mcp_call_capability.Capability {
-        return .{ .context = @ptrCast(self), .authorize_fn = authorizeBridgeCall, .call_fn = runBridgeCall, .lookup_fn = lookupBridge };
-    }
-};
-
-/// Checks a bridge call as the agent's own call of an MCP tool it never
-/// selected: the tool must resolve for this agent, and the call then meets
-/// the configured and saved rules, the prompt, and automatic review, which
-/// sees exactly this call.
-fn authorizeBridgeCall(
-    raw: *anyopaque,
-    arena: Allocator,
-    request_id: []const u8,
-    tool: []const u8,
-    arguments_json: []const u8,
-) anyerror!mcp_call_capability.Authorization {
-    const state: *McpCallBridgeState = @ptrCast(@alignCast(raw));
-    const ctx = state.runtime;
-    if (ctx.tool_registry.lookup(tool) != null) {
-        return .{ .deny = try arena.print("{s} is a built-in tool; fx mcp call runs MCP tools only.", .{tool}) };
-    }
-    const resolved = (try resolveUnselectedMcpTool(ctx, arena, tool)) orelse {
-        return .{ .deny = try arena.print("No MCP tool named {s} is available to this agent. Find tool names with capability_search.", .{tool}) };
-    };
-    const call: ToolCall = .{ .id = request_id, .name = tool, .arguments_json = arguments_json };
-    var check = ctx;
-    const names = try arena.alloc([]const u8, ctx.advertised_dynamic_tool_names.len + 1);
-    @memcpy(names[0..ctx.advertised_dynamic_tool_names.len], ctx.advertised_dynamic_tool_names);
-    names[names.len - 1] = tool;
-    check.advertised_dynamic_tool_names = names;
-    check.mcp_review_schema_json = try bridgeReviewSchema(arena, resolved);
-    check.expected_mcp_binding = resolved.mcp_binding;
-    check.permission_review_turn = .{
-        .observer = ctx.observer,
-        .model = ctx.model,
-        .pending_assistant = .{ .role = .assistant, .tool_calls = try arena.dupe(ToolCall, &.{call}) },
-        .target_call_id = request_id,
-        .origin = if (ctx.lifecycle_scope.kind == .subagent) .subagent else .root,
-        .trusted_root_context = auto_classifier_context.rootUserRequestContext(ctx.root_user_intent_context) orelse "",
-        .current_turn_untrusted_messages = ctx.current_turn_messages,
-    };
-    const outcome = try tool_admission.requestPermissionOutcome(check.admissionInput(), arena, call, ctx.permission_mode, ctx.session_grants);
-    if (!outcome.decision.isDenied() and outcome.tool_failure == null) {
-        return .{ .allow = .{ .binding = resolved.mcp_binding } };
-    }
-    return .{ .deny = outcome.tool_failure orelse outcome.feedback orelse
-        try arena.print("Permission to run {s} was not granted ({s}).", .{ tool, @tagName(outcome.decision) }) };
-}
-
-/// The review schema a selected MCP tool would carry: its name,
-/// description, and input schema.
-fn bridgeReviewSchema(arena: Allocator, resolved: tool_mcp_runtime.SelectedTool) ![]const u8 {
-    const schema = try std.json.parseFromSliceLeaky(std.json.Value, arena, resolved.schema_json, .{});
-    if (schema != .object) return error.InvalidToolSchema;
-    const description = schema.object.get("description") orelse return error.InvalidToolSchema;
-    const input_schema = schema.object.get("inputSchema") orelse return error.InvalidToolSchema;
-    if (description != .string or input_schema != .object) return error.InvalidToolSchema;
-    var input: std.Io.Writer.Allocating = .init(arena);
-    try std.json.Stringify.value(input_schema, .{}, &input.writer);
-    return model_tool_schema.dynamicFunctionSchemaJsonAlloc(arena, resolved.name, description.string, input.written());
-}
-
-fn runBridgeCall(
-    raw: *anyopaque,
-    arena: Allocator,
-    request_id: []const u8,
-    tool: []const u8,
-    arguments_json: []const u8,
-    allowed: @FieldType(mcp_call_capability.Authorization, "allow"),
-    cancel: *std.atomic.Value(bool),
-) anyerror!mcp_call_capability.CallOutcome {
-    const state: *McpCallBridgeState = @ptrCast(@alignCast(raw));
-    const row = BridgeCallRow.start(state.runtime, arena, request_id, tool, arguments_json);
-    const outcome = callBridgeTool(state.runtime, arena, request_id, tool, arguments_json, allowed, cancel) catch |err| {
-        if (row) |value| value.finish(arena, if (cancel.load(.acquire)) .cancelled else .failed);
-        return err;
-    };
-    if (row) |value| value.finish(arena, if (cancel.load(.acquire)) .cancelled else switch (outcome.status) {
-        .ok => .completed,
-        .tool_error, .failed => .failed,
-    });
-    return outcome;
-}
-
-/// The row a bridge call shows in its shell call's group: the row a direct
-/// call of the same MCP tool shows, `Running MCP` and then `Ran MCP`. Only a
-/// host that set `nested_tool_lifecycle` shows it, and a row it could not
-/// show is logged, never a reason to fail the call.
-const BridgeCallRow = struct {
-    publisher: ToolLifecyclePublisher,
-    id: types.ToolLifecycleId,
-    tool: []const u8,
-
-    /// Arguments larger than this stay out of the row's details.
-    const max_argument_bytes = 16 * 1024;
-
-    fn start(ctx: Context, arena: Allocator, request_id: []const u8, tool: []const u8, arguments_json: []const u8) ?BridgeCallRow {
-        const publisher = ctx.nested_tool_lifecycle orelse return null;
-        const parent = ctx.output_chunk_lifecycle_id orelse return null;
-        const row: BridgeCallRow = .{ .publisher = publisher, .id = .{ .turn_id = parent.turn_id, .call_id = request_id }, .tool = tool };
-        row.begin(ctx, arena, arguments_json) catch |err| {
-            debug_trace.logf("mcp-call", "request={s} row not shown err={s}", .{ request_id, @errorName(err) });
-            return null;
-        };
-        return row;
-    }
-
-    fn begin(self: BridgeCallRow, ctx: Context, arena: Allocator, arguments_json: []const u8) !void {
-        try self.publisher.push(.{ .authoritative_started = .{
-            .id = self.id,
-            .presentation_group_id = ctx.output_chunk_presentation_group_id,
-            .reconciles_provisional_call_id = null,
-            .tool_name = self.tool,
-            .activity_kind = .mcp,
-            .arguments_json = if (arguments_json.len <= max_argument_bytes) try text_utils.maskSecrets(arena, arguments_json) else null,
-        } });
-        try self.publisher.push(.{ .progress = .{
-            .id = self.id,
-            .text = try tool_presentation.formatToolActionValue(arena, tool_presentation.mcp_running_label, self.tool),
-        } });
-    }
-
-    fn finish(self: BridgeCallRow, arena: Allocator, kind: types.ToolOutcomeKind) void {
-        const label = switch (kind) {
-            .completed => tool_presentation.mcp_ran_label,
-            .cancelled => "Cancelled",
-            .failed, .denied, .deferred => "Failed",
-        };
-        const summary = tool_presentation.formatToolActionValue(arena, label, self.tool) catch label;
-        self.publisher.push(.{ .terminal = .{ .id = self.id, .outcome = .{ .kind = kind, .summary = summary } } }) catch |err| {
-            // The worker's turn end closes a row whose end was lost.
-            debug_trace.logf("mcp-call", "request={s} row end not shown err={s}", .{ self.id.call_id, @errorName(err) });
-        };
-    }
-};
-
-fn callBridgeTool(
-    ctx: Context,
-    arena: Allocator,
-    request_id: []const u8,
-    tool: []const u8,
-    arguments_json: []const u8,
-    allowed: @FieldType(mcp_call_capability.Authorization, "allow"),
-    cancel: *std.atomic.Value(bool),
-) anyerror!mcp_call_capability.CallOutcome {
-    const runtime = ctx.mcp_ctx orelse return .{ .status = .failed, .bytes = "MCP is not available in this session." };
-    const call_tool = ctx.mcp_call_tool orelse return .{ .status = .failed, .bytes = "MCP is not available in this session." };
-    const result = (call_tool(runtime, arena, tool, arguments_json, mcp_call_capability.max_result_bytes, .{
-        .observer = ctx.observer,
-        .call_id = request_id,
-        .expected_binding = allowed.binding,
-        .cancel_flag = cancel,
-        .input_responder = ctx.mcp_input_responder,
-        .access = ctx.mcp_access,
-    }) catch |err| {
-        if (err == error.OutOfMemory) return err;
-        return .{ .status = .failed, .bytes = try arena.print("The MCP call to {s} failed: {s}", .{ tool, @errorName(err) }) };
-    }) orelse return .{ .status = .failed, .bytes = try arena.print("No MCP tool named {s} is available.", .{tool}) };
-    return switch (result.status) {
-        .success => .{ .status = .ok, .bytes = try bridgeResultData(arena, result.model_output) },
-        .tool_failure => .{ .status = .tool_error, .bytes = try bridgeResultData(arena, result.model_output) },
-        .protocol_failure => .{ .status = .failed, .bytes = result.model_output },
-        .input_required => .{ .status = .failed, .bytes = "This tool asked for input that fx mcp call cannot give. Call the tool directly instead." },
-    };
-}
-
-/// Just the data of an MCP result envelope: its structured content as JSON
-/// when it has some, otherwise its text content. A result the envelope cut
-/// short, or any other text that is not an envelope, passes through as is.
-fn bridgeResultData(arena: Allocator, envelope: []const u8) ![]const u8 {
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, envelope, .{}) catch return envelope;
-    if (parsed != .object) return envelope;
-    const result = parsed.object.get("result") orelse return envelope;
-    if (result != .object) return envelope;
-    var out: std.Io.Writer.Allocating = .init(arena);
-    if (result.object.get("structuredContent")) |structured| {
-        if (wrappedResultText(structured)) |text| {
-            try out.writer.writeAll(text);
-            if (!std.mem.endsWith(u8, text, "\n")) try out.writer.writeByte('\n');
-            return out.written();
-        }
-        if (structured != .null) {
-            try std.json.Stringify.value(structured, .{}, &out.writer);
-            try out.writer.writeByte('\n');
-            return out.written();
-        }
-    }
-    if (result.object.get("content")) |content| if (content == .array) {
-        for (content.array.items) |item| {
-            if (item != .object) continue;
-            const text = item.object.get("text") orelse continue;
-            if (text != .string) continue;
-            try out.writer.writeAll(text.string);
-            if (!std.mem.endsWith(u8, text.string, "\n")) try out.writer.writeByte('\n');
-        }
-        if (out.written().len > 0) return out.written();
-    };
-    try std.json.Stringify.value(result, .{}, &out.writer);
-    try out.writer.writeByte('\n');
-    return out.written();
-}
-
-/// The text of a structured result that holds nothing else,
-/// `{"result": "..."}`: how some servers, FastMCP's among them, wrap a tool
-/// that returns text. A command saving it wants the text, not the wrapper.
-fn wrappedResultText(structured: std.json.Value) ?[]const u8 {
-    if (structured != .object or structured.object.count() != 1) return null;
-    const value = structured.object.get("result") orelse return null;
-    return if (value == .string) value.string else null;
-}
-
 /// The most search pages one `list` reads: 2,000 tools.
 const max_bridge_list_pages = 100;
 /// A search page for a command goes to its stdout, not to the model, so it
 /// may hold a whole page of tools.
 const bridge_search_page_bytes = 256 * 1024;
-
-/// Answers `fx mcp call list`, `search`, and `help` with the tools this agent
-/// may use: the same search and schemas as its own `capability_search`, with
-/// the same access and permission rules.
-fn lookupBridge(
-    raw: *anyopaque,
-    arena: Allocator,
-    question: mcp_call_capability.Lookup,
-    cancel: *std.atomic.Value(bool),
-) anyerror!mcp_call_capability.CallOutcome {
-    const state: *McpCallBridgeState = @ptrCast(@alignCast(raw));
-    const ctx = state.runtime;
-    var out: std.Io.Writer.Allocating = .init(arena);
-    switch (question) {
-        .help => |tool| {
-            if (ctx.tool_registry.lookup(tool) != null) {
-                return .{ .status = .failed, .bytes = try arena.print("{s} is a built-in tool; fx mcp call runs MCP tools only.", .{tool}) };
-            }
-            const resolved = (try resolveUnselectedMcpTool(ctx, arena, tool)) orelse {
-                return .{ .status = .failed, .bytes = try arena.print("No MCP tool named {s} is available to this agent. Find tool names with fx mcp call search.", .{tool}) };
-            };
-            mcp_tool_lookup.writeHelp(arena, &out.writer, resolved.schema_json) catch |err| switch (err) {
-                error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
-                error.InvalidToolSchema => return .{ .status = .failed, .bytes = try arena.print("The schema of {s} could not be read.", .{tool}) },
-            };
-        },
-        .list, .search => |text| {
-            const runtime = ctx.mcp_ctx orelse return .{ .status = .failed, .bytes = "MCP is not available in this session." };
-            const search = ctx.mcp_search_tools orelse return .{ .status = .failed, .bytes = "MCP is not available in this session." };
-            const query = try arena.create(lexical_relevance.PreparedQuery);
-            query.* = lexical_relevance.prepare(if (question == .list) "" else text) catch |err| {
-                return .{ .status = .failed, .bytes = try arena.print("fx can't search for that: {s}.", .{@errorName(err)}) };
-            };
-            var limits = ctx.context_limits;
-            limits.mcp_search_result_bytes.value = .{ .bytes = bridge_search_page_bytes };
-            var cursor: ?[]const u8 = null;
-            for (0..max_bridge_list_pages) |_| {
-                const request: capability_retrieval.Request = .{
-                    .query = query,
-                    .kind = .mcp,
-                    .server = if (question == .list) text else null,
-                    .limit = capability_retrieval.max_limit,
-                    .cursor = cursor,
-                };
-                request.validate() catch |err| {
-                    return .{ .status = .failed, .bytes = try arena.print("fx can't search for that: {s}.", .{@errorName(err)}) };
-                };
-                const result = try search(runtime, arena, request, ctx.permission_rules, limits, ctx.mcp_access, cancel);
-                const page = mcp_tool_lookup.writeToolLines(arena, &out.writer, result.model_output) catch |err| switch (err) {
-                    error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
-                    error.InvalidSearchPage => return .{ .status = .failed, .bytes = "The MCP search returned a page fx could not read." },
-                };
-                if (page.problem) |problem| if (out.written().len == 0) return .{ .status = .failed, .bytes = problem };
-                if (question == .search) break;
-                const next = page.next_cursor orelse break;
-                // A page that holds no tool would only repeat itself.
-                if (page.tools == 0) break;
-                cursor = next;
-            } else debug_trace.logf("mcp-call", "list server={s} stopped after {d} pages", .{ text, max_bridge_list_pages });
-        },
-    }
-    return .{ .status = .ok, .bytes = out.written() };
-}
-
-test "bridge result data is the structured content, else the text" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try std.testing.expectEqualStrings("{\"issues\":[1,2]}\n", try bridgeResultData(arena,
-        \\{"server":"linear","tool":"list","result":{"content":[{"type":"text","text":"ignored"}],"structuredContent":{"issues":[1,2]},"isError":false}}
-    ));
-    try std.testing.expectEqualStrings("first\nsecond\n", try bridgeResultData(arena,
-        \\{"server":"linear","tool":"list","result":{"content":[{"type":"text","text":"first"},{"type":"image","data":"x"},{"type":"text","text":"second\n"}],"isError":false}}
-    ));
-    try std.testing.expectEqualStrings("{\"content\":[]}\n", try bridgeResultData(arena,
-        \\{"server":"s","tool":"t","result":{"content":[]}}
-    ));
-    const cut = "partial text\n... [mcp tool result truncated for s/t: original 9 bytes; cap is 4 bytes]\n";
-    try std.testing.expectEqualStrings(cut, try bridgeResultData(arena, cut));
-}
-
-test "bridge result data unwraps a structured result that is only one result string" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    // As DeepWiki answers: the text, and the same text wrapped as `result`.
-    try std.testing.expectEqualStrings("# Page: Overview\n\nDocs.\n", try bridgeResultData(arena,
-        \\{"server":"deepwiki","tool":"read","result":{"content":[{"type":"text","text":"# Page: Overview\n\nDocs."}],"structuredContent":{"result":"# Page: Overview\n\nDocs."},"isError":false}}
-    ));
-    // Anything more, or a result that is not text, stays JSON.
-    try std.testing.expectEqualStrings("{\"result\":5}\n", try bridgeResultData(arena,
-        \\{"server":"s","tool":"t","result":{"content":[{"type":"text","text":"5"}],"structuredContent":{"result":5}}}
-    ));
-    try std.testing.expectEqualStrings("{\"result\":\"a\",\"more\":1}\n", try bridgeResultData(arena,
-        \\{"server":"s","tool":"t","result":{"content":[],"structuredContent":{"result":"a","more":1}}}
-    ));
-    try std.testing.expectEqualStrings("{\"results\":\"a\"}\n", try bridgeResultData(arena,
-        \\{"server":"s","tool":"t","result":{"content":[],"structuredContent":{"results":"a"}}}
-    ));
-}
 
 const RunCommandBackendState = struct {
     runtime: Context,
@@ -1635,88 +1165,6 @@ fn toolExecutionResultFromDispatch(
     };
 }
 
-pub fn snapshotMcpDefinition(ctx: Context, arena: Allocator, name: []const u8, known: tool_mcp_runtime.Binding) !tool_mcp_runtime.DefinitionSnapshot {
-    const runtime = ctx.mcp_ctx orelse return .unavailable;
-    const snapshot = ctx.mcp_snapshot_tool orelse return .unavailable;
-    return snapshot(runtime, arena, name, known, ctx.permission_rules, ctx.context_limits, ctx.mcp_access);
-}
-
-/// Resolves the exact exposed name of a live MCP tool the model called
-/// without selecting it. Returns null for unknown, denied, inaccessible, or
-/// oversized definitions. The result is allocated in `arena`.
-pub fn resolveUnselectedMcpTool(ctx: Context, arena: Allocator, name: []const u8) !?tool_mcp_runtime.SelectedTool {
-    const runtime_context = ctx.mcp_ctx orelse return null;
-    const schema_fn = ctx.mcp_tool_schema orelse return null;
-    const projection = (schema_fn(
-        runtime_context,
-        arena,
-        name,
-        ctx.permission_rules,
-        ctx.context_limits,
-        ctx.mcp_access,
-        runtimeCancelFlag(ctx),
-    ) catch |err| switch (err) {
-        error.OutOfMemory, error.Cancelled => return err,
-        else => return null,
-    }) orelse return null;
-    return switch (projection) {
-        .selected => |payload| .{
-            .name = name,
-            .schema_json = payload.model_output,
-            .mcp_binding = payload.mcp_binding,
-        },
-        .rejected => null,
-    };
-}
-
-fn refreshChangedMcpTool(ctx: Context, arena: Allocator, name: []const u8) !ToolExecutionResult {
-    var unavailable_output: []const u8 = "MCP tool definition changed before execution and is no longer available. Search for current tools.";
-    var notice: ?[]const u8 = null;
-    if (ctx.mcp_ctx) |runtime_context| if (ctx.mcp_tool_schema) |schema_fn| {
-        const current = schema_fn(runtime_context, arena, name, ctx.permission_rules, ctx.context_limits, ctx.mcp_access, runtimeCancelFlag(ctx)) catch |err| switch (err) {
-            error.OutOfMemory => return err,
-            else => null,
-        };
-        if (current) |projection| switch (projection) {
-            .selected => |payload| {
-                const selected = try arena.alloc(tool_mcp_runtime.SelectedTool, 1);
-                selected[0] = .{ .name = name, .schema_json = payload.model_output, .mcp_binding = payload.mcp_binding };
-                return .{
-                    .status = .failure,
-                    .model_output = "MCP tool definition changed before execution. Its current schema is loaded; review it before issuing a new call.",
-                    .selected_dynamic_tools = selected,
-                    .context_notices = if (payload.notice) |value| notices: {
-                        const values = try arena.alloc([]const u8, 1);
-                        values[0] = value;
-                        break :notices values;
-                    } else &.{},
-                };
-            },
-            .rejected => |payload| {
-                unavailable_output = payload.model_output;
-                notice = payload.notice;
-            },
-        };
-    };
-    const retired = try arena.alloc([]const u8, 1);
-    retired[0] = name;
-    return .{
-        .status = .failure,
-        .model_output = unavailable_output,
-        .retired_dynamic_tool_names = retired,
-        .context_notices = if (notice) |value| notices: {
-            const values = try arena.alloc([]const u8, 1);
-            values[0] = value;
-            break :notices values;
-        } else &.{},
-    };
-}
-
-const SelectedDynamicToolSinkState = struct {
-    allocator: Allocator,
-    tools: std.ArrayList(tool_mcp_runtime.SelectedTool) = .empty,
-};
-
 const ContextNoticeSinkState = struct {
     allocator: Allocator,
     notices: std.ArrayList([]const u8) = .empty,
@@ -1733,29 +1181,6 @@ fn recordContextNoticeForDispatch(raw_ctx: ?*anyopaque, notice: []const u8) erro
     const duplicate = try state.allocator.dupe(u8, notice);
     errdefer state.allocator.free(duplicate);
     try state.notices.append(state.allocator, duplicate);
-}
-
-fn attachSelectedDynamicToolSink(
-    dispatch_ctx: *tool_dispatch.DispatchContext,
-    state: *SelectedDynamicToolSinkState,
-) void {
-    dispatch_ctx.selected_dynamic_tool_ctx = state;
-    dispatch_ctx.on_selected_dynamic_tool = recordSelectedDynamicToolForDispatch;
-}
-
-fn recordSelectedDynamicToolForDispatch(
-    raw_ctx: ?*anyopaque,
-    name: []const u8,
-    schema_json: []const u8,
-    binding: ?tool_mcp_runtime.Binding,
-) error{OutOfMemory}!void {
-    const state_ptr = raw_ctx orelse return;
-    const state: *SelectedDynamicToolSinkState = @ptrCast(@alignCast(state_ptr));
-    const owned_name = try state.allocator.dupe(u8, name);
-    errdefer state.allocator.free(owned_name);
-    const owned_schema_json = try state.allocator.dupe(u8, schema_json);
-    errdefer state.allocator.free(owned_schema_json);
-    try state.tools.append(state.allocator, .{ .name = owned_name, .schema_json = owned_schema_json, .mcp_binding = binding });
 }
 
 fn typedDispatchContext(ctx: Context, arena: Allocator) tool_dispatch.DispatchContext {
@@ -1809,16 +1234,6 @@ fn typedDispatchContext(ctx: Context, arena: Allocator) tool_dispatch.DispatchCo
         .on_web_search_progress = ctx.on_web_search_progress,
         .web_fetch_progress_ctx = ctx.web_fetch_progress_ctx,
         .on_web_fetch_progress = ctx.on_web_fetch_progress,
-        .mcp_ctx = ctx.mcp_ctx,
-        .mcp_call_tool = ctx.mcp_call_tool,
-        .mcp_search_tools = ctx.mcp_search_tools,
-        .mcp_tool_schema = ctx.mcp_tool_schema,
-        .mcp_access = ctx.mcp_access,
-        .mcp_input_responder = ctx.mcp_input_responder,
-        .mcp_permission_rules = if (ctx.permission_mode == .yolo)
-            .{}
-        else
-            ctx.permission_rules,
     };
 }
 
@@ -2086,22 +1501,6 @@ test "Vision path preparation reports semantic failure and preserves operational
 
 fn semanticFailure(output: []const u8) ToolExecutionResult {
     return .{ .status = .failure, .model_output = output };
-}
-
-fn mcpRuntimeCapabilities(ctx: Context) tool_mcp_runtime.RuntimeCapabilities {
-    return .{
-        .context = ctx.mcp_ctx,
-        .has_tool = ctx.mcp_has_tool,
-        .validate_tool = ctx.mcp_validate_tool,
-        .call_tool = ctx.mcp_call_tool,
-        .access = ctx.mcp_access,
-    };
-}
-
-pub fn withAdvertisedDynamicToolNames(ctx: Context, advertised_dynamic_tool_names: []const []const u8) Context {
-    var copy = ctx;
-    copy.advertised_dynamic_tool_names = advertised_dynamic_tool_names;
-    return copy;
 }
 
 const EffectiveCommandTimeout = struct {
@@ -2881,11 +2280,9 @@ const test_tool_registry = tool_dispatch.Registry{ .tools = &.{
     test_builtin_tools.web_fetch,
     test_builtin_tools.web_search,
     test_captured_shell,
-    test_builtin_tools.capability_search,
     test_builtin_tools.skill,
     test_builtin_tools.install_skill,
     test_builtin_tools.subagent,
-    test_builtin_tools.mcp_select_tool,
     test_builtin_tools.ask_user_question,
     test_builtin_tools.read_tool_result,
 } };
@@ -2998,15 +2395,6 @@ const TestRuntime = struct {
     ephemeral_command_replay: ?*command_replay_store.EphemeralStore = null,
     command_timeout_ms: ?usize = null,
     interactive: bool = true,
-    mcp_ctx: ?*anyopaque = null,
-    mcp_has_tool: ?tool_mcp_runtime.HasToolFn = null,
-    mcp_validate_tool: ?tool_mcp_runtime.ValidateToolFn = null,
-    mcp_call_tool: ?tool_mcp_runtime.CallToolFn = null,
-    mcp_search_tools: ?tool_mcp_runtime.SearchToolsFn = null,
-    mcp_tool_schema: ?tool_mcp_runtime.ToolSchemaFn = null,
-    mcp_snapshot_tool: ?tool_mcp_runtime.SnapshotToolFn = null,
-    mcp_input_responder: ?tool_mcp_runtime.InputResponder = null,
-    advertised_dynamic_tool_names: []const []const u8 = &.{},
     web_search_backend: ?tool_dispatch.WebSearchBackend = null,
     web_search_progress_ctx: ?*anyopaque = null,
     on_web_search_progress: ?tool_dispatch.WebSearchProgressFn = null,
@@ -3068,15 +2456,6 @@ const TestRuntime = struct {
             .ephemeral_command_replay = self.ephemeral_command_replay,
             .command_timeout_ms = self.command_timeout_ms,
             .tracker = self.tracker,
-            .mcp_ctx = self.mcp_ctx,
-            .mcp_has_tool = self.mcp_has_tool,
-            .mcp_validate_tool = self.mcp_validate_tool,
-            .mcp_call_tool = self.mcp_call_tool,
-            .mcp_search_tools = self.mcp_search_tools,
-            .mcp_tool_schema = self.mcp_tool_schema,
-            .mcp_snapshot_tool = self.mcp_snapshot_tool,
-            .mcp_input_responder = self.mcp_input_responder,
-            .advertised_dynamic_tool_names = self.advertised_dynamic_tool_names,
             .web_fetch_runtime = self.web_fetch_runtime,
             .web_fetch_artifact_store = self.web_fetch_artifact_store,
             .web_fetch_artifact_error = self.web_fetch_artifact_error,
@@ -3584,7 +2963,6 @@ test "registered terminal exec preserves invalid execution authority error" {
             .call = call,
             .authority = .ordinary,
             .session_grants = &.{},
-            .advertised_dynamic_tool_names = &.{},
             .max_tool_result_bytes = rt.max_tool_result_bytes,
         }),
     );
@@ -3987,7 +3365,7 @@ test "removed tool names are not callable" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    for ([_][]const u8{ "memory", "skill_search", "mcp_search_tools" }) |name| {
+    for ([_][]const u8{ "skill_search", "mcp_search_tools" }) |name| {
         const result = try executeToolCall(rt.context(), arena, .{
             .id = "removed-tool",
             .name = name,
@@ -4048,22 +3426,6 @@ fn registryOwnedInstallSkillCall(
 ) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
     _ = input;
     return .{ .success = try ctx.allocator.dupe(u8, "registry-owned install_skill") };
-}
-
-fn registryOwnedCapabilitySearchCall(
-    ctx: tool_dispatch.DispatchContext,
-    input: tool_dispatch.ToolInput,
-) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-    _ = input;
-    return .{ .success = try ctx.allocator.dupe(u8, "registry-owned capability_search") };
-}
-
-fn registryOwnedMcpSelectCall(
-    ctx: tool_dispatch.DispatchContext,
-    input: tool_dispatch.ToolInput,
-) tool_dispatch.DispatchError!tool_dispatch.ToolResult {
-    _ = input;
-    return .{ .success = try ctx.allocator.dupe(u8, "registry-owned mcp_select_tool") };
 }
 
 const QuestionBridgeThreadState = struct {
@@ -4145,7 +3507,6 @@ const FullQuestionBatchExecution = struct {
             .call = self.call,
             .authority = .ordinary,
             .session_grants = &.{},
-            .advertised_dynamic_tool_names = &.{},
             .max_tool_result_bytes = self.max_tool_result_bytes,
         }) catch |err| {
             self.err = err;
@@ -4268,7 +3629,6 @@ test "ask_user_question execution uses supplied registry entry and interactive h
         .call = call,
         .authority = .ordinary,
         .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
         .max_tool_result_bytes = rt.max_tool_result_bytes,
     });
 
@@ -4282,7 +3642,6 @@ test "ask_user_question execution uses supplied registry entry and interactive h
         .call = call,
         .authority = .ordinary,
         .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
         .max_tool_result_bytes = rt.max_tool_result_bytes,
     }));
 }
@@ -4368,7 +3727,6 @@ test "terminal exec execution uses supplied registry entry" {
             .source = .configured_rule,
         } } },
         .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
         .max_tool_result_bytes = rt.max_tool_result_bytes,
     });
 
@@ -4416,70 +3774,6 @@ test "stateful skill tool execution uses supplied registry entries" {
     }
 }
 
-test "capability and MCP selection execution preserve argument failures" {
-    const alloc = std.testing.allocator;
-    var rt = TestRuntime{};
-    defer rt.deinit(alloc);
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const cases = [_]struct {
-        name: []const u8,
-        args: []const u8,
-        expected: []const u8,
-    }{
-        .{ .name = "capability_search", .args = "{\"query\":1}", .expected = "capability_search field \"query\" must be a string" },
-        .{ .name = "mcp_select_tool", .args = "{\"name\":1}", .expected = "mcp_select_tool requires an exact dynamic tool name." },
-    };
-
-    for (cases) |case| {
-        const result = try executeToolCall(rt.context(), arena, .{
-            .id = "mcp_validation",
-            .name = case.name,
-            .arguments_json = case.args,
-        });
-        try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-        try std.testing.expectEqualStrings(case.expected, result.model_output);
-    }
-}
-
-test "capability and MCP selection execution use supplied registry entries" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var registered_search = test_builtin_tools.capability_search;
-    registered_search.call = registryOwnedCapabilitySearchCall;
-    var registered_select = test_builtin_tools.mcp_select_tool;
-    registered_select.call = registryOwnedMcpSelectCall;
-    const tools = [_]tool_dispatch.Tool{ registered_search, registered_select };
-    const registry = tool_dispatch.Registry{ .tools = tools[0..] };
-
-    var rt = TestRuntime{ .tool_registry = registry };
-    defer rt.deinit(alloc);
-
-    const cases = [_]struct {
-        name: []const u8,
-        args: []const u8,
-        expected: []const u8,
-    }{
-        .{ .name = "capability_search", .args = "{\"query\":\"read\"}", .expected = "registry-owned capability_search" },
-        .{ .name = "mcp_select_tool", .args = "{\"name\":\"mcp_fs_read\"}", .expected = "registry-owned mcp_select_tool" },
-    };
-
-    for (cases) |case| {
-        const result = try executeToolCall(rt.context(), arena, .{
-            .id = "mcp_registry",
-            .name = case.name,
-            .arguments_json = case.args,
-        });
-        try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.success, result.status);
-        try std.testing.expectEqualStrings(case.expected, result.model_output);
-    }
-}
-
 test "validateToolCall rejects malformed registered input without claiming unknown calls" {
     const alloc = std.testing.allocator;
     var rt = TestRuntime{};
@@ -4500,41 +3794,6 @@ test "validateToolCall rejects malformed registered input without claiming unkno
         .name = "dynamic_tool",
         .arguments_json = "{}",
     }));
-}
-
-test "validateToolCall rejects selected MCP arguments through runtime capability" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    var fixture = McpFixture.CountingContext{};
-    const advertised = [_][]const u8{"mcp_fs_read"};
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&fixture),
-        .mcp_validate_tool = McpFixture.validateArguments,
-        .advertised_dynamic_tool_names = &advertised,
-    };
-    defer rt.deinit(alloc);
-
-    const invalid = try validateToolCall(rt.context(), arena_state.allocator(), .{
-        .id = "mcp-invalid",
-        .name = "mcp_fs_read",
-        .arguments_json = "{\"path\":7}",
-    });
-    try std.testing.expect(invalid == .failure);
-    try std.testing.expectEqualStrings("path must be a string", invalid.failure);
-
-    const valid = try validateToolCall(rt.context(), arena_state.allocator(), .{
-        .id = "mcp-valid",
-        .name = "mcp_fs_read",
-        .arguments_json = "{\"path\":\"README.md\"}",
-    });
-    switch (valid) {
-        .valid => |witness| try std.testing.expectEqual(
-            @as(?u64, 41),
-            witness.mcp_runtime_generation,
-        ),
-        .not_registered, .failure => return error.TestUnexpectedResult,
-    }
 }
 
 test "checkToolAvailability rejects missing web_search runtime without catalog or network work" {
@@ -5060,7 +4319,6 @@ test "file mutation lifecycle decodes each call at most once" {
         .call = committed_call,
         .authority = .{ .file_mutation = committed_authorization },
         .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
         .max_tool_result_bytes = 64 * 1024,
     });
     try std.testing.expectEqual(
@@ -6318,7 +5576,6 @@ test "run_command post-spawn cancellation returns structured evidence in every m
             .source = .auto_classifier,
         } } },
         .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
         .max_tool_result_bytes = rt.max_tool_result_bytes,
     });
     try std.testing.expect(headless_trigger.seen);
@@ -6560,308 +5817,6 @@ fn testFileMutationArgs(
         },
     }
     return try out.toOwnedSlice();
-}
-
-const McpFixture = struct {
-    const CountingContext = struct {
-        calls: usize = 0,
-        runtime_generation: u64 = 41,
-    };
-
-    const PermissionContext = struct {
-        search_rule_count: usize = 0,
-        schema_rule_count: usize = 0,
-    };
-
-    const AuthorityContext = struct {
-        calls: usize = 0,
-        admission_generation: u64 = 0,
-        action_generation: u64 = 0,
-        expected_runtime_generation: ?u64 = null,
-    };
-
-    fn hasTrue(_: *anyopaque, _: []const u8, _: tool_mcp_runtime.Access) bool {
-        return true;
-    }
-
-    fn validateArguments(raw_ctx: *anyopaque, arena: Allocator, _: []const u8, arguments_json: []const u8, _: tool_mcp_runtime.Access) anyerror!tool_mcp_runtime.ValidationResult {
-        if (std.mem.eql(u8, arguments_json, "{\"path\":7}")) {
-            return .{ .invalid = try arena.dupe(u8, "path must be a string") };
-        }
-        const ctx: *CountingContext = @ptrCast(@alignCast(raw_ctx));
-        return .{ .valid = ctx.runtime_generation };
-    }
-
-    fn callCounting(raw_ctx: *anyopaque, arena: Allocator, _: []const u8, _: []const u8, _: usize, _: tool_mcp_runtime.CallOptions) anyerror!?tool_mcp_runtime.CallResult {
-        const ctx: *CountingContext = @ptrCast(@alignCast(raw_ctx));
-        ctx.calls += 1;
-        return .{ .model_output = try arena.dupe(u8, "mcp ok") };
-    }
-
-    fn callRecordingAuthority(raw_ctx: *anyopaque, arena: Allocator, _: []const u8, _: []const u8, _: usize, options: tool_mcp_runtime.CallOptions) anyerror!?tool_mcp_runtime.CallResult {
-        const ctx: *AuthorityContext = @ptrCast(@alignCast(raw_ctx));
-        const scope = switch (options.access) {
-            .scoped => |value| value,
-            else => return error.McpScopedAccessExpected,
-        };
-        ctx.calls += 1;
-        ctx.admission_generation = scope.admission_authority_generation;
-        ctx.action_generation = scope.action_authority_generation;
-        ctx.expected_runtime_generation = options.expected_runtime_generation;
-        return .{ .model_output = try arena.dupe(u8, "mcp ok") };
-    }
-
-    fn callNull(_: *anyopaque, _: Allocator, _: []const u8, _: []const u8, _: usize, _: tool_mcp_runtime.CallOptions) anyerror!?tool_mcp_runtime.CallResult {
-        return null;
-    }
-
-    fn callFailure(_: *anyopaque, _: Allocator, _: []const u8, _: []const u8, _: usize, _: tool_mcp_runtime.CallOptions) anyerror!?tool_mcp_runtime.CallResult {
-        return error.McpFixtureFailure;
-    }
-
-    fn search(_: *anyopaque, arena: Allocator, request: capability_retrieval.Request, _: types.PermissionRuleSet, _: context_limits.Values) anyerror!tool_mcp_runtime.SearchResult {
-        return .{ .model_output = try arena.print("{{\"query\":\"{s}\",\"tools\":[{{\"name\":\"mcp_fs_read\",\"server\":\"fs\",\"description\":\"Read\",\"input_schema\":{{\"type\":\"object\"}},\"tags\":[\"fs\",\"read\"]}}],\"count\":1}}", .{request.query.raw}) };
-    }
-
-    fn schema(_: *anyopaque, arena: Allocator, name: []const u8, _: types.PermissionRuleSet, _: context_limits.Values, _: tool_mcp_runtime.Access, _: ?*std.atomic.Value(bool)) anyerror!?tool_mcp_runtime.ToolSchemaResult {
-        if (!std.mem.eql(u8, name, "mcp_fs_read")) return null;
-        return .{ .selected = .{ .model_output = try arena.dupe(u8, "{\"type\":\"function\",\"name\":\"mcp_fs_read\",\"description\":\"Read <context_limit action='literal' />\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"context_limit_rejection\":{\"type\":\"string\"}}}}") } };
-    }
-};
-
-test "MCP dynamic tool cannot execute before it is advertised" {
-    var counting = McpFixture.CountingContext{};
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&counting),
-        .mcp_has_tool = McpFixture.hasTrue,
-        .mcp_call_tool = McpFixture.callCounting,
-    };
-    defer rt.deinit(std.testing.allocator);
-
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const result = try executeToolCall(rt.context(), arena, .{
-        .id = "dynamic",
-        .name = "mcp_fs_read",
-        .arguments_json = "{}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-    try expectContains(result.model_output, "not selected");
-    try std.testing.expectEqual(@as(usize, 0), counting.calls);
-}
-
-test "MCP select does not authorize same-response dynamic execution" {
-    var counting = McpFixture.CountingContext{};
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&counting),
-        .mcp_has_tool = McpFixture.hasTrue,
-        .mcp_call_tool = McpFixture.callCounting,
-        .mcp_tool_schema = McpFixture.schema,
-    };
-    defer rt.deinit(std.testing.allocator);
-
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const selected = try executeToolCall(rt.context(), arena, .{
-        .id = "select",
-        .name = "mcp_select_tool",
-        .arguments_json = "{\"name\":\"mcp_fs_read\"}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.success, selected.status);
-    try std.testing.expectEqualStrings("mcp_fs_read", selected.selected_dynamic_tools[0].name);
-    try expectContains(selected.selected_dynamic_tools[0].schema_json, "context_limit_rejection");
-    try expectContains(selected.selected_dynamic_tools[0].schema_json, "<context_limit action='literal' />");
-
-    const result = try executeToolCall(rt.context(), arena, .{
-        .id = "dynamic",
-        .name = "mcp_fs_read",
-        .arguments_json = "{}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-    try expectContains(result.model_output, "not selected");
-    try std.testing.expectEqual(@as(usize, 0), counting.calls);
-}
-
-test "MCP unadvertised dynamic names stay unsupported without a runtime call" {
-    var marker: u8 = 0;
-
-    var null_rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&marker),
-        .mcp_has_tool = McpFixture.hasTrue,
-        .mcp_call_tool = McpFixture.callNull,
-    };
-    defer null_rt.deinit(std.testing.allocator);
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const result = try executeToolCall(null_rt.context(), arena, .{
-        .id = "dynamic",
-        .name = "mcp_unknown",
-        .arguments_json = "{}",
-    });
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.failure, result.status);
-    try expectContains(result.model_output, "not selected");
-
-    var no_rt = TestRuntime{};
-    defer no_rt.deinit(std.testing.allocator);
-    try expectToolOutput(no_rt.context(), "mcp_unknown", "{}", "Unsupported tool: mcp_unknown");
-}
-
-test "MCP dynamic tool executes after its schema was advertised" {
-    var counting = McpFixture.CountingContext{};
-    const advertised = [_][]const u8{"mcp_fs_read"};
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&counting),
-        .mcp_has_tool = McpFixture.hasTrue,
-        .mcp_call_tool = McpFixture.callCounting,
-        .advertised_dynamic_tool_names = &advertised,
-    };
-    defer rt.deinit(std.testing.allocator);
-
-    try expectToolOutput(rt.context(), "mcp_fs_read", "{}", "mcp ok");
-    try std.testing.expectEqual(@as(usize, 1), counting.calls);
-}
-
-test "MCP execution binds the last live action generation before transport" {
-    const alloc = std.testing.allocator;
-    var captured = mcp_access_policy.View{
-        .runtime_generation = 1,
-        .owner_id = try alloc.dupe(u8, "child"),
-        .parent_id = try alloc.dupe(u8, "parent"),
-        .servers = try alloc.alloc(mcp_access_policy.ServerIdentity, 0),
-        .tools = try alloc.alloc(mcp_access_policy.ToolIdentity, 0),
-    };
-    defer captured.deinit(alloc);
-    const UnusedLiveProvider = struct {
-        fn resolve(_: *anyopaque, _: Allocator) !tool_mcp_runtime.ResolvedLiveView {
-            return error.TestUnexpectedResult;
-        }
-    };
-    var marker: u8 = 0;
-    var authority = McpFixture.AuthorityContext{};
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&authority),
-        .mcp_call_tool = McpFixture.callRecordingAuthority,
-    };
-    defer rt.deinit(alloc);
-    var tool_ctx = rt.context();
-    tool_ctx.mcp_access = .{ .scoped = .{
-        .captured = &captured,
-        .admission_authority_generation = 17,
-        .live = .{
-            .context = @ptrCast(&marker),
-            .resolve_fn = UnusedLiveProvider.resolve,
-        },
-    } };
-    const integrations = [_][]const u8{"mcp_fs_read"};
-    const result = try executeToolCallAuthorized(tool_ctx, .{
-        .call_allocator = alloc,
-        .result_allocator = alloc,
-        .call = .{
-            .id = "dynamic-authority",
-            .name = "mcp_fs_read",
-            .arguments_json = "{}",
-        },
-        .authority = .ordinary,
-        .session_grants = &.{},
-        .live_authority = .{
-            .generation = 41,
-            .root_id = "root",
-            .tools = &.{},
-            .integrations = &integrations,
-            .rules = .{},
-            .grants = &.{},
-            .permission_mode = .auto,
-        },
-        .advertised_dynamic_tool_names = &integrations,
-        .max_tool_result_bytes = rt.max_tool_result_bytes,
-        .expected_mcp_runtime_generation = 73,
-    });
-    defer alloc.free(result.model_output);
-
-    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.success, result.status);
-    try std.testing.expectEqualStrings("mcp ok", result.model_output);
-    try std.testing.expectEqual(@as(usize, 1), authority.calls);
-    try std.testing.expectEqual(@as(u64, 17), authority.admission_generation);
-    try std.testing.expectEqual(@as(u64, 41), authority.action_generation);
-    try std.testing.expectEqual(@as(?u64, 73), authority.expected_runtime_generation);
-    const original_scope = switch (tool_ctx.mcp_access) {
-        .scoped => |scope| scope,
-        else => return error.McpScopedAccessExpected,
-    };
-    try std.testing.expectEqual(@as(u64, 17), original_scope.admission_authority_generation);
-    try std.testing.expectEqual(@as(u64, 0), original_scope.action_authority_generation);
-}
-
-test "MCP dynamic tool preserves provider errors without leaking dispatch output" {
-    var marker: u8 = 0;
-    const advertised = [_][]const u8{"mcp_fs_read"};
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&marker),
-        .mcp_has_tool = McpFixture.hasTrue,
-        .mcp_call_tool = McpFixture.callFailure,
-        .advertised_dynamic_tool_names = &advertised,
-    };
-    defer rt.deinit(std.testing.allocator);
-
-    try std.testing.expectError(
-        error.McpFixtureFailure,
-        executeToolCall(rt.context(), std.testing.allocator, .{
-            .id = "dynamic-error",
-            .name = "mcp_fs_read",
-            .arguments_json = "{}",
-        }),
-    );
-}
-
-test "MCP availability controls permission targets and rules" {
-    var marker: u8 = 0;
-    const advertised = [_][]const u8{"mcp_fs_write"};
-    var rules = [_]types.PermissionRule{
-        .{ .permission = @constCast("mcp_fs_write"), .pattern = @constCast("mcp_fs_write"), .action = .deny },
-    };
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&marker),
-        .mcp_has_tool = McpFixture.hasTrue,
-        .mcp_call_tool = McpFixture.callNull,
-        .permission_rules = .{ .rules = &rules },
-        .advertised_dynamic_tool_names = &advertised,
-    };
-    defer rt.deinit(std.testing.allocator);
-
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const ctx = rt.context();
-
-    const target = try tool_admission.permissionTargetForCall(ctx.admissionInput(), arena, .{ .id = "1", .name = "mcp_fs_write", .arguments_json = "{}" });
-    try std.testing.expectEqualStrings("mcp_fs_write", target);
-    try std.testing.expectEqual(ToolPermissionDecision.once, (try tool_admission.requestPermissionOutcome(ctx.admissionInput(), arena, .{ .id = "1", .name = "mcp_fs_write", .arguments_json = "{}" }, .auto, &.{})).decision);
-}
-
-test "MCP unadvertised dynamic names do not receive permission targets" {
-    var marker: u8 = 0;
-    var rules = [_]types.PermissionRule{
-        .{ .permission = @constCast("mcp_fs_write"), .pattern = @constCast("mcp_fs_write"), .action = .deny },
-    };
-    var rt = TestRuntime{
-        .mcp_ctx = @ptrCast(&marker),
-        .mcp_has_tool = McpFixture.hasTrue,
-        .permission_rules = .{ .rules = &rules },
-    };
-    defer rt.deinit(std.testing.allocator);
-
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const ctx = rt.context();
-
-    try std.testing.expectEqual(ToolPermissionDecision.once, (try tool_admission.requestPermissionOutcome(ctx.admissionInput(), arena, .{ .id = "1", .name = "mcp_fs_write", .arguments_json = "{}" }, .auto, &.{})).decision);
 }
 
 test "install_skill explicit tool installs local skill source" {
@@ -7310,7 +6265,6 @@ fn executeVisionForTest(
         .authority = .ordinary,
         .authorized_image_catalog = catalog,
         .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
         .max_tool_result_bytes = rt.max_tool_result_bytes,
     });
 }
@@ -7364,7 +6318,6 @@ fn executeVisionPathTargetsForTest(
         .authority = .{ .vision_paths = .{ .targets = targets } },
         .authorized_image_catalog = &.{},
         .session_grants = &.{},
-        .advertised_dynamic_tool_names = &.{},
         .max_tool_result_bytes = rt.max_tool_result_bytes,
     });
 }

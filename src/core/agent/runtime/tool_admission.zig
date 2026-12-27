@@ -733,26 +733,15 @@ pub fn requestToolPermissionTraced(
     live_authority: ?runtime_tool_contracts.LiveToolAuthority,
     revalidation: ?runtime_tool_contracts.LivePermissionRevalidation,
     advertised_dynamic_tool_names: []const []const u8,
-    advertised_dynamic_tools: []const @import("../stream_provider.zig").DynamicFunctionTool,
     workspace_root: []const u8,
     ctx: TraceContext,
 ) !command_admission.PermissionOutcome {
     const target_class = classifyPermissionTarget(hooks, arena, call, advertised_dynamic_tool_names, workspace_root);
     tracePermissionRequest(call, mode, local_grants.len, target_class, ctx);
-    const review_schema = schema: {
-        for (advertised_dynamic_tools) |tool| {
-            if (!std.mem.eql(u8, tool.name, call.name)) continue;
-            var input: std.Io.Writer.Allocating = .init(arena);
-            defer input.deinit();
-            try std.json.Stringify.value(tool.input_schema, .{}, &input.writer);
-            break :schema try @import("../../tooling/model_tool_schema.zig").dynamicFunctionSchemaJsonAlloc(arena, tool.name, tool.description, input.written());
-        }
-        break :schema null;
-    };
     if (hooks.observer) |observer| observer.emit(.{ .permission_start = call });
     var observed_review = review_turn;
     observed_review.observer = hooks.observer;
-    const outcome = hooks.request_tool_permission(hooks.ctx, arena, call, observed_review, mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names, review_schema) catch |err| {
+    const outcome = hooks.request_tool_permission(hooks.ctx, arena, call, observed_review, mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names) catch |err| {
         if (hooks.observer) |observer| observer.emit(.{ .permission_end = .{ .call = call, .error_name = @errorName(err) } });
         return permissionErrorOutcome(arena, call, mode, err, target_class, ctx);
     };

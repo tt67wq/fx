@@ -410,7 +410,6 @@ pub fn CompletionRuntime(comptime App: type) type {
 
         fn routeNonSlashPickerMove(app: *App, agent: *AppAgent, delta: i32) !bool {
             if (try routeAgentsMenuMove(app, agent, delta)) return true;
-            if (try routeMcpHostMenuMove(app, delta)) return true;
             if (try routeSettingsMenuMove(app, agent, delta)) return true;
             if (try routeHelpMenuMove(app, agent, delta)) return true;
             if (try routeModelMenuMove(app, agent, delta)) return true;
@@ -436,13 +435,6 @@ pub fn CompletionRuntime(comptime App: type) type {
             // Mid-turn bare `/model`: consume arrows without slash/skill navigation.
             if (agent.stream.active and picker_state.isBareModelCommandAtCursor(&app.input_runtime.edit_state)) return true;
             return false;
-        }
-
-        fn routeMcpHostMenuMove(app: *App, delta: i32) !bool {
-            if (comptime !@hasDecl(App, "mcpHostMenuKey")) return false;
-            if (!app.mcp.hostMenuActive()) return false;
-            try app.mcpHostMenuKey(if (delta < 0) .up else .down);
-            return true;
         }
 
         fn routeSettingsMenuMove(app: *App, agent: *AppAgent, delta: i32) !bool {

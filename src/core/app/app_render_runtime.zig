@@ -791,14 +791,6 @@ pub fn Runtime(comptime App: type) type {
                     render_input.skillsMenuProjection(&app.skills)
                 else
                     .{},
-                .mcp_host_menu = if (comptime @hasField(App, "mcp")) .{
-                    .state = app.mcp.host_menu,
-                    .rows = app.mcp.host_menu_rows,
-                    .filter = app.input_runtime.edit_state.input.items,
-                    .tools = app.mcp.host_menu_tools,
-                    .notes = app.mcp.host_menu_notes,
-                    .sign_in_url = app.mcp.hostMenuSignInUrl(),
-                } else .{},
                 .help_menu = render_input.helpMenuProjection(
                     &app.input_runtime.help_menu,
                     app.slashRegistry(),
@@ -864,7 +856,6 @@ pub fn Runtime(comptime App: type) type {
                     app.hiddenAgentWaitingNote(waiting_note_buf)
                 else
                     "",
-                .mcp_status = if (comptime @hasField(App, "mcp")) app.mcp.hostStatusText() else "",
                 .danger_status = if (yolo_warning_active)
                     app_permission_runtime.yolo_warning_text
                 else

@@ -24,7 +24,6 @@ const permissions = @import("../permissions/permissions.zig");
 const shell_resolver = @import("../terminal/shell_resolver.zig");
 const tool_args = @import("tool_args.zig");
 const tool_dispatch = @import("tool_dispatch.zig");
-const tool_mcp_runtime = @import("tool_mcp_runtime.zig");
 const tool_presentation = @import("tool_presentation.zig");
 const test_builtin_tools = if (builtin.is_test)
     @import("../../builtins/tools.zig")
@@ -70,10 +69,7 @@ pub const Input = struct {
     session_permission_state_provider: ?SessionPermissionStateProvider = null,
     tool_registry: tool_dispatch.Registry,
     worker: *WorkerRuntime,
-    mcp_review_schema_json: ?[]const u8 = null,
     permission_prompter: ?permission_prompter.Prompter = null,
-    advertised_dynamic_tool_names: []const []const u8,
-    mcp_runtime: tool_mcp_runtime.RuntimeCapabilities,
     context_limits: context_limits.Values = .{},
     terminal_review_context: ?terminal_managed_observer.Context = null,
 };
@@ -729,10 +725,8 @@ fn requestPermissionOutcomeResolved(
             local_grants,
         );
     }
-    const is_mcp_tool = isAvailableDynamicTool(input, call.name);
     const command_call = try isRunCommandCall(input, arena, call);
     if (!toolHasPermissionContract(input, call.name) and
-        !is_mcp_tool and
         !command_call)
     {
         return ordinaryPermissionOutcome(.once);
@@ -1502,21 +1496,12 @@ fn interactivePermissionRequest(
             .amendment_allowed = true,
         };
     }
-    const tool_arguments_preview = if (isAvailableDynamicTool(input, call.name)) blk: {
-        const encoded = try text_utils.encodeTerminalSafe(
-            arena,
-            call.arguments_json,
-            permission_request.max_tool_arguments_preview_bytes,
-        );
-        break :blk encoded.bytes;
-    } else null;
     return .{
         .label = label_override orelse try tool_presentation.formatPermissionLabel(
             arena,
             input.tool_registry,
             call,
         ),
-        .tool_arguments_preview = tool_arguments_preview,
     };
 }
 
@@ -1576,11 +1561,6 @@ fn targetPathForFailureMessage(arena: Allocator, call: ToolCall) !?[]const u8 {
 }
 
 fn permissionTargetsForCall(input: Input, arena: Allocator, call: ToolCall) !permissions.PermissionCallTargets {
-    if (isAvailableDynamicTool(input, call.name)) {
-        const items = try arena.alloc(permissions.PermissionCallTarget, 1);
-        items[0] = .{ .role = "target", .path = try arena.dupe(u8, call.name) };
-        return .{ .items = items };
-    }
     if (registeredWebSearchTarget(input, call.name)) |target_name| {
         const items = try arena.alloc(permissions.PermissionCallTarget, 1);
         errdefer arena.free(items);
@@ -1629,7 +1609,6 @@ fn commandPermissionTarget(
 }
 
 pub fn permissionTargetForCall(input: Input, arena: Allocator, call: ToolCall) ![]const u8 {
-    if (isAvailableDynamicTool(input, call.name)) return arena.dupe(u8, call.name);
     if (registeredWebSearchTarget(input, call.name)) |target_name| return arena.dupe(u8, target_name);
     const tool = registeredTool(input, call.name) orelse return error.UnsupportedTool;
     if (try isRunCommandCall(input, arena, call)) {
@@ -1683,14 +1662,6 @@ fn recoverableExistingPathResolutionFailure(err: anyerror) bool {
         => true,
         else => false,
     };
-}
-
-fn isAvailableDynamicTool(input: Input, name: []const u8) bool {
-    return tool_mcp_runtime.isAvailableDynamicTool(.{
-        .is_registered_tool = registeredTool(input, name) != null,
-        .advertised_dynamic_tool_names = input.advertised_dynamic_tool_names,
-        .runtime = input.mcp_runtime,
-    }, name);
 }
 
 test "permission target resolution reports a missing home" {
@@ -1775,8 +1746,6 @@ test "interactive terminal exec approval permits command amendments" {
         .permission_rules = .{},
         .tool_registry = test_admission_registry,
         .worker = &worker,
-        .advertised_dynamic_tool_names = &.{},
-        .mcp_runtime = .{},
     };
 
     const foreground = try interactivePermissionRequest(input, arena_state.allocator(), .{
@@ -1799,8 +1768,6 @@ test "interactive command approval keeps activity projection out of permission r
         .permission_rules = .{},
         .tool_registry = test_admission_registry,
         .worker = &worker,
-        .advertised_dynamic_tool_names = &.{},
-        .mcp_runtime = .{},
     };
     const raw_command = "cat <<'EOF'\nline one\nEOF";
     const call: ToolCall = .{
@@ -1843,8 +1810,6 @@ test "interactive command approval keeps dangerous-command guidance" {
         .permission_rules = .{},
         .tool_registry = test_admission_registry,
         .worker = &worker,
-        .advertised_dynamic_tool_names = &.{},
-        .mcp_runtime = .{},
     };
 
     const request = try interactivePermissionRequest(input, arena_state.allocator(), .{
@@ -2289,8 +2254,6 @@ fn testInputWithClassifier(worker: *WorkerRuntime) Input {
         .permission_rules = .{},
         .tool_registry = test_admission_registry,
         .worker = worker,
-        .advertised_dynamic_tool_names = &.{},
-        .mcp_runtime = .{},
         .permission_review_turn = testReviewTurn(),
     };
 }

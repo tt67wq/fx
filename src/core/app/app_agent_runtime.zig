@@ -22,8 +22,6 @@ const change_tracker = @import("../workspace/change_tracker.zig");
 const file_mutation_contract = @import("../tooling/file_mutation_contract.zig");
 const hooks = @import("../hooks/hooks.zig");
 const io_mod = @import("../shared/io.zig");
-const mcp_elicitation_interaction = @import("../shared/mcp_stub.zig").ns_elicitation_interaction;
-const mcp_model_catalog = @import("../shared/mcp_stub.zig").ns_model_catalog;
 const permission_gate = @import("../permissions/permission_gate.zig");
 const permissions = @import("../permissions/permissions.zig");
 const prompt_policy_contract = @import("../config/prompt_policy.zig");
@@ -45,7 +43,6 @@ const tool_admission = @import("../tooling/tool_admission.zig");
 const tool_projection_mod = @import("../tooling/tool_projection.zig");
 const model_tool_schema = @import("../tooling/model_tool_schema.zig");
 const tool_dispatch = @import("../tooling/tool_dispatch.zig");
-const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
 const context_contract = @import("../workspace/context_contract.zig");
 const model_catalog = @import("../gateway/model_catalog.zig");
 const provider_set = @import("../gateway/provider_set.zig");
@@ -197,14 +194,6 @@ pub fn Runtime(comptime App: type) type {
             ctx.session_grants = run.admission.grants;
             ctx.permission_state_override = &run.admission.permission_state;
             ctx.advertised_dynamic_tool_names = run.admission.integration_names;
-            ctx.mcp_access = if (run.admission.mcp_view) |*view|
-                .{ .scoped = .{
-                    .captured = view,
-                    .admission_authority_generation = run.admission.authority_generation,
-                    .live = .{ .context = run, .resolve_fn = resolveChildLiveMcpView },
-                } }
-            else
-                .disabled;
             // A child's `subagent` calls go to its own host, which the tool
             // context already holds, as main's go to main's.
             // A child's approvals and questions go to its own worker, as
@@ -246,14 +235,6 @@ pub fn Runtime(comptime App: type) type {
             return if (run.inFlight()) null else run.admission.permission_mode;
         }
 
-        fn resolveChildLiveMcpView(raw: *anyopaque, alloc: Allocator) !tool_mcp_runtime.ResolvedLiveView {
-            const run: *agents.ChildRun = @ptrCast(@alignCast(raw));
-            var authority = if (userPermissionMode(run)) |mode|
-                try run.authority_resolver.resolveForUser(alloc, run.child_id, mode)
-            else
-                try run.authority_resolver.resolve(alloc, run.child_id);
-            return subagent_execution.liveMcpViewFrom(alloc, &authority);
-        }
 
         fn resolveChildLiveToolAction(
             raw: *anyopaque,
@@ -475,86 +456,6 @@ pub fn Runtime(comptime App: type) type {
             return ctx;
         }
 
-        /// Whether the instance profile at `raw` allows MCP server `server`.
-        /// The profile is fixed once the instance launches, so worker threads
-        /// read it as it is.
-        fn askMcpQuestion(
-            raw_ctx: *anyopaque,
-            alloc: Allocator,
-            entries: []const types.QuestionBatchEntry,
-            deadline_ms: i64,
-            lifecycle_cancel_flag: ?*const std.atomic.Value(bool),
-        ) anyerror!?[][]u8 {
-            const agent: *AppAgent = @ptrCast(@alignCast(raw_ctx));
-            var watch = DeadlineWatch{
-                .agent = agent,
-                .deadline_ms = deadline_ms,
-                .lifecycle_cancel_flag = lifecycle_cancel_flag,
-            };
-            const watcher = try std.Thread.spawn(.{}, DeadlineWatch.run, .{&watch});
-            defer {
-                watch.done.store(true, .release);
-                watcher.join();
-            }
-
-            const c_alloc = std.heap.c_allocator;
-            const answers = try agent.worker.requestMcpElicitationAnswerBlocking(c_alloc, entries) orelse {
-                if (watch.timed_out.load(.acquire)) return error.McpInputTimedOut;
-                return null;
-            };
-            defer freeMcpAnswers(c_alloc, answers);
-            const copy = try alloc.alloc([]u8, answers.len);
-            errdefer alloc.free(copy);
-            var copied: usize = 0;
-            errdefer for (copy[0..copied]) |answer| alloc.free(answer);
-            while (copied < answers.len) : (copied += 1) {
-                copy[copied] = try alloc.dupe(u8, answers[copied]);
-            }
-            return copy;
-        }
-
-        fn openMcpUrl(
-            raw_ctx: ?*anyopaque,
-            alloc: Allocator,
-            url: []const u8,
-        ) anyerror!bool {
-            const agent: *AppAgent = @ptrCast(@alignCast(raw_ctx.?));
-            return app_agents_runtime.appOf(App, agent).urlOpener().open(alloc, url);
-        }
-
-        fn freeMcpAnswers(alloc: Allocator, answers: [][]u8) void {
-            for (answers) |answer| alloc.free(answer);
-            alloc.free(answers);
-        }
-
-        /// Watches one agent's cancel flag while its MCP question waits. It
-        /// runs on its own thread, so it holds the agent it watches.
-        const DeadlineWatch = struct {
-            agent: *AppAgent,
-            deadline_ms: i64,
-            lifecycle_cancel_flag: ?*const std.atomic.Value(bool),
-            done: std.atomic.Value(bool) = .init(false),
-            timed_out: std.atomic.Value(bool) = .init(false),
-
-            fn run(self: *DeadlineWatch) void {
-                while (!self.done.load(.acquire)) {
-                    const cancelled = self.agent.worker.worker_cancel_requested.load(.acquire);
-                    const lifecycle_cancelled = if (self.lifecycle_cancel_flag) |flag|
-                        flag.load(.acquire)
-                    else
-                        false;
-                    const timed_out = currentAwakeMillis() >= self.deadline_ms;
-                    if (cancelled or lifecycle_cancelled or timed_out) {
-                        if (timed_out and !cancelled and !lifecycle_cancelled) {
-                            self.timed_out.store(true, .release);
-                        }
-                        if (self.agent.worker.cancelPendingQuestionBatch()) return;
-                    }
-                    io_mod.sleep(20 * std.time.ns_per_ms);
-                }
-            }
-        };
-
         fn currentAwakeMillis() i64 {
             const now = std.Io.Clock.Timestamp.now(io_mod.getIo(), .awake);
             const milliseconds = @divFloor(now.raw.nanoseconds, std.time.ns_per_ms);
@@ -691,7 +592,6 @@ pub fn Runtime(comptime App: type) type {
             live_authority: ?agent_runtime.LiveToolAuthority,
             revalidation: ?agent_runtime.LivePermissionRevalidation,
             advertised_dynamic_tool_names: []const []const u8,
-            mcp_review_schema_json: ?[]const u8,
             ignored_list_entries: []const []const u8,
             max_list_entries: usize,
             max_read_file_bytes: usize,
@@ -704,7 +604,6 @@ pub fn Runtime(comptime App: type) type {
             var ctx = tool_runtime.withAdvertisedDynamicToolNames(toolContext(app, agent, ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, gateway_retry_count, gateway_chat_url), advertised_dynamic_tool_names);
             applyCredentialLease(app, agent, &ctx, review_turn.credential, gateway_retry_count, gateway_chat_url);
             ctx.permission_review_turn = review_turn;
-            ctx.mcp_review_schema_json = mcp_review_schema_json;
             const admission = ctx.admissionInputWithLiveAuthority(live_authority);
             return if (revalidation) |request| switch (request) {
                 .action => |action| tool_admission.revalidateLiveActionPermissionOutcome(
@@ -790,24 +689,6 @@ pub fn Runtime(comptime App: type) type {
             return tool_runtime.validateToolCall(toolContext(app, agent, ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, gateway_retry_count, gateway_chat_url), arena, call);
         }
 
-        /// The current definition of a live MCP tool the model called without
-        /// loading it this turn, or null when no permitted tool has that name.
-        pub fn resolveUnselectedMcpTool(
-            app: *App,
-            agent: *AppAgent,
-            arena: Allocator,
-            name: []const u8,
-            ignored_list_entries: []const []const u8,
-            max_list_entries: usize,
-            max_read_file_bytes: usize,
-            max_read_file_lines: usize,
-            max_read_file_line_len: usize,
-            max_command_output_bytes: usize,
-            gateway_retry_count: usize,
-            gateway_chat_url: []const u8,
-        ) !?tool_mcp_runtime.SelectedTool {
-            return tool_runtime.resolveUnselectedMcpTool(toolContext(app, agent, ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, gateway_retry_count, gateway_chat_url), arena, name);
-        }
 
         pub fn checkToolAvailability(
             app: *App,
@@ -925,19 +806,6 @@ pub fn Runtime(comptime App: type) type {
             }, arena, messages);
         }
 
-        fn pushMcpModelCatalogNotice(app: *App, agent: *AppAgent, notice: []const u8) !void {
-            if (comptime @hasDecl(@TypeOf(agent.session), "claimContextNotice")) {
-                if (!try agent.session.claimContextNotice(std.heap.c_allocator, notice)) return;
-            }
-            const body = try types.renderContextNoticeBody(std.heap.c_allocator, notice);
-            defer std.heap.c_allocator.free(body);
-            try app_worker_runtime.Runtime(App).pushSemanticNotice(app, agent, .{
-                .topic = "context",
-                .tone = .warning,
-                .body = body,
-                .visibility = .full_only,
-            });
-        }
 
         pub fn appendTransientRuntimeContextMessage(
             app: *App,
@@ -969,21 +837,6 @@ pub fn Runtime(comptime App: type) type {
                 .interactive = true,
                 .permission_mode = permission_snapshot.mode,
             }, arena, messages);
-            var report = if (comptime @hasDecl(App, "snapshotMcpModelCatalog"))
-                try app.snapshotMcpModelCatalog(arena)
-            else
-                mcp_model_catalog.Report{ .snapshot = try mcp_model_catalog.Snapshot.empty(arena) };
-            // The request arena retains the change notice, which outlives this
-            // function inside `messages`; only the snapshot names are released.
-            defer report.snapshot.deinit(arena);
-            const section = try mcp_model_catalog.render(arena, report.snapshot);
-            if (section.text.len > 0) {
-                try messages.append(arena, .{ .role = .system, .content = section.text });
-            }
-            if (report.change_notice) |notice| {
-                try messages.append(arena, .{ .role = .system, .content = notice });
-            }
-            if (section.notice) |notice| try pushMcpModelCatalogNotice(app, agent, notice);
         }
 
         pub fn refreshProjectContext(app: *App, agent: *AppAgent, targets: []const context_contract.ApplicableTarget) context_contract.ProviderError!void {
@@ -1578,11 +1431,6 @@ fn formatToolAction(
         return formatWebSearchAction(arena, call, state, denied_label);
     }
     const spec = ctx.tool_registry.lookup(call.name) orelse {
-        if (dynamicMcpActionLabel(state)) |label| {
-            if (mcpToolAvailable(ctx, call.name)) {
-                return formatToolActionValue(arena, label, call.name);
-            }
-        }
         return formatMissingSpecToolAction(arena, state, denied_label, call.name);
     };
     if (try tool_presentation.formatRunCommandActivity(arena, ctx.tool_registry, ctx.workspace_root, call)) |activity| {
@@ -1698,27 +1546,7 @@ fn presentationLabel(presentation: tool_dispatch.CallPresentation, state: ToolAc
     };
 }
 
-fn dynamicMcpActionLabel(state: ToolActionState) ?[]const u8 {
-    return switch (state) {
-        .active => tool_presentation.mcp_running_label,
-        .completed => tool_presentation.mcp_ran_label,
-        .denied => null,
-    };
-}
 
-fn mcpToolAvailable(ctx: tool_runtime.Context, name: []const u8) bool {
-    var advertised = false;
-    for (ctx.advertised_dynamic_tool_names) |advertised_name| {
-        if (std.mem.eql(u8, advertised_name, name)) {
-            advertised = true;
-            break;
-        }
-    }
-    if (!advertised) return false;
-    const raw_ctx = ctx.mcp_ctx orelse return false;
-    const has_tool = ctx.mcp_has_tool orelse return false;
-    return has_tool(raw_ctx, name, ctx.mcp_access);
-}
 
 const test_ignored_list_entries = [_][]const u8{ ".git", "zig-out" };
 const test_gateway_chat_url = "https://gateway.test/chat";
@@ -1916,10 +1744,6 @@ const FakeApp = struct {
     snapshot_barrier: ?*ProjectionBarrier = null,
     snapshot_tools_error: ?anyerror = null,
     snapshot_custom_guidance: []const u8 = "",
-    mcp_name: []const u8 = "mcp_lookup",
-    mcp_has_tool_calls: usize = 0,
-    mcp_result: []const u8 = "{\"ok\":true}",
-    mcp_change_notice: ?[]const u8 = null,
     diff_blocks: usize = 0,
     web_fetch_runtime: web_fetch_runtime.Runtime = web_fetch_runtime.Runtime.init(.{}),
     web_search_runtime: web_search_runtime.Runtime = web_search_runtime.Runtime.init(.{
@@ -1964,15 +1788,6 @@ const FakeApp = struct {
         return self.context_registry;
     }
 
-    pub fn snapshotMcpModelCatalog(
-        self: *FakeApp,
-        alloc: Allocator,
-    ) !mcp_model_catalog.Report {
-        return .{
-            .snapshot = try mcp_model_catalog.Snapshot.empty(alloc),
-            .change_notice = if (self.mcp_change_notice) |notice| try alloc.dupe(u8, notice) else null,
-        };
-    }
 
     fn promptPolicy(_: *const FakeApp, _: anytype) prompt_policy_contract.Policy {
         return test_prompt_policy;
@@ -1995,16 +1810,7 @@ const FakeApp = struct {
         self.lifecycle_runtime.deinit();
     }
 
-    fn hasMcpTool(self: *FakeApp, name: []const u8, _: tool_mcp_runtime.Access) bool {
-        self.mcp_has_tool_calls += 1;
-        return std.mem.eql(u8, name, self.mcp_name);
-    }
 
-    fn callMcpTool(self: *FakeApp, arena: Allocator, name: []const u8, arguments_json: []const u8, _: usize, _: tool_mcp_runtime.CallOptions) !?tool_mcp_runtime.CallResult {
-        _ = arguments_json;
-        if (!self.hasMcpTool(name, .unrestricted)) return null;
-        return .{ .model_output = try arena.dupe(u8, self.mcp_result) };
-    }
 
     fn subagentToolContextForAdmission(
         self: *FakeApp,
@@ -2086,8 +1892,8 @@ const FakeApp = struct {
         return Runtime(FakeApp).requestToolPermissionSync(self, self.agent(), arena, call, "", permission_mode, local_grants, null, null, &.{}, null, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
     }
 
-    pub fn requestToolPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8, mcp_review_schema_json: ?[]const u8) !command_admission.PermissionOutcome {
-        return Runtime(FakeApp).requestToolPermissionSync(self, self.agent(), arena, call, review_turn, permission_mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names, mcp_review_schema_json, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
+    pub fn requestToolPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {
+        return Runtime(FakeApp).requestToolPermissionSync(self, self.agent(), arena, call, review_turn, permission_mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
     }
 
     pub fn requestPreparedFileMutationPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {
