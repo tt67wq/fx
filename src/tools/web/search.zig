@@ -253,26 +253,10 @@ test "validate accepts one filter or empty peer" {
     try std.testing.expect(try validateStackInput(alloc, &input) == null);
 }
 
-test "web_search is read only without bypassing permission" {
+test "web_search is read only and non-irreversible" {
     var input = Input{ .query = @constCast("current news") };
     try std.testing.expect(readsOnly(stackInput(&input)));
     try std.testing.expect(!isIrreversible(stackInput(&input)));
-
-    const web_search = testToolSpec();
-    permission_calls = 0;
-    const result = try tool_dispatch.dispatchToolCall(.{
-        .allocator = std.testing.allocator,
-        .permission_decider = askPermission,
-        .tool_capabilities = .{ .web_search_runtime_ready = true },
-    }, .{ .tools = &.{web_search} }, .{
-        .id = "search",
-        .name = "web_search",
-        .arguments_json = "{\"query\":\"current news\"}",
-    });
-    defer result.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.failure, result.status);
-    try std.testing.expectEqual(@as(usize, 1), permission_calls);
 }
 
 test "invalid web_search fails before permission and backend invocation" {

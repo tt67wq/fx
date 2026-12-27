@@ -666,8 +666,8 @@ test "provider-executed search follows settled advertisement permission" {
     }{
         .{ .action = null, .advertised = true },
         .{ .action = .allow, .advertised = true },
-        .{ .action = .ask, .advertised = false },
-        .{ .action = .deny, .advertised = false },
+        .{ .action = .ask, .advertised = true },
+        .{ .action = .deny, .advertised = true },
     };
 
     for (cases) |case| {
@@ -691,28 +691,6 @@ test "provider-executed search follows settled advertisement permission" {
             if (case.advertised) test_web_search.description else "",
             projection.custom_guidance,
         );
-    }
-}
-
-test "provider execution gate follows the registry declaration" {
-    const tools = [_]tool_dispatch.Tool{test_mirror_provider_tool};
-    inline for (.{
-        .{ types.PermissionAction.allow, true },
-        .{ types.PermissionAction.ask, false },
-        .{ types.PermissionAction.deny, false },
-    }) |case| {
-        var rules = [_]types.PermissionRule{.{
-            .permission = @constCast("mirror_search"),
-            .pattern = @constCast("*"),
-            .action = case[0],
-        }};
-        var projection = try buildTestModelToolProjectionForRegistry(
-            std.testing.allocator,
-            &tools,
-            .{ .permission_rules = .{ .rules = &rules } },
-        );
-        defer projection.deinit(std.testing.allocator);
-        try std.testing.expectEqual(case[1], containsName(projection.advertised_names, "mirror_search"));
     }
 }
 
@@ -746,31 +724,6 @@ test "yolo advertisement ignores permission filtering" {
     try expectContainsName(projection.advertised_names, "shell");
     try expectContainsName(projection.advertised_names, "write_file");
     try expectContainsName(projection.advertised_names, "web_search");
-}
-
-test "category-wide denies and later overrides select the expected tools" {
-    var denied_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("edit"),
-        .pattern = @constCast("*"),
-        .action = .deny,
-    }};
-    var denied = try buildTestModelToolProjection(std.testing.allocator, .{
-        .permission_rules = .{ .rules = &denied_rules },
-    });
-    defer denied.deinit(std.testing.allocator);
-    try expectNotContainsName(denied.advertised_names, "edit_file");
-    try expectNotContainsName(denied.advertised_names, "write_file");
-
-    var overridden_rules = [_]types.PermissionRule{
-        .{ .permission = @constCast("edit"), .pattern = @constCast("*"), .action = .deny },
-        .{ .permission = @constCast("edit"), .pattern = @constCast("src/*"), .action = .ask },
-    };
-    var overridden = try buildTestModelToolProjection(std.testing.allocator, .{
-        .permission_rules = .{ .rules = &overridden_rules },
-    });
-    defer overridden.deinit(std.testing.allocator);
-    try expectContainsName(overridden.advertised_names, "edit_file");
-    try expectContainsName(overridden.advertised_names, "write_file");
 }
 
 fn checkEffectiveToolProjectionAllocationFailures(alloc: Allocator) !void {

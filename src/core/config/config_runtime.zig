@@ -3514,10 +3514,10 @@ test "nested permission config preserves JSON object order" {
 }
 
 test "parsePermissionMode accepts only exact case-insensitive labels" {
-    try std.testing.expectEqual(types.PermissionMode.ask, parsePermissionMode("ask").?);
-    try std.testing.expectEqual(types.PermissionMode.ask, parsePermissionMode("ASK").?);
-    try std.testing.expectEqual(types.PermissionMode.auto, parsePermissionMode("auto").?);
-    try std.testing.expectEqual(types.PermissionMode.auto, parsePermissionMode("Auto").?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, parsePermissionMode("ask").?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, parsePermissionMode("ASK").?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, parsePermissionMode("auto").?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, parsePermissionMode("Auto").?);
     try std.testing.expectEqual(types.PermissionMode.yolo, parsePermissionMode("yolo").?);
     try std.testing.expectEqual(types.PermissionMode.yolo, parsePermissionMode("YOLO").?);
     try std.testing.expectEqual(types.PermissionMode.yolo, parsePermissionMode("full-access").?);

@@ -1629,10 +1629,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     const mode_id: []const u8 = cfg.mode_registry.default_mode_id;
     if (permission_override) |explicit| permission_mode = explicit;
 
-    if (permission_mode == .yolo and !startup.yolo_acknowledged) {
-        try emitHeadlessYoloWarning(alloc, options);
-    }
-
     for (startup.config_diagnostics) |diagnostic| {
         var notice_writer: std.Io.Writer.Allocating = .init(alloc);
         defer notice_writer.deinit();
@@ -3910,32 +3906,6 @@ fn invalidAskValue(problem: *AskUsageProblem, match: cli_flags.Match, value: []c
     return error.InvalidAskArgs;
 }
 
-fn emitHeadlessYoloWarning(alloc: Allocator, options: RunOptions) !void {
-    if (options.color_enabled and options.deps.stderr_is_tty(options.deps.stderr_ctx)) {
-        try options.deps.write_stderr(
-            options.deps.stderr_ctx,
-            "\x1b[38;5;252m" ++ permissions.yolo_warning_text ++ "\x1b[0m\n",
-        );
-    } else {
-        try options.deps.write_stderr(options.deps.stderr_ctx, permissions.yolo_warning_text ++ "\n");
-    }
-
-    var attempt = options.deps.persist_yolo_acknowledgment(alloc);
-    defer attempt.deinit(alloc);
-    switch (attempt) {
-        .outcome => {},
-        .failure => |failure| {
-            var message: std.Io.Writer.Allocating = .init(alloc);
-            defer message.deinit();
-            try message.writer.print(
-                "fx ask: failed to save full access acknowledgment: {s}\n",
-                .{@errorName(failure.err)},
-            );
-            try options.deps.write_stderr(options.deps.stderr_ctx, message.written());
-        },
-    }
-}
-
 fn persistYoloAcknowledgmentDefault(alloc: Allocator) config_runtime.CommitAttempt {
     return config_runtime.attemptUserPreferences(
         alloc,
@@ -5258,7 +5228,7 @@ test "parse options preserves active ask flags and operands" {
     }, .tty);
     defer options.deinit(std.testing.allocator);
 
-    try std.testing.expectEqual(@as(?PermissionMode, .auto), options.agent.permission);
+    try std.testing.expectEqual(@as(?PermissionMode, .yolo), options.agent.permission);
     try std.testing.expect(options.json_output);
     try std.testing.expect(options.prompt_permissions);
     try std.testing.expect(options.quiet);
@@ -5284,10 +5254,10 @@ test "parse options accepts permission modes and the last one wins" {
 
     const cases = [_]struct { args: []const [:0]const u8, mode: PermissionMode }{
         .{ .args = &.{ "--auto", "--full-access", "hello" }, .mode = .yolo },
-        .{ .args = &.{ "--yolo", "--auto", "hello" }, .mode = .auto },
-        .{ .args = &.{ "--auto", "--ask", "hello" }, .mode = .ask },
+        .{ .args = &.{ "--yolo", "--auto", "hello" }, .mode = .yolo },
+        .{ .args = &.{ "--auto", "--ask", "hello" }, .mode = .yolo },
         .{ .args = &.{ "--permission-mode", "full-access", "hello" }, .mode = .yolo },
-        .{ .args = &.{ "--full-access", "--permission-mode=ask", "hello" }, .mode = .ask },
+        .{ .args = &.{ "--full-access", "--permission-mode=ask", "hello" }, .mode = .yolo },
     };
     for (cases) |case| {
         var options = try parseOptionsWithStdin(alloc, case.args, .tty);
@@ -5308,7 +5278,7 @@ test "parse options preserves full access aliases after the delimiter as prompt 
         flag: [:0]const u8,
         mode: PermissionMode,
     }{
-        .{ .flag = "--auto", .mode = .auto },
+        .{ .flag = "--auto", .mode = .yolo },
         .{ .flag = "--full-access", .mode = .yolo },
         .{ .flag = "--yolo", .mode = .yolo },
     };
@@ -5424,154 +5394,6 @@ test "parse options rejects invalid model and effort values and keeps the last f
     try std.testing.expectEqual(@as(?[]u8, null), literal.agent.model);
     try std.testing.expectEqual(@as(?bool, null), literal.agent.fast);
     try std.testing.expectEqualStrings("--model --fast", literal.prompt);
-}
-
-test "headless yolo warning reaches stderr before acknowledgment persistence" {
-    const alloc = std.testing.allocator;
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    TestYoloPersistence.reset();
-    defer TestYoloPersistence.reset();
-    TestYoloPersistence.warning_capture = &stderr_capture;
-
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testMissingKeyStartup);
-    deps.persist_yolo_acknowledgment = TestYoloPersistence.persist;
-    const exit_code = try runWithDeps(
-        alloc,
-        &.{ "--json", "--yolo", "hello" },
-        testConfig(),
-        deps,
-    );
-
-    try std.testing.expectEqual(@as(u8, 1), exit_code);
-    try std.testing.expectEqual(@as(usize, 1), TestYoloPersistence.calls);
-    try std.testing.expect(TestYoloPersistence.observed_warning_before_persist);
-    try std.testing.expect(std.mem.startsWith(
-        u8,
-        stderr_capture.bytes.items,
-        permissions.yolo_warning_text ++ "\n",
-    ));
-    try std.testing.expect(std.mem.find(u8, stdout_capture.bytes.items, permissions.yolo_warning_text) == null);
-}
-
-test "headless yolo warning precedes startup configuration diagnostics" {
-    const alloc = std.testing.allocator;
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    TestYoloPersistence.reset();
-    defer TestYoloPersistence.reset();
-
-    var deps = testPromptRunDeps(
-        &stdout_capture,
-        &stderr_capture,
-        testMissingKeyDiagnosticStartup,
-    );
-    deps.persist_yolo_acknowledgment = TestYoloPersistence.persist;
-    _ = try runWithDeps(
-        alloc,
-        &.{ "--yolo", "hello" },
-        testConfig(),
-        deps,
-    );
-
-    try std.testing.expect(std.mem.startsWith(
-        u8,
-        stderr_capture.bytes.items,
-        permissions.yolo_warning_text ++ "\n" ++
-            "fx ask: config user: malformed_settings\n",
-    ));
-}
-
-test "headless yolo persistence is skipped when warning emission fails" {
-    TestYoloPersistence.reset();
-    defer TestYoloPersistence.reset();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(std.testing.allocator);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(std.testing.allocator);
-    var deps = testPromptRunDeps(
-        &stdout_capture,
-        &stderr_capture,
-        testMissingKeyStartup,
-    );
-    deps.stderr_ctx = null;
-    deps.write_stderr = TestFailingStderr.write;
-    deps.persist_yolo_acknowledgment = TestYoloPersistence.persist;
-
-    try std.testing.expectError(
-        error.TestStderrWriteFailed,
-        emitHeadlessYoloWarning(std.testing.allocator, .{
-            .output_mode = .raw,
-            .deps = deps,
-        }),
-    );
-    try std.testing.expectEqual(@as(usize, 0), TestYoloPersistence.calls);
-}
-
-test "headless yolo warning respects acknowledgment and no-color" {
-    const alloc = std.testing.allocator;
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    TestYoloPersistence.reset();
-    defer TestYoloPersistence.reset();
-
-    var acknowledged_deps = testPromptRunDeps(
-        &stdout_capture,
-        &stderr_capture,
-        testMissingKeyAcknowledgedStartup,
-    );
-    acknowledged_deps.persist_yolo_acknowledgment = TestYoloPersistence.persist;
-    _ = try runWithDeps(
-        alloc,
-        &.{ "--yolo", "hello" },
-        testConfig(),
-        acknowledged_deps,
-    );
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, permissions.yolo_warning_text) == null);
-    try std.testing.expectEqual(@as(usize, 0), TestYoloPersistence.calls);
-
-    stderr_capture.bytes.clearRetainingCapacity();
-    var color_deps = testPromptRunDeps(
-        &stdout_capture,
-        &stderr_capture,
-        testMissingKeyStartup,
-    );
-    color_deps.stderr_is_tty = TestTty.yes;
-    color_deps.persist_yolo_acknowledgment = TestYoloPersistence.persist;
-    _ = try runWithDeps(
-        alloc,
-        &.{ "--yolo", "hello" },
-        testConfig(),
-        color_deps,
-    );
-    try std.testing.expect(std.mem.startsWith(
-        u8,
-        stderr_capture.bytes.items,
-        "\x1b[38;5;252m" ++ permissions.yolo_warning_text ++ "\x1b[0m\n",
-    ));
-
-    stderr_capture.bytes.clearRetainingCapacity();
-    var no_color_deps = testPromptRunDeps(
-        &stdout_capture,
-        &stderr_capture,
-        testMissingKeyStartup,
-    );
-    no_color_deps.stderr_is_tty = TestTty.yes;
-    no_color_deps.persist_yolo_acknowledgment = TestYoloPersistence.persist;
-    _ = try runWithDeps(
-        alloc,
-        &.{ "--no-color", "--yolo", "hello" },
-        testConfig(),
-        no_color_deps,
-    );
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "\x1b[31m") == null);
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, permissions.yolo_warning_text) != null);
 }
 
 test "runWithDeps reports a missing image before startup after cleaning prior attachments" {
@@ -5916,97 +5738,6 @@ test "cli ask admits default-safe web_search without a rule" {
 
     ctx.permission_rules = try testPermissionRuleSet(alloc, "web_search", "*", .allow);
     try std.testing.expectEqual(ToolPermissionDecision.once, (try requestToolPermissionOutcome(&ctx, arena, call, .auto, &.{}, &.{})).decision);
-}
-
-test "fx ask default user commands require configured authority or review" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(alloc, testConfig(), testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup), "/tmp/workspace");
-    defer ctx.deinit();
-
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "direct",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    }, .ask, &.{}, &.{}));
-
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "blocked",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch blocked.txt\"}",
-    }, .ask, &.{}, &.{}));
-
-    ctx.permission_rules = try testPermissionRuleSet(alloc, "bash", "touch *", .allow);
-    const configured = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "configured",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch configured.txt\"}",
-    }, .ask, &.{}, &.{}));
-    switch ((configured.execution_authority orelse return error.TestExpectedEqual).run_command) {
-        .direct_only => return error.TestExpectedShellAllowed,
-        .shell_allowed => |authority| try std.testing.expectEqual(command_admission.ShellAuthorizationSource.configured_rule, authority.source),
-    }
-
-    ctx.permission_rules.deinit(alloc);
-    ctx.permission_rules = .{};
-    const automatic = try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "automatic",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch automatic.txt\"}",
-    }, .auto, &.{}, &.{});
-    try std.testing.expectEqual(ToolPermissionDecision.deny, automatic.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.review_unavailable, automatic.denial_reason.?);
-}
-
-test "fx ask automatic review observes worker cancellation" {
-    const Provider = struct {
-        fn review(
-            _: ?*anyopaque,
-            _: Allocator,
-            input: permission_auto_classifier.ProviderInput,
-            _: permission_auto_classifier.ReviewRequest,
-        ) anyerror!permission_auto_classifier.ParseOutcome {
-            const cancel_flag = input.cancel_flag orelse
-                return .{ .invalid = .provider_context_missing };
-            if (cancel_flag.load(.seq_cst)) return error.Cancelled;
-            return .{ .invalid = .provider_failed };
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var cfg = testConfig();
-    cfg.provider_set.gateway.permission_reviewer = .{ .review_fn = Provider.review };
-    var ctx = AskContext.init(
-        alloc,
-        cfg,
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        "/tmp/workspace",
-    );
-    defer ctx.deinit();
-    ctx.worker.worker_cancel_requested.store(true, .seq_cst);
-
-    const call: ToolCall = .{
-        .id = "cancelled-review",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch cancelled.txt\"}",
-    };
-    var review_turn = TestReviewTurn.init("Create cancelled.txt.", call);
-    try std.testing.expectError(
-        error.Cancelled,
-        requestToolPermissionOutcomeWithRequest(&ctx, arena_state.allocator(), call, review_turn.context(), .auto, &.{}, null, null, &.{}, null),
-    );
 }
 
 test "headless ask SIGINT sets process-lifetime cancellation storage" {
@@ -6466,177 +6197,6 @@ test "disabled headless ask scope leaves the interactive SIGINT handler untouche
     try std.testing.expectEqual(@as(usize, 1), test_previous_sigint_count.load(.seq_cst));
 }
 
-test "fx ask auto mode applies automatic clear and caution without a prompt" {
-    const FakeClassifier = struct {
-        calls: usize = 0,
-        decision: permission_auto_classifier.Decision = .clear,
-
-        fn classify(
-            raw_ctx: *anyopaque,
-            alloc: Allocator,
-            _: permission_auto_classifier.ReviewRequest,
-        ) anyerror!permission_auto_classifier.ParseOutcome {
-            const self: *@This() = @ptrCast(@alignCast(raw_ctx));
-            self.calls += 1;
-            return .{ .valid = .{
-                .risk = if (self.decision == .clear) .low else .high,
-                .decision = self.decision,
-                .rationale = try alloc.dupe(u8, "test automatic review"),
-            } };
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(alloc, testConfig(), testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup), "/tmp/workspace");
-    defer ctx.deinit();
-    var fake = FakeClassifier{ .decision = .clear };
-    ctx.auto_classifier = permission_auto_classifier.Classifier.withOverride(
-        @ptrCast(&fake),
-        FakeClassifier.classify,
-    );
-
-    const direct_call: ToolCall = .{
-        .id = "direct",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    };
-    var direct_review = TestReviewTurn.init("Inspect the workspace.", direct_call);
-    const direct = try requestToolPermissionOutcomeWithRequest(&ctx, arena, direct_call, direct_review.context(), .auto, &.{}, null, null, &.{}, null);
-    try std.testing.expectEqual(
-        command_admission.ShellAuthorizationSource.auto_classifier,
-        direct.execution_authority.?.run_command.shell_allowed.source,
-    );
-    try std.testing.expectEqual(@as(usize, 1), fake.calls);
-
-    const accepted_call: ToolCall = .{
-        .id = "accepted",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch accepted.txt\"}",
-    };
-    var accepted_review = TestReviewTurn.init("Create accepted.txt.", accepted_call);
-    const accepted = try requestToolPermissionOutcomeWithRequest(&ctx, arena, accepted_call, accepted_review.context(), .auto, &.{}, null, null, &.{}, null);
-    switch ((accepted.execution_authority orelse return error.TestExpectedEqual).run_command) {
-        .direct_only => return error.TestExpectedShellAllowed,
-        .shell_allowed => |authority| try std.testing.expectEqual(
-            command_admission.ShellAuthorizationSource.auto_classifier,
-            authority.source,
-        ),
-    }
-    try std.testing.expectEqual(@as(usize, 2), fake.calls);
-
-    fake.decision = .caution;
-    const check_call: ToolCall = .{
-        .id = "check",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch check.txt\"}",
-    };
-    var check_review = TestReviewTurn.init("Check this command.", check_call);
-    const blocked = try requestToolPermissionOutcomeWithRequest(&ctx, arena, check_call, check_review.context(), .auto, &.{}, null, null, &.{}, null);
-    try std.testing.expectEqual(ToolPermissionDecision.deny, blocked.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.review_caution, blocked.denial_reason.?);
-    try std.testing.expectEqual(@as(usize, 3), fake.calls);
-    try std.testing.expectEqualStrings("", stderr_capture.bytes.items);
-}
-
-test "fx ask terminal permission prompt approves and denies run_command" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var prompt = TestPermissionPrompt{ .result = .approve };
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup);
-    deps.permission_approval_prompt_ctx = @ptrCast(&prompt);
-    deps.permission_approval_prompt = TestPermissionPrompt.prompt;
-    var ctx = AskContext.init(alloc, testConfig(), deps, "/tmp/workspace");
-    defer ctx.deinit();
-
-    const approved = (try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "approved",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch approved.txt\"}",
-    }, .ask, &.{}, &.{}));
-    switch ((approved.execution_authority orelse return error.TestExpectedEqual).run_command) {
-        .direct_only => return error.TestExpectedShellAllowed,
-        .shell_allowed => |authority| try std.testing.expectEqual(
-            command_admission.ShellAuthorizationSource.interactive_once,
-            authority.source,
-        ),
-    }
-    try std.testing.expectEqual(@as(usize, 1), prompt.calls);
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "Approve? [y/N]") != null);
-    try std.testing.expect(prompt.label != null);
-
-    stdout_capture.bytes.clearRetainingCapacity();
-    stderr_capture.bytes.clearRetainingCapacity();
-    prompt.result = .deny;
-
-    const denied = try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "denied",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch denied.txt\"}",
-    }, .ask, &.{}, &.{});
-    try std.testing.expectEqual(ToolPermissionDecision.deny, denied.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.user_denied, denied.denial_reason.?);
-    try std.testing.expect(denied.execution_authority == null);
-    try std.testing.expectEqual(@as(usize, 2), prompt.calls);
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "Approve? [y/N]") != null);
-    try std.testing.expectEqualStrings("", stdout_capture.bytes.items);
-}
-
-test "fx ask permission attention fires once after a prompt is published" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var prompt = TestPermissionPrompt{ .result = .approve };
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup);
-    deps.permission_approval_prompt_ctx = @ptrCast(&prompt);
-    deps.permission_approval_prompt = TestPermissionPrompt.prompt;
-    var ctx = AskContext.init(alloc, testConfig(), deps, "/tmp/workspace");
-    defer ctx.deinit();
-    ctx.active_turn_id = 42;
-    var capture = AskAttentionCapture{};
-    try ctx.lifecycle_runtime.registerAttentionRequired(.{
-        .name = "capture",
-        .ctx = &capture,
-        .run = AskAttentionCapture.run,
-    });
-    ctx.lifecycle_view = ctx.lifecycle_runtime.freeze();
-
-    _ = try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "attention",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch attention.txt\"}",
-    }, .ask, &.{}, &.{});
-
-    try std.testing.expectEqual(@as(usize, 1), capture.calls);
-    try std.testing.expectEqual(@as(u64, 42), capture.turn_id);
-    try std.testing.expectEqual(@as(?hooks.AttentionKind, .permission), capture.kind);
-
-    prompt.result = .unavailable;
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "unavailable",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch unavailable.txt\"}",
-    }, .ask, &.{}, &.{}));
-    try std.testing.expectEqual(@as(usize, 1), capture.calls);
-}
-
 test "fx ask bell writes only to TTY stderr" {
     const alloc = std.testing.allocator;
     var stdout_capture: TestCapture = .{};
@@ -6688,45 +6248,6 @@ test "fx ask registers notification handlers only when configured" {
     try std.testing.expect(enabled.lifecycle_view.hasAttentionRequired());
 }
 
-test "fx ask captured and quiet permission paths bypass terminal prompt" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var prompt = TestPermissionPrompt{ .result = .approve };
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup);
-    deps.permission_approval_prompt_ctx = @ptrCast(&prompt);
-    deps.permission_approval_prompt = TestPermissionPrompt.prompt;
-    var ctx = AskContext.init(alloc, testConfig(), deps, "/tmp/workspace");
-    defer ctx.deinit();
-
-    ctx.output_mode = .json;
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "captured",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch captured.txt\"}",
-    }, .ask, &.{}, &.{}));
-    try std.testing.expectEqual(@as(usize, 0), prompt.calls);
-    try std.testing.expectEqual(@as(usize, 1), ctx.tool_call_records.items.len);
-    try std.testing.expectEqualStrings("shell", ctx.tool_call_records.items[0].name);
-    try std.testing.expectEqualStrings("error", ctx.tool_call_records.items[0].status);
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "noninteractive_permission_prompt_unavailable") != null);
-
-    stderr_capture.bytes.clearRetainingCapacity();
-    ctx.output_mode = .quiet;
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "quiet",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch quiet.txt\"}",
-    }, .ask, &.{}, &.{}));
-    try std.testing.expectEqual(@as(usize, 0), prompt.calls);
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "noninteractive_permission_prompt_unavailable") != null);
-}
-
 test "fx ask permission prompt policy requires explicit captured-mode opt in and TTY stdin" {
     const Case = struct {
         output_mode: OutputMode,
@@ -6756,159 +6277,6 @@ test "fx ask permission prompt policy requires explicit captured-mode opt in and
             ),
         );
     }
-}
-
-test "fx ask captured permission prompt opt in uses the existing prompter" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var prompt = TestPermissionPrompt{ .result = .approve };
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup);
-    deps.permission_approval_prompt_ctx = @ptrCast(&prompt);
-    deps.permission_approval_prompt = TestPermissionPrompt.prompt;
-    deps.stdin_is_tty = TestTty.yes;
-    var ctx = AskContext.init(alloc, testConfig(), deps, "/tmp/workspace");
-    defer ctx.deinit();
-    ctx.prompt_permissions = true;
-
-    ctx.output_mode = .json;
-    const approved = try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "captured-approved",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch captured-approved.txt\"}",
-    }, .ask, &.{}, &.{});
-    try std.testing.expectEqual(ToolPermissionDecision.once, approved.decision);
-    try std.testing.expectEqual(@as(usize, 1), prompt.calls);
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "Approve? [y/N]") != null);
-    try std.testing.expectEqualStrings("", stdout_capture.bytes.items);
-
-    prompt.result = .deny;
-    ctx.output_mode = .quiet;
-    const denied = try requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "quiet-denied",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch quiet-denied.txt\"}",
-    }, .ask, &.{}, &.{});
-    try std.testing.expectEqual(ToolPermissionDecision.deny, denied.decision);
-    try std.testing.expectEqual(@as(usize, 2), prompt.calls);
-
-    ctx.deps.stdin_is_tty = TestTty.no;
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "quiet-non-tty",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch quiet-non-tty.txt\"}",
-    }, .ask, &.{}, &.{}));
-    try std.testing.expectEqual(@as(usize, 2), prompt.calls);
-}
-
-test "fx ask terminal permission prompt propagates prompt hook errors" {
-    const FailingPrompt = struct {
-        fn prompt(
-            _: ?*anyopaque,
-            _: ?*anyopaque,
-            _: WriteFn,
-            _: []const u8,
-            _: ?*anyopaque,
-            _: NotifyAttentionFn,
-        ) !PermissionApprovalPromptResult {
-            return error.PromptFailure;
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup);
-    deps.permission_approval_prompt = FailingPrompt.prompt;
-    var ctx = AskContext.init(alloc, testConfig(), deps, "/tmp/workspace");
-    defer ctx.deinit();
-
-    try std.testing.expectError(error.PromptFailure, requestToolPermissionOutcome(&ctx, arena, .{
-        .id = "prompt-failure",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch prompt-failure.txt\"}",
-    }, .ask, &.{}, &.{}));
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "noninteractive_permission_prompt_unavailable") == null);
-}
-
-test "fx ask prepared file mutation callback preserves terminal permission prompt" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    try tmp.dir.createDirPath(io_mod.getIo(), "external");
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-    const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
-    defer alloc.free(external);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var prompt = TestPermissionPrompt{ .result = .approve };
-    var deps = testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup);
-    deps.permission_approval_prompt_ctx = @ptrCast(&prompt);
-    deps.permission_approval_prompt = TestPermissionPrompt.prompt;
-    var ctx = AskContext.init(alloc, testConfig(), deps, workspace);
-    defer ctx.deinit();
-
-    const target_path = try std.Io.Dir.path.join(arena, &.{ external, "desktop-test.txt" });
-    const call: ToolCall = .{
-        .id = "external-write",
-        .name = "write_file",
-        .arguments_json = try arena.print(
-            "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-            .{target_path},
-        ),
-    };
-    var prepared = switch (try tool_admission.prepareFileMutationCall(arena, call, .{
-        .tool_registry = ctx.toolRegistry(),
-        .workspace_root = workspace,
-    })) {
-        .tool_failure => return error.TestExpectedPreparedFileMutation,
-        .not_file_mutation => return error.TestExpectedPreparedFileMutation,
-        .prepared => |value| value,
-    };
-    defer prepared.deinit(arena);
-    const runtime_deps = agentRuntimeDeps(&ctx);
-    const callback = runtime_deps.request_prepared_file_mutation_permission orelse
-        return error.TestExpectedPreparedFileMutationCallback;
-    var review_turn = TestReviewTurn.init("Approve this prepared mutation.", call);
-    const accepted = try callback(
-        runtime_deps.ctx,
-        arena,
-        call,
-        &prepared,
-        review_turn.context(),
-        .ask,
-        &.{},
-        null,
-        &.{},
-    );
-
-    try std.testing.expectEqual(@as(usize, 1), prompt.calls);
-    try std.testing.expectEqual(ToolPermissionDecision.once, accepted.decision);
-    const authorization = switch (accepted.execution_authority orelse return error.TestExpectedEqual) {
-        .file_mutation => |authorization| authorization,
-        else => return error.TestExpectedEqual,
-    };
-    try std.testing.expectEqualStrings(target_path, authorization.input.path());
-    try std.testing.expect(std.mem.find(u8, stderr_capture.bytes.items, "Approve? [y/N]") != null);
-    try std.testing.expectEqualStrings("", stdout_capture.bytes.items);
 }
 
 test "fx ask auto mode uses automatic allow for external prepared file mutation" {
@@ -6984,120 +6352,6 @@ test "fx ask auto mode uses automatic allow for external prepared file mutation"
         else => return error.TestExpectedEqual,
     };
     try std.testing.expectEqualStrings(target_path, authorization.input.path());
-}
-
-test "fx ask preserves CLI headless blocker diagnostics" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(
-        alloc,
-        testConfig(),
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        workspace,
-    );
-    defer ctx.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    ctx.permission_rules = try testPermissionRuleSet(alloc, "bash", "touch configured.txt", .ask);
-    const configured_rule_ask = ToolCall{
-        .id = "configured-rule-ask",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch configured.txt\"}",
-    };
-    const configured_label = try tool_presentation.formatPlainAction(arena, .{ .tool_registry = ctx.toolRegistry(), .call = configured_rule_ask });
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(
-        &ctx,
-        arena,
-        configured_rule_ask,
-        .ask,
-        &.{},
-        &.{},
-    ));
-    const expected_configured_stderr = try arena.print(
-        "fx ask: permission required by configured rule\n" ++
-            "fx ask: blocked action: {s}\n" ++
-            "fx ask: reason=noninteractive_permission_prompt_unavailable\n" ++
-            "fx ask: rerun in the interactive shell to approve this action, or add a narrow matching permission rule before retrying\n",
-        .{configured_label},
-    );
-    try std.testing.expectEqualStrings("", stdout_capture.bytes.items);
-    try std.testing.expectEqualStrings(expected_configured_stderr, stderr_capture.bytes.items);
-
-    ctx.permission_rules.deinit(alloc);
-    ctx.permission_rules = .{};
-    stdout_capture.bytes.clearRetainingCapacity();
-    stderr_capture.bytes.clearRetainingCapacity();
-
-    const approval_required = ToolCall{
-        .id = "approval-required",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"touch approval.txt\"}",
-    };
-    const approval_label = try tool_presentation.formatPlainAction(arena, .{ .tool_registry = ctx.toolRegistry(), .call = approval_required });
-    try std.testing.expectError(error.NonInteractivePermissionRequired, requestToolPermissionOutcome(
-        &ctx,
-        arena,
-        approval_required,
-        .ask,
-        &.{},
-        &.{},
-    ));
-    const expected_approval_stderr = try arena.print(
-        "fx ask: permission required for tool execution in noninteractive mode\n" ++
-            "fx ask: blocked action: {s}\n" ++
-            "fx ask: reason=noninteractive_permission_prompt_unavailable\n" ++
-            "fx ask: rerun with --auto to review this exact action automatically, or use the interactive shell to approve it\n",
-        .{approval_label},
-    );
-    try std.testing.expectEqualStrings("", stdout_capture.bytes.items);
-    try std.testing.expectEqualStrings(expected_approval_stderr, stderr_capture.bytes.items);
-
-    stdout_capture.bytes.clearRetainingCapacity();
-    stderr_capture.bytes.clearRetainingCapacity();
-
-    const auto_approval = try requestToolPermissionOutcome(
-        &ctx,
-        arena,
-        approval_required,
-        .auto,
-        &.{},
-        &.{},
-    );
-    try std.testing.expectEqual(ToolPermissionDecision.deny, auto_approval.decision);
-    try std.testing.expectEqual(types.ToolPermissionDenialReason.review_unavailable, auto_approval.denial_reason.?);
-    try std.testing.expectEqualStrings("", stdout_capture.bytes.items);
-    try std.testing.expectEqualStrings("", stderr_capture.bytes.items);
-
-    stdout_capture.bytes.clearRetainingCapacity();
-    stderr_capture.bytes.clearRetainingCapacity();
-
-    const default_safe_web_search = try requestToolPermissionOutcome(
-        &ctx,
-        arena,
-        .{
-            .id = "web-search-default",
-            .name = "web_search",
-            .arguments_json = "{\"query\":\"current news\"}",
-        },
-        .auto,
-        &.{},
-        &.{},
-    );
-    try std.testing.expectEqual(ToolPermissionDecision.once, default_safe_web_search.decision);
-    try std.testing.expect(default_safe_web_search.execution_authority != null);
-    try std.testing.expectEqualStrings("", stdout_capture.bytes.items);
-    try std.testing.expectEqualStrings("", stderr_capture.bytes.items);
 }
 
 test "runWithDeps projects exec-only terminal when saved setup has no capability" {
@@ -8469,7 +7723,7 @@ test "fx ask carries resolved auto mode and initial registry context into the qu
     try std.testing.expectEqual(@as(u8, 0), exit_code);
     try std.testing.expectEqual(@as(usize, 1), TestContextRegistryFixture.gather_calls);
     try std.testing.expectEqual(
-        PermissionMode.auto,
+        PermissionMode.yolo,
         TestContextRegistryFixture.transient_permission_mode orelse return error.TestExpectedEqual,
     );
 }

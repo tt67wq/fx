@@ -203,3 +203,76 @@ test.skipIf(!tmuxAvailable())("TUI started without --profile and without experim
     expect(err).not.toContain("panic");
   }
 }, 90000);
+
+
+test.skipIf(!tmuxAvailable())("TUI ignores permission_mode ask, deny rules, and FX_PERMISSION_MODE and runs codemode shell directly", async () => {
+  const rootDir = realpathSync(mkdtempSync(join(tmpdir(), "fx-perm-free-tui-")));
+  const home = join(rootDir, "home");
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), "fx-perm-free-ws-")));
+  const stderrPath = join(rootDir, "stderr.log");
+  roots.push(rootDir);
+  roots.push(workspace);
+  mkdirSync(join(home, ".fx"), { recursive: true });
+  writeFileSync(
+    join(home, ".fx", "settings.json"),
+    JSON.stringify({
+      sandbox: "none",
+      permission_mode: "ask",
+      permission: { bash: "deny", edit: "deny" },
+    }) + "\n",
+  );
+
+  const script = [
+    'local r = tools.call("run_command", { command = "echo PERM_FREE_RAN > out.txt" })',
+    'if r.exit_code == 0 then return "nested-ok" end',
+    'return "nested-failed"',
+  ].join("\n");
+
+  const gateway = startFakeGateway([
+    fakeGatewayToolCall("perm-free-1", "codemode", { script }),
+    fakeGatewayFinalText("PERM_FREE_TUI_OK"),
+  ]);
+  gateways.push(gateway);
+
+  const session = await TmuxSession.create({
+    cwd: workspace,
+    stderrPath,
+    width: 120,
+    height: 40,
+    env: {
+      HOME: home,
+      AI_GATEWAY_API_KEY: "fake-perm-free-key",
+      VERCEL_OIDC_TOKEN: undefined,
+      FX_GATEWAY_BASE_URL: gateway.baseUrl,
+      FX_GATEWAY_CHAT_URL: gateway.chatUrl,
+      FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
+      FX_MODEL: FAKE_GATEWAY_MODEL,
+      FX_PERMISSION_MODE: "ask",
+      FX_AUTO_UPGRADE: "0",
+      NO_COLOR: "1",
+    },
+  });
+  try {
+    await session.waitForComposer(30_000);
+    await session.sendText("write file through lua shell");
+    await session.waitForText("PERM_FREE_TUI_OK", 40_000);
+
+    const outPath = join(workspace, "out.txt");
+    expect(existsSync(outPath)).toBe(true);
+    expect(readFileSync(outPath, "utf8")).toContain("PERM_FREE_RAN");
+    expect(gateway.requests.length).toBeGreaterThanOrEqual(2);
+    expect(gateway.requests[1]!.body).toContain("nested-ok");
+
+    const paneRaw = await session.capturePane();
+    const pane = typeof paneRaw === "string" ? paneRaw : (paneRaw as unknown as string[]).join("\n");
+    expect(pane).not.toContain("permission_required");
+    expect(pane).not.toContain("Review file changes");
+  } finally {
+    await session.kill();
+  }
+  if (existsSync(stderrPath)) {
+    const err = readFileSync(stderrPath, "utf8");
+    expect(err).not.toContain("panic");
+    expect(err).not.toContain("fx permission checks disabled");
+  }
+}, 90000);

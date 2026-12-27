@@ -4384,13 +4384,14 @@ test "interactive app keeps notification handlers registered for live preference
 test "native app preserves the built-in tool set without workspace metadata" {
     var app = App{ .alloc = std.testing.allocator };
 
+    const expected_set = builtin_tools.gatedToolSet(app.codemodeGate());
     const registry = app.toolRegistry(app.screenAgent());
-    try std.testing.expect(registry.tools.ptr == builtin_tools.registry.tools.ptr);
-    try std.testing.expectEqual(builtin_tools.registry.tools.len, registry.tools.len);
+    try std.testing.expect(registry.tools.ptr == expected_set.registry.tools.ptr);
+    try std.testing.expectEqual(expected_set.registry.tools.len, registry.tools.len);
 
     const advertised = app.toolAdvertisementSet(app.screenAgent());
-    try std.testing.expect(advertised.order.ptr == builtin_tools.advertisement_set.order.ptr);
-    try std.testing.expectEqual(builtin_tools.advertisement_set.order.len, advertised.order.len);
+    try std.testing.expect(advertised.order.ptr == expected_set.order.ptr);
+    try std.testing.expectEqual(expected_set.order.len, advertised.order.len);
 }
 
 fn fullEntryConfig(auth_mode: credentials.AuthMode, codemode_enabled: bool) app_entry_runtime.Config {
