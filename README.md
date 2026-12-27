@@ -15,15 +15,17 @@ One tool that runs Lua 5.4 scripts in a PUC Lua sandbox, so several steps land i
 * A script runs on a default 30 second wall-clock budget; a nested `run_command` gets min(requested, remaining script budget), counted from its own start. On timeout the failure names the elapsed wall, the effective budget and its source (default or @options), and the `-- @options` fix.
 * You can finish with `return <value>` or emit text with `text(...)` / `print(...)`. Lua strings wrapping code should use `[==[...]==]` (bare `[[...]]` closes at the first `]]`). A script that only wraps one tool call is slower than calling the tool directly.
 
-Codemode is off by default and is enabled per profile in `~/.fx/settings.json`:
+In interactive TUI sessions, codemode is the default and only model-facing tool shape: fx offers the model just `codemode` and appends guidance to drive every action through scripts (equivalent to the built-in `codemode-only` profile). The legacy `experimental.codemode` setting is still parsed for compatibility but ignored. The script-facing tool surface is controlled by `experimental.codemode_derived_surface` (default off gives `read_file`, `glob_files`, `grep_files`, and `run_command`; turn it on to include `write_file`, `edit_file`, and the other derived tools):
 
 ```json
 {
   "experimental": {
-    "codemode": true
+    "codemode_derived_surface": true
   }
 }
 ```
+
+Passing `--profile` explicitly applies the chosen profile instead of the default `codemode-only` one. Non-interactive `fx ask` keeps its existing advertised tool set.
 
 ## Next-prompt suggestions (opt-in)
 

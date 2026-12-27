@@ -27,6 +27,9 @@ pub const settings_file_name = "profile.json";
 pub const prompt_file_name = "prompt.md";
 pub const main_name = "main";
 pub const agent_name = "agent";
+pub const codemode_only_name = "codemode-only";
+
+const codemode_only_prompt = "You drive every action through the codemode tool. Read files with the script's tools.call (read_file, grep_files, glob_files) and run shell commands with run_command inside the script. Compose several steps into one script instead of many tool calls. Tools outside the script are unavailable to you.";
 
 const subagent_tool = "subagent";
 const wildcard = "*";
@@ -182,6 +185,13 @@ pub fn builtin(name: []const u8) ?Profile {
         .description = "A copy of the agent that starts it",
         .source = .builtin,
     };
+    if (std.mem.eql(u8, name, codemode_only_name)) return .{
+        .name = codemode_only_name,
+        .description = "fx with codemode as the only model-facing tool",
+        .source = .builtin,
+        .tools = &.{"codemode"},
+        .prompt = codemode_only_prompt,
+    };
     return null;
 }
 
@@ -328,7 +338,7 @@ pub fn list(arena: Allocator, roots: Roots) ![]Entry {
             try entries.append(arena, .{ .name = profile.name, .description = profile.description, .source = profile.source });
         }
     }
-    for ([_][]const u8{ main_name, agent_name }) |name| {
+    for ([_][]const u8{ main_name, agent_name, codemode_only_name }) |name| {
         if (hasEntry(entries.items, name)) continue;
         const profile = builtin(name).?;
         try entries.append(arena, .{ .name = profile.name, .description = profile.description, .source = .builtin });
@@ -735,12 +745,13 @@ test "a name resolves from the user's profiles, then the repository's, then fx's
     try testing.expectError(error.InvalidProfile, load(arena, roots, "broken", &failure));
     try testing.expect(std.mem.find(u8, failure.?, "not valid JSON") != null);
     try testing.expectError(error.ProfileNotFound, load(arena, roots, "missing", &failure));
-    try testing.expectEqualStrings("no profile named 'missing'. Profiles: agent, main, reviewer, tester", failure.?);
+    try testing.expectEqualStrings("no profile named 'missing'. Profiles: agent, codemode-only, main, reviewer, tester", failure.?);
 
     const entries = try list(arena, roots);
-    try testing.expectEqual(@as(usize, 4), entries.len);
-    try testing.expectEqualStrings("reviewer", entries[2].name);
-    try testing.expectEqual(Source.home, entries[2].source);
+    try testing.expectEqual(@as(usize, 5), entries.len);
+    try testing.expectEqualStrings("codemode-only", entries[1].name);
+    try testing.expectEqualStrings("reviewer", entries[3].name);
+    try testing.expectEqual(Source.home, entries[3].source);
     try testing.expectEqual(Source.builtin, entries[0].source);
 }
 
@@ -773,4 +784,21 @@ test "a held profile replaces the last only when the next one loads, and keeps i
     try testing.expectEqualStrings("reviewer", held.profile.name);
     try testing.expectEqual(types.PermissionMode.ask, held.profile.permission_mode.?);
     try testing.expectEqualStrings("BASE\n\nReview only.", held.system_prompt.?);
+}
+
+test "builtin codemode-only profile narrows to codemode and loads without user files" {
+    const builtin_prof = builtin("codemode-only") orelse return error.TestExpectedEqual;
+    try testing.expectEqual(Source.builtin, builtin_prof.source);
+    try testing.expect(builtin_prof.tools != null);
+    try testing.expectEqual(@as(usize, 1), builtin_prof.tools.?.len);
+    try testing.expectEqualStrings("codemode", builtin_prof.tools.?[0]);
+    try testing.expect(std.mem.find(u8, builtin_prof.prompt, "tools.call") != null);
+    try testing.expect(std.mem.find(u8, builtin_prof.prompt, "run_command") != null);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var failure: ?[]const u8 = null;
+    const roots = Roots{ .home = null, .project = null, .repository = null };
+    const loaded = try load(arena.allocator(), roots, "codemode-only", &failure);
+    try testing.expectEqualStrings("codemode-only", loaded.name);
 }

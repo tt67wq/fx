@@ -222,8 +222,11 @@ pub fn resolveContextLimits(settings: *const Settings, command_line: []const con
 
 /// Whether the experimental codemode tool bridge is enabled. Default off;
 /// only an explicit experimental.codemode true in the profile turns it on.
+/// Codemode is fx's only script execution mode; the legacy experimental.codemode
+/// switch is still parsed for compatibility but no longer turns codemode off.
 pub fn codemodeEnabled(settings: *const Settings) bool {
-    return settings.codemode_enabled orelse false;
+    _ = settings;
+    return true;
 }
 
 /// Whether the codemode sandbox forwards the registry-derived tool surface.
@@ -2834,19 +2837,23 @@ test "max_agent_steps absence and explicit values resolve distinctly" {
     try std.testing.expectEqual(@as(usize, 50), agent_steps.resolveMaxAgentSteps(positive.max_agent_steps, 25));
 }
 
-test "codemode gate defaults off and turns on only with an explicit profile value" {
+test "codemode gate is retired and always on" {
     var absent = try parseSettingsJson(std.testing.allocator, "{}");
     defer absent.deinit(std.testing.allocator);
     try std.testing.expect(absent.codemode_enabled == null);
-    try std.testing.expectEqual(false, codemodeEnabled(&absent));
+    try std.testing.expectEqual(true, codemodeEnabled(&absent));
 
     var off = try parseSettingsJson(std.testing.allocator, "{\"experimental\":{\"codemode\":false}}");
     defer off.deinit(std.testing.allocator);
-    try std.testing.expectEqual(false, codemodeEnabled(&off));
+    try std.testing.expectEqual(true, codemodeEnabled(&off));
 
     var on = try parseSettingsJson(std.testing.allocator, "{\"experimental\":{\"codemode\":true}}");
     defer on.deinit(std.testing.allocator);
     try std.testing.expectEqual(true, codemodeEnabled(&on));
+
+    var project = try parseSettingsJsonForLayer(std.testing.allocator, "{\"experimental\":{\"codemode\":false}}", .project);
+    defer project.deinit(std.testing.allocator);
+    try std.testing.expectEqual(true, codemodeEnabled(&project));
 }
 
 test "codemode gate is profile only and type checked" {
@@ -2863,7 +2870,6 @@ test "codemode gate is profile only and type checked" {
     var project = try parseSettingsJsonForLayer(alloc, "{\"experimental\":{\"codemode\":true}}", .project);
     defer project.deinit(alloc);
     try std.testing.expect(project.codemode_enabled == null);
-    try std.testing.expectEqual(false, codemodeEnabled(&project));
 }
 
 test "codemode_derived_surface gate defaults off and turns on only with an explicit profile value" {

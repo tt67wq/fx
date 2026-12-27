@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runFx } from "../evals/eval-helpers";
@@ -8,6 +8,9 @@ import {
   fakeGatewayFinalText,
   fakeGatewayToolCall,
   startDynamicFakeGateway,
+  startFakeGateway,
+  TmuxSession,
+  tmuxAvailable,
 } from "./tmux-helpers";
 
 // ISSUE-72 / all-in Lua: Lua is the only and default codemode engine.
@@ -137,3 +140,66 @@ test("configuring the removed js engine fails configuration loading", async () =
   expect(result.code).not.toBe(0);
   expect(result.stderr + result.stdout).toContain("InvalidProfileConfiguration");
 }, 60000);
+
+
+test.skipIf(!tmuxAvailable())("TUI started without --profile and without experimental.codemode offers only codemode", async () => {
+  const rootDir = realpathSync(mkdtempSync(join(tmpdir(), "fx-codemode-default-tui-")));
+  const home = join(rootDir, "home");
+  const workspace = realpathSync(mkdtempSync(join(tmpdir(), "fx-codemode-default-ws-")));
+  const stderrPath = join(rootDir, "stderr.log");
+  roots.push(rootDir);
+  roots.push(workspace);
+  mkdirSync(join(home, ".fx"), { recursive: true });
+  // Deliberately no experimental.codemode key: default TUI shape must be codemode-only.
+  writeFileSync(
+    join(home, ".fx", "settings.json"),
+    JSON.stringify({ sandbox: "none", permission_mode: "auto" }) + "\n",
+  );
+
+  const gateway = startFakeGateway([
+    fakeGatewayToolCall("cm-default-1", "codemode", {
+      script: 'text("TUI_DEFAULT_SCRIPT_RAN") return 1',
+    }),
+    fakeGatewayFinalText("TUI_DEFAULT_PROFILE_OK"),
+  ]);
+  gateways.push(gateway);
+
+  const session = await TmuxSession.create({
+    cwd: workspace,
+    stderrPath,
+    width: 120,
+    height: 40,
+    env: {
+      HOME: home,
+      AI_GATEWAY_API_KEY: "fake-codemode-default-key",
+      VERCEL_OIDC_TOKEN: undefined,
+      FX_GATEWAY_BASE_URL: gateway.baseUrl,
+      FX_GATEWAY_CHAT_URL: gateway.chatUrl,
+      FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
+      FX_MODEL: FAKE_GATEWAY_MODEL,
+      FX_PERMISSION_MODE: "auto",
+      FX_AUTO_UPGRADE: "0",
+      NO_COLOR: "1",
+    },
+  });
+  try {
+    await session.waitForComposer(30_000);
+    await session.sendText("run a tiny script");
+    await session.waitForText("TUI_DEFAULT_PROFILE_OK", 40_000);
+
+    expect(gateway.requests.length).toBeGreaterThanOrEqual(2);
+    const first = JSON.parse(gateway.requests[0]!.body) as {
+      tools?: Array<{ name?: string; function?: { name?: string } }>;
+    };
+    const toolNames = (first.tools ?? []).map((t) => t.name ?? t.function?.name ?? "");
+    expect(toolNames).toEqual(["codemode"]);
+    expect(JSON.stringify(first)).toContain("You drive every action through the codemode tool");
+    expect(gateway.requests[1]!.body).toContain("TUI_DEFAULT_SCRIPT_RAN");
+  } finally {
+    await session.kill();
+  }
+  if (existsSync(stderrPath)) {
+    const err = readFileSync(stderrPath, "utf8");
+    expect(err).not.toContain("panic");
+  }
+}, 90000);

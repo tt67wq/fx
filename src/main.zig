@@ -686,10 +686,9 @@ const App = struct {
         launch.initial_prompt = null;
         errdefer if (app.main_agent.submission.launch_prompt) |prompt| alloc.free(prompt);
 
-        if (launch.modifiers.profile_name) |name| {
-            if (comptime host_profile.tools) {
-                try ProfileAppRuntime.applyLaunchProfile(&app, name, builtin_context.prompt_policy.system_prompt, builtin_tools.gatedToolSet(app.codemodeGate()));
-            }
+        const initial_profile_name = launch.modifiers.profile_name orelse profiles.codemode_only_name;
+        if (comptime host_profile.tools) {
+            try ProfileAppRuntime.applyLaunchProfile(&app, initial_profile_name, builtin_context.prompt_policy.system_prompt, builtin_tools.gatedToolSet(app.codemodeGate()));
         }
         const launch_profile = &app.main_agent.profile.profile;
         try BootstrapAppRuntime.bootstrap(
@@ -719,7 +718,7 @@ const App = struct {
         if (launch.modifiers.profile_name != null) try ProfileAppRuntime.applyLaunchMode(&app);
         // The first instance is launched; startup opens the rest once the
         // app has its final address.
-        try app.instances.seed.captureProfile(alloc, launch.modifiers.profile_name);
+        try app.instances.seed.captureProfile(alloc, initial_profile_name);
         app.instances.launched = 1;
         app.instances.startup_count = launch.modifiers.instances orelse app_instances_runtime.testHookCount();
         try WorkspaceAppRuntime.applyLaunch(
