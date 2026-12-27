@@ -104,7 +104,6 @@ const file_index_mod = @import("core/workspace/file_index.zig");
 const mcp_host = @import("core/shared/mcp_stub.zig").ns_host;
 const mcp_model_catalog = @import("core/shared/mcp_stub.zig").ns_model_catalog;
 const mcp_access_policy = @import("core/shared/mcp_stub.zig").ns_access_policy;
-const app_mcp_runtime = @import("core/app/app_mcp_runtime.zig");
 const skill_commands = @import("core/skills/skill_commands.zig");
 const skill_runtime = @import("core/skills/skill_runtime.zig");
 const cli_surface = @import("core/cli/cli_surface.zig");
@@ -442,10 +441,8 @@ const App = struct {
         return policy;
     }
 
-    pub fn slashRegistry(self: *const Self) command_specs.SlashRegistry {
-        var registry = builtin_commands.slash_registry;
-        registry.arguments = self.mcp.host_completion;
-        return registry;
+    pub fn slashRegistry(_: *const Self) command_specs.SlashRegistry {
+        return builtin_commands.slash_registry;
     }
 
     pub fn skillsCommandProvider(_: *const Self) skill_commands.Provider {
@@ -609,7 +606,6 @@ const App = struct {
     terminal_client: terminal_client_runtime.Runtime = .{},
 
     upgrader: auto_upgrade.AutoUpgrade = .{},
-    mcp: app_mcp_runtime.State = .{},
     skills: skill_runtime.Runtime = .{},
     file_index: file_index_mod.FileIndex = .{},
     context_enabled: bool = true,
@@ -959,8 +955,6 @@ const App = struct {
         // Waits for an in-flight API key or credential save to land.
         self.auth.deinit(self.alloc);
         shutdown_trace.mark("credentials_saved");
-        self.mcp.deinitForProcessExit();
-        shutdown_trace.mark("mcp_children_terminated");
         shutdown_trace.mark("complete");
         if (was_interactive) app_lifecycle.writeLastShutdownReport(self.alloc, &shutdown_trace);
         return .{ .handoff = resume_handoff, .failure = shutdown_failure };
@@ -1058,8 +1052,6 @@ const App = struct {
         main_agent.change_tracker.deinit(std.heap.c_allocator);
         for (main_agent.diff_entries.items) |*entry| entry.deinit(std.heap.c_allocator);
         main_agent.diff_entries.deinit(std.heap.c_allocator);
-        self.mcp.deinit(self.alloc);
-        shutdown_trace.mark("mcp_deinit");
         self.skills.deinit(std.heap.c_allocator);
         main_agent.context_snapshot.deinit(self.alloc);
         self.main_agent.profile.deinit();
@@ -1809,84 +1801,8 @@ const App = struct {
         return agent.session.hasContextToCompact();
     }
 
-    pub fn loadMcpHost(self: *App, agent: *agents.Agent, load: mcp_host.LoadFn) !void {
-        try self.mcp.loadHost(load, self.alloc, io_mod.homeDir(), self.workspace_root, self.toolRegistry(agent), .{ .form = true, .url = true });
-    }
-
-    /// Before a `/mcp` command runs: what changed outside this session is
-    /// loaded first, so `/mcp login NAME` finds a server `fx mcp add` added
-    /// in a shell.
-    pub fn runMcpVerbs(self: *App, rest: []const u8) !void {
-        _ = self.refreshMcpHostFromFiles(self.screenAgent());
-        try self.mcp.runVerbs(io_mod.homeDir() orelse "", self.workspace_root, rest);
-    }
-
-    pub fn takeMcpHostNotices(self: *App) []app_mcp_runtime.State.HostNotice {
-        return self.mcp.takeHostNotices();
-    }
-
-    pub fn refreshMcpCompletion(self: *App) void {
-        self.mcp.refreshCompletion();
-    }
-
-    pub fn openMcpHostMenu(self: *App) void {
-        _ = self.refreshMcpHostFromFiles(self.screenAgent());
-        self.mcp.openHostMenu();
-    }
-
-    /// The composer's text is the menu's filter.
-    pub fn mcpHostMenuKey(self: *App, key: mcp_host.menu.Key) !void {
-        const was = self.mcp.host_menu.screen;
-        try self.mcp.hostMenuKey(key, self.input_runtime.edit_state.input.items, io_mod.homeDir() orelse "", self.workspace_root);
-        try self.mcp.swapHostMenuFilter(was, self.alloc, &self.input_runtime.edit_state);
-        self.shell.render_requests.request(.footer);
-    }
-
-    pub fn mcpHostStatuses(self: *App, alloc: Allocator) Allocator.Error!?[]mcp_host.Status {
-        return self.mcp.hostStatuses(alloc);
-    }
-
-    pub fn mcpHostStatusesNow(self: *App, alloc: Allocator) Allocator.Error!?[]mcp_host.Status {
-        return self.mcp.hostStatusesNow(alloc);
-    }
-
-    pub fn refreshMcpHostStatus(self: *App) void {
-        if (self.mcp.refreshHostStatus(io_mod.milliTimestamp())) RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
-    }
-
-    pub fn startMcpHostServers(self: *App) void {
-        self.mcp.startHostServers();
-    }
-
-    pub fn refreshMcpHostMenu(self: *App) void {
-        const was = self.mcp.host_menu.screen;
-        const changed = self.mcp.refreshHostMenu(self.input_runtime.edit_state.input.items);
-        self.mcp.swapHostMenuFilter(was, self.alloc, &self.input_runtime.edit_state) catch |err|
-            debug_trace.logf("mcp", "MCP menu kept the tool filter in the composer err={s}", .{@errorName(err)});
-        if (changed) self.shell.render_requests.request(.footer);
-    }
-
-    pub fn applyMcpHostReload(self: *App, agent: *agents.Agent) void {
-        _ = self.mcp.refreshHost(self.alloc, io_mod.homeDir(), self.workspace_root, self.toolRegistry(agent), .requested);
-        self.mcp.signInAfterAdd();
-    }
-
     fn refreshMcpHostFromFiles(self: *App, agent: *agents.Agent) bool {
         return self.mcp.refreshHost(self.alloc, io_mod.homeDir(), self.workspace_root, self.toolRegistry(agent), .files);
-    }
-
-    /// Before `agent`'s prompt: loads the MCP config again when it changed
-    /// outside this session, such as through `fx mcp add` in a shell or
-    /// another fx. Every agent uses the same servers, so a running or queued
-    /// turn of any of them keeps the servers it has; the next prompt after
-    /// it picks the change up. True when it loaded.
-    pub fn refreshMcpHostForPrompt(self: *App, agent: *agents.Agent) bool {
-        if (AgentsAppRuntime.anyWorkGoing(self)) return false;
-        return self.refreshMcpHostFromFiles(agent);
-    }
-
-    pub fn snapshotMcpModelCatalog(self: *App, alloc: Allocator) !mcp_model_catalog.Report {
-        return self.mcp.snapshotModelCatalog(alloc, self.alloc);
     }
 
     fn effectiveToolSet(self: *const App, agent: *const agents.Agent) tool_set_contract.ToolSet {
@@ -2008,61 +1924,6 @@ const App = struct {
     pub fn baseToolSet(self: *const App) tool_set_contract.ToolSet {
         if (comptime host_profile.tools) return builtin_tools.gatedToolSet(self.codemodeGate());
         return tool_set_contract.empty;
-    }
-
-    pub fn hasMcpTool(self: *App, name: []const u8, access: tool_mcp_runtime.Access) bool {
-        return self.mcp.hasTool(name, access);
-    }
-
-    pub fn validateMcpTool(
-        self: *App,
-        arena: Allocator,
-        name: []const u8,
-        arguments_json: []const u8,
-        access: tool_mcp_runtime.Access,
-    ) !tool_mcp_runtime.ValidationResult {
-        return self.mcp.validateTool(arena, name, arguments_json, access);
-    }
-
-    pub fn callMcpTool(
-        self: *App,
-        arena: Allocator,
-        name: []const u8,
-        arguments_json: []const u8,
-        max_tool_result_bytes: usize,
-        options: tool_mcp_runtime.CallOptions,
-    ) !?tool_mcp_runtime.CallResult {
-        return self.mcp.callTool(arena, name, arguments_json, max_tool_result_bytes, options);
-    }
-
-    pub fn searchMcpTools(self: *App, arena: Allocator, request: tool_mcp_runtime.SearchRequest, permission_rules: types.PermissionRuleSet, access: tool_mcp_runtime.Access, cancel_flag: ?*std.atomic.Value(bool)) !tool_mcp_runtime.SearchResult {
-        return self.mcp.searchTools(arena, request, permission_rules, self.context_limits, access, cancel_flag);
-    }
-
-    pub fn mcpToolSchemaJson(self: *App, arena: Allocator, name: []const u8, permission_rules: types.PermissionRuleSet, access: tool_mcp_runtime.Access, cancel_flag: ?*std.atomic.Value(bool)) !?tool_mcp_runtime.ToolSchemaResult {
-        return self.mcp.toolSchema(arena, name, permission_rules, self.context_limits, access, cancel_flag);
-    }
-
-    pub fn addMcpSlack(self: *App) !void {
-        return app_commands.Handlers(App).addSlack(self);
-    }
-
-    pub fn snapshotMcpDefinition(self: *App, alloc: Allocator, name: []const u8, known: tool_mcp_runtime.Binding) !tool_mcp_runtime.DefinitionSnapshot {
-        return self.mcp.snapshotToolDefinition(alloc, name, known, self.permission_engine.rules, self.context_limits, .unrestricted);
-    }
-
-    pub fn snapshotMcpToolNames(self: *App, alloc: Allocator) ![][]u8 {
-        return self.mcp.snapshotToolNames(alloc, self.permission_engine.rules);
-    }
-
-    pub fn snapshotMcpAccessView(
-        self: *App,
-        alloc: Allocator,
-        owner_id: []const u8,
-        parent_id: []const u8,
-        permission_rules: types.PermissionRuleSet,
-    ) !?mcp_access_policy.View {
-        return self.mcp.snapshotAccessView(alloc, owner_id, parent_id, permission_rules);
     }
 
     pub fn snapshotModelToolProjection(
@@ -2313,10 +2174,6 @@ const App = struct {
 
     pub fn validateToolCall(self: *App, agent: *agents.Agent, arena: Allocator, call: ToolCall) !agent_runtime.ToolCallValidationResult {
         return AgentAppRuntime.validateToolCall(self, agent, arena, call, &ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, builtin_gateway.retry_count, builtin_gateway.defaultChatUrl());
-    }
-
-    pub fn resolveUnselectedMcpTool(self: *App, agent: *agents.Agent, arena: Allocator, name: []const u8) !?tool_mcp_runtime.SelectedTool {
-        return AgentAppRuntime.resolveUnselectedMcpTool(self, agent, arena, name, &ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, builtin_gateway.retry_count, builtin_gateway.defaultChatUrl());
     }
 
     pub fn checkToolAvailability(self: *App, agent: *agents.Agent, arena: Allocator, call: ToolCall) !?[]const u8 {
@@ -3231,7 +3088,6 @@ const App = struct {
         if (try app_commands.Handlers(App).collectInfoPanelFacts(self)) {
             RenderAppRuntime.requestActiveSurfaceFrame(self, .footer);
         }
-        try app_commands.Handlers(App).collectMcpHostFacts(self, self.screenAgent());
         try app_commands.Handlers(App).collectShellSnapshotFacts(self);
         try app_commands.Handlers(App).collectCreditsFacts(self);
         if (comptime host_profile.native_auth) {

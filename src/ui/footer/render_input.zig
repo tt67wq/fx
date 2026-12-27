@@ -4,7 +4,6 @@ const approval_prompt = @import("../../core/permissions/approval_prompt.zig");
 const auth_runtime = @import("../../core/auth/auth_runtime.zig");
 const activity_status = @import("../../core/output/activity_status.zig");
 const model_cache_runtime = @import("../../core/app/model_cache_runtime.zig");
-const app_mcp_runtime = @import("../../core/app/app_mcp_runtime.zig");
 const mcp_host_menu_presentation = @import("mcp_host_menu_presentation.zig");
 const picker_state = @import("../../core/input/picker_state.zig");
 const session_adapter = @import("../../core/session/session_adapter.zig");

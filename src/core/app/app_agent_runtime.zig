@@ -439,15 +439,6 @@ pub fn Runtime(comptime App: type) type {
                 .output_chunk_ctx = @ptrCast(agent),
                 .on_output_chunk = app_callbacks.Bindings(App).onCommandOutputChunk,
                 .tracker = &agent.change_tracker,
-                .mcp_ctx = @ptrCast(app),
-                .mcp_has_tool = if (comptime runtime_profile.allows(App, .mcp)) mcpHasTool else null,
-                .mcp_validate_tool = if (comptime runtime_profile.allows(App, .mcp)) validateMcpTool else null,
-                .mcp_call_tool = if (comptime runtime_profile.allows(App, .mcp)) callMcpTool else null,
-                .mcp_search_tools = if (comptime runtime_profile.allows(App, .mcp)) searchMcpTools else null,
-                .mcp_tool_schema = if (comptime runtime_profile.allows(App, .mcp)) mcpToolSchemaJson else null,
-                .mcp_snapshot_tool = if (comptime runtime_profile.allows(App, .mcp)) mcpSnapshotTool else null,
-                .mcp_progress_ctx = @ptrCast(agent),
-                .on_mcp_progress = app_callbacks.Bindings(App).onMcpProgress,
                 .tool_progress_ctx = @ptrCast(agent),
                 .on_tool_progress = app_callbacks.Bindings(App).onToolProgress,
                 .nested_tool_lifecycle = .{ .context = @ptrCast(agent), .push_fn = app_callbacks.Bindings(App).pushNestedToolLifecycle },
@@ -478,26 +469,8 @@ pub fn Runtime(comptime App: type) type {
                 ctx.web_search_progress_ctx = @ptrCast(agent);
                 ctx.on_web_search_progress = app_callbacks.Bindings(App).onWebSearchProgress;
             }
-            if (comptime runtime_profile.allows(App, .mcp) and
-                @hasDecl(@TypeOf(agent.worker), "requestMcpElicitationAnswerBlocking") and
-                @hasDecl(App, "urlOpener"))
-            {
-                ctx.mcp_input_responder = .{
-                    .context = @ptrCast(agent),
-                    .capabilities = .{ .form = true, .url = true },
-                    .legacy_url_manual_completion = true,
-                    .callback = respondToMcpInput,
-                };
-            }
             ctx.model_capability_resolver = app_callbacks.Bindings(App).modelCapabilityResolver(agent);
             ctx.model_override_resolver = app_callbacks.Bindings(App).modelOverrideResolver(agent);
-            // An instance whose profile names its MCP servers uses only those.
-            // A subagent's run replaces this with its own view below.
-            if (comptime agents.hasAgentField(App, "profile") and agents.hasAgentField(App, "role")) {
-                if (agent.role == .instance and profiles.setsMcpServers(&agent.profile.profile)) {
-                    ctx.mcp_access = .{ .servers = .{ .context = @ptrCast(&agent.profile.profile), .allows_fn = profileAllowsMcpServer } };
-                }
-            }
             if (childRun(agent)) |run| applyChildToolContext(app, &ctx, run);
             return ctx;
         }
@@ -505,25 +478,6 @@ pub fn Runtime(comptime App: type) type {
         /// Whether the instance profile at `raw` allows MCP server `server`.
         /// The profile is fixed once the instance launches, so worker threads
         /// read it as it is.
-        fn profileAllowsMcpServer(raw: *const anyopaque, server: []const u8) bool {
-            const profile: *const profiles.Profile = @ptrCast(@alignCast(raw));
-            return profiles.allowsMcpServer(profile, server);
-        }
-
-        fn respondToMcpInput(
-            raw_ctx: *anyopaque,
-            alloc: Allocator,
-            origin: tool_mcp_runtime.InputOrigin,
-            required: tool_mcp_runtime.InputRequired,
-        ) anyerror![]const u8 {
-            return mcp_elicitation_interaction.respond(alloc, origin, required, .{
-                .questioner = .{ .context = raw_ctx, .ask_fn = askMcpQuestion },
-                .browser = .{ .context = raw_ctx, .open_fn = openMcpUrl },
-                .compact_forms = true,
-                .capabilities = .{ .form = true, .url = true },
-            });
-        }
-
         fn askMcpQuestion(
             raw_ctx: *anyopaque,
             alloc: Allocator,
@@ -608,48 +562,6 @@ pub fn Runtime(comptime App: type) type {
                 std.math.minInt(i64)
             else
                 std.math.maxInt(i64);
-        }
-
-        fn mcpHasTool(raw_ctx: *anyopaque, name: []const u8, access: tool_mcp_runtime.Access) bool {
-            const app: *App = @ptrCast(@alignCast(raw_ctx));
-            return app.hasMcpTool(name, access);
-        }
-
-        fn validateMcpTool(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, arguments_json: []const u8, access: tool_mcp_runtime.Access) anyerror!tool_mcp_runtime.ValidationResult {
-            const app: *App = @ptrCast(@alignCast(raw_ctx));
-            if (comptime @hasDecl(App, "validateMcpTool")) {
-                return app.validateMcpTool(arena, name, arguments_json, access);
-            }
-            return .not_available;
-        }
-
-        fn callMcpTool(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, arguments_json: []const u8, max_tool_result_bytes: usize, options: tool_mcp_runtime.CallOptions) anyerror!?tool_mcp_runtime.CallResult {
-            const app: *App = @ptrCast(@alignCast(raw_ctx));
-            return app.callMcpTool(arena, name, arguments_json, max_tool_result_bytes, options);
-        }
-
-        fn searchMcpTools(raw_ctx: *anyopaque, arena: Allocator, request: tool_mcp_runtime.SearchRequest, permission_rules: types.PermissionRuleSet, _: @import("../config/context_limits.zig").Values, access: tool_mcp_runtime.Access, cancel_flag: ?*std.atomic.Value(bool)) anyerror!tool_mcp_runtime.SearchResult {
-            const app: *App = @ptrCast(@alignCast(raw_ctx));
-            if (comptime @hasDecl(App, "searchMcpTools")) {
-                return app.searchMcpTools(arena, request, permission_rules, access, cancel_flag);
-            }
-            return .{ .model_output = try arena.dupe(u8, "{\"tools\":[],\"count\":0}") };
-        }
-
-        fn mcpSnapshotTool(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, known: tool_mcp_runtime.Binding, permission_rules: types.PermissionRuleSet, limits: @import("../config/context_limits.zig").Values, access: tool_mcp_runtime.Access) anyerror!tool_mcp_runtime.DefinitionSnapshot {
-            const app: *App = @ptrCast(@alignCast(raw_ctx));
-            if (comptime @hasField(App, "mcp")) {
-                return app.mcp.snapshotToolDefinition(arena, name, known, permission_rules, limits, access);
-            }
-            return .unavailable;
-        }
-
-        fn mcpToolSchemaJson(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, permission_rules: types.PermissionRuleSet, _: @import("../config/context_limits.zig").Values, access: tool_mcp_runtime.Access, cancel_flag: ?*std.atomic.Value(bool)) anyerror!?tool_mcp_runtime.ToolSchemaResult {
-            const app: *App = @ptrCast(@alignCast(raw_ctx));
-            if (comptime @hasDecl(App, "mcpToolSchemaJson")) {
-                return app.mcpToolSchemaJson(arena, name, permission_rules, access, cancel_flag);
-            }
-            return null;
         }
 
         pub fn resolveToolActionDisplayTarget(

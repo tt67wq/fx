@@ -16,7 +16,6 @@ pub const TopLevelKind = enum {
     logout,
     setup,
     status,
-    mcp,
     slack,
     models,
     provider,
@@ -58,7 +57,6 @@ pub const SlashKind = enum {
     stats,
     usage,
     undo,
-    mcp,
     skills,
     copy,
     feedback,
@@ -702,7 +700,6 @@ pub fn nthSlashCompletion(registry: SlashRegistry, prefix: []const u8, n: usize)
 /// known arg-completion commands. Returns 0 when
 /// the prefix is not an arg-completion command.
 pub fn argCompletionAnchor(prefix: []const u8) usize {
-    if (mcpVerbsOn() and argCompletionPrefix(prefix, "/mcp") != null) return "/mcp ".len;
     if (statuslineArgCompletionPrefix(prefix) != null) return "/statusline ".len;
     if (notificationsArgCompletionPrefix(prefix) != null) return "/sound ".len;
     if (workspaceArgCompletionPrefix(prefix) != null) return "/workspace ".len;
@@ -921,11 +918,6 @@ const allowlist_workspace_add_tool_completions = scopedAllowlistCompletions("wor
 const allowlist_global_add_tool_completions = scopedAllowlistCompletions("global", allowlist_add_tool_completions);
 const allowlist_workspace_remove_tool_completions = scopedAllowlistCompletions("workspace", allowlist_remove_tool_completions);
 const allowlist_global_remove_tool_completions = scopedAllowlistCompletions("global", allowlist_remove_tool_completions);
-
-/// `/mcp` completes the MCP verbs and server names.
-fn mcpVerbsOn() bool {
-    return true;
-}
 
 fn runtimeArgCommand(registry: SlashRegistry) []const u8 {
     const first = registry.arguments[0].full;
@@ -1758,7 +1750,7 @@ test "top-level help renders flags as compact aligned rows" {
 
 test "command help lists subcommands under Commands, nested words with their parent" {
     const specs = [_]TopLevelSpec{.{
-        .kind = .mcp,
+        .kind = .setup,
         .token = "mcp",
         .usage = "mcp <command> ...",
         .summary = "Manage MCP servers",
@@ -1771,7 +1763,7 @@ test "command help lists subcommands under Commands, nested words with their par
         },
     }};
     const registry: TopLevelRegistry = .{ .specs = &specs, .description = "", .interactive_hint = "" };
-    const text = try renderTopLevelCommandHelp(std.testing.allocator, registry, .mcp);
+    const text = try renderTopLevelCommandHelp(std.testing.allocator, registry, .setup);
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.find(u8, text,
         \\Commands:
@@ -2235,7 +2227,6 @@ pub const slack_install_spec: TopLevelSpec = .{
     .details = &.{
         "install opens Slack authorization through fx.sh and saves the bot credentials on this computer.",
         "status shows local installation metadata; refresh renews tokens without browser authorization.",
-        "This is a workspace bot installer. Employee MCP login remains fx mcp login NAME.",
         "Credentials are saved in ~/.fx/slack/installation.json with owner-only permissions.",
         "Refresh runs only when requested; no background service is installed.",
     },

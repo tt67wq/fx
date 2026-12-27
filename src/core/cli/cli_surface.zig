@@ -79,7 +79,6 @@ pub const Command = union(enum) {
     logout: []const [:0]const u8,
     setup: []const [:0]const u8,
     status: []const [:0]const u8,
-    mcp: []const [:0]const u8,
     slack: []const [:0]const u8,
     models: []const [:0]const u8,
     provider: []const [:0]const u8,
@@ -739,7 +738,6 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
             if (command_specs.matchesTopLevel(command_catalog, command, .logout)) return .{ .logout = args[1..] };
         },
         'm' => {
-            if (command_specs.matchesTopLevel(command_catalog, command, .mcp)) return .{ .mcp = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .models)) return .{ .models = args[1..] };
         },
         'p' => {
@@ -1351,7 +1349,6 @@ fn runIfRequestedWithDeps(alloc: Allocator, args: []const [:0]const u8, cfg: Con
                     return .handled_failure;
                 }
             }
-            try writeMcpProfileWarningIfPresent(alloc, cfg, deps);
             return .{ .interactive = launch };
         },
         .noninteractive => |value| {
@@ -1402,13 +1399,12 @@ fn runNonInteractiveWithDeps(
         return .handled_success;
     }
 
-    // The MCP verbs print their own help, and pass `-h` after `--` to the server.
-    if (topLevelHelpRequest(cfg.command_catalog, effective_args)) |kind| if (kind != .mcp) {
+    if (topLevelHelpRequest(cfg.command_catalog, effective_args)) |kind| {
         const text = try command_specs.renderTopLevelCommandHelp(alloc, cfg.command_catalog, kind);
         defer alloc.free(text);
         try writeStdout(deps, text);
         return .handled_success;
-    };
+    }
 
     switch (parsed_command) {
         .interactive, .resume_session => unreachable,
@@ -1417,7 +1413,6 @@ fn runNonInteractiveWithDeps(
             return .handled_success;
         },
         .ask => |rest| {
-            try writeMcpProfileWarningIfPresent(alloc, cfg, deps);
             const exit_code = try cli_ask.run(alloc, rest, workflowConfigWithLaunchModifiers(cfg, global_args.modifiers), cfg.context_registry, cfg.tool_set);
             return if (exit_code == 0) .handled_success else .{ .handled_exit = exit_code };
         },
@@ -1650,9 +1645,6 @@ fn runNonInteractiveWithDeps(
             defer alloc.free(text);
             try writeFormattedOutput(deps, text, opts.format);
             return .handled_success;
-        },
-        .mcp => |rest| {
-            return runTopLevelMcp(alloc, rest, cfg, deps);
         },
         .models => |rest| {
             const opts = parseLocalSurfaceArgs(rest) catch |err| {
@@ -2575,146 +2567,6 @@ fn localMcpView(
         .configuration_issues = inspection.snapshot.configuration_issues,
         .inspection_error = inspection.inspection_error,
     };
-}
-
-fn runTopLevelMcp(
-    alloc: Allocator,
-    rest: []const [:0]const u8,
-    cfg: Config,
-    deps: RunDeps,
-) !RunResult {
-    return runMcpVerbs(alloc, rest, cfg, deps);
-}
-
-/// `fx mcp`: the verbs `/mcp` shares.
-fn runMcpVerbs(alloc: Allocator, rest: []const [:0]const u8, cfg: Config, deps: RunDeps) !RunResult {
-    // With HOME unset, FX_HOME alone names fx's files, so its parent serves.
-    const home = deps.getenv(deps.env_ctx, "HOME") orelse profile_paths.fxHomeParent() orelse {
-        try writeStderr(deps, "fx mcp: HOME isn't set\n");
-        return .handled_failure;
-    };
-    const workspace_root = try io_mod.realpathAlloc(alloc, ".");
-    defer alloc.free(workspace_root);
-    // `FX_TRACE` and `FX_TRACE_LOG` keep a trace here, as in the shell.
-    debug_trace.configureFromEnv(alloc, workspace_root);
-    const args = try alloc.alloc([]const u8, rest.len);
-    defer alloc.free(args);
-    for (rest, args) |r, *a| a.* = r;
-    var out_buffer: [1024]u8 = undefined;
-    var err_buffer: [512]u8 = undefined;
-    var out: DepsWriter = .init(deps, .stdout, &out_buffer);
-    var err: DepsWriter = .init(deps, .stderr, &err_buffer);
-    var hosts: CliMcpHosts = .{ .alloc = alloc, .cfg = cfg, .workspace_root = workspace_root };
-    const code = mcp_verbs.run(.{
-        .gpa = alloc,
-        .out = &out.interface,
-        .err = &err.interface,
-        .surface = .cli,
-        .home = home,
-        .workspace_root = workspace_root,
-        .hosts = .{ .context = &hosts, .get = CliMcpHosts.get, .release = CliMcpHosts.release, .changed = CliMcpHosts.changed },
-    }, args);
-    return switch (code) {
-        0 => .handled_success,
-        1 => .handled_failure,
-        else => .{ .handled_exit = code },
-    };
-}
-
-/// A host made for one `fx mcp` command.
-const CliMcpHosts = struct {
-    alloc: Allocator,
-    cfg: Config,
-    workspace_root: []const u8,
-
-    fn get(context: *anyopaque, notify: ?mcp_verbs.Notify) anyerror!?*mcp_host.Host {
-        const self: *CliMcpHosts = @ptrCast(@alignCast(context));
-        const load = self.cfg.load_mcp_host orelse return null;
-        return load(self.alloc, self.workspace_root, self.cfg.tool_set.registry, .{ .notify = notify });
-    }
-
-    /// `fx mcp` exits after its one command, so nothing waits for the
-    /// servers; a logout already waited for its revocation.
-    fn release(_: *anyopaque, _: *mcp_host.Host) void {
-        mcp_host.signalServersForExit();
-    }
-
-    fn changed(_: *anyopaque) void {}
-};
-
-/// Streams through `deps`, so `login` shows its address while it waits.
-const DepsWriter = struct {
-    deps: RunDeps,
-    stream: enum { stdout, stderr },
-    interface: std.Io.Writer,
-
-    fn init(deps: RunDeps, stream: @FieldType(DepsWriter, "stream"), buffer: []u8) DepsWriter {
-        return .{ .deps = deps, .stream = stream, .interface = .{ .vtable = &.{ .drain = drain }, .buffer = buffer } };
-    }
-
-    fn emit(self: *DepsWriter, bytes: []const u8) std.Io.Writer.Error!void {
-        if (bytes.len == 0) return;
-        const written = switch (self.stream) {
-            .stdout => writeStdout(self.deps, bytes),
-            .stderr => writeStderr(self.deps, bytes),
-        };
-        written catch return error.WriteFailed;
-    }
-
-    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-        const self: *DepsWriter = @alignCast(@fieldParentPtr("interface", w));
-        try self.emit(w.buffered());
-        w.end = 0;
-        var n: usize = 0;
-        for (data[0 .. data.len - 1]) |d| {
-            try self.emit(d);
-            n += d.len;
-        }
-        const last = data[data.len - 1];
-        for (0..splat) |_| try self.emit(last);
-        return n + last.len * splat;
-    }
-};
-
-const McpCliAuthorization = struct {
-    opener: host.UrlOpener,
-    deps: RunDeps,
-};
-
-fn writeMcpProfileWarningIfPresent(
-    alloc: Allocator,
-    cfg: Config,
-    deps: RunDeps,
-) !void {
-    const diagnostic = try cfg.inspect_mcp_profile_config(alloc);
-    const warning = switch (diagnostic) {
-        .warning => |value| value,
-        .clear, .failed => return,
-    };
-    try writeMcpProfileWarning(alloc, deps, warning);
-}
-
-fn writeMcpProfileWarning(
-    alloc: Allocator,
-    deps: RunDeps,
-    warning: mcp_contract.ProfileConfigWarning,
-) !void {
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try out.writer.print(
-        "fx: {s}/mcp.json warning: {s}",
-        .{ profile_paths.displayRoot(), @tagName(warning.cause) },
-    );
-    if (warning.key()) |key| {
-        var encoded = try text_utils.encodeTerminalSafe(alloc, key, 128);
-        defer encoded.deinit(alloc);
-        try out.writer.print(" key={s}", .{encoded.bytes});
-    }
-    try out.writer.print(
-        " additional_matches={d}\n",
-        .{warning.additional_matches},
-    );
-    try writeStderr(deps, out.written());
 }
 
 fn writeUsageOrJsonError(
@@ -4994,38 +4846,6 @@ test "runIfRequested help writes top-level help" {
     try std.testing.expectEqualStrings("", capture.stderr.written());
 }
 
-// `builtins/mcp.zig` "fx mcp approve saves the approval of a project server"
-// checks what approving saves.
-test "top-level MCP approve runs without interactive startup" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-    var environ = std.process.Environ.Map.init(alloc);
-    defer environ.deinit();
-    try environ.put("HOME", home);
-    try environ.put("PATH", "");
-    io_mod.setEnvironMap(&environ);
-    defer io_mod.resetEnvironForTest();
-
-    var capture = CaptureOutput.init(alloc);
-    defer capture.deinit();
-    var deps = capture.deps();
-    deps.load_startup_state_without_credentials = failingStartupStateWithoutCredentials;
-
-    const result = try runIfRequestedWithDeps(
-        alloc,
-        &.{ @constCast("mcp"), @constCast("approve"), @constCast("fixture") },
-        testConfig(),
-        deps,
-    );
-    // The test config loads no host, so there is no project server to approve.
-    try std.testing.expectEqual(RunResult.handled_failure, result);
-    try std.testing.expectEqualStrings("", capture.stdout.written());
-    try std.testing.expectEqualStrings("No project server named fixture in .mcp.json.\n", capture.stderr.written());
-}
-
 test "workspace launch modifiers preserve supported command help" {
     var capture = CaptureOutput.init(std.testing.allocator);
     defer capture.deinit();
@@ -6501,10 +6321,6 @@ test "parse recognizes every top-level command and preserves unknown commands" {
     }
     switch (parse(command_catalog, &.{ @constCast("models"), @constCast("--json") })) {
         .models => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("mcp"), @constCast("add"), @constCast("fixture"), @constCast("node") })) {
-        .mcp => |rest| try std.testing.expectEqual(@as(usize, 3), rest.len),
         else => return error.TestExpectedEqual,
     }
     switch (parse(command_catalog, &.{@constCast("doctor")})) {

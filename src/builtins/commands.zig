@@ -108,60 +108,6 @@ pub const replay_options = [_]command_specs.OptionDoc{
     json_option,
 };
 
-/// `fx mcp list` options; `fx mcp --help` shows them in its usage line.
-const mcp_subcommands = [_]command_specs.SubcommandDoc{
-    .{ .usage = "list", .description = "List configured servers; never connects", .options = &mcp_list_options },
-    .{ .usage = "show NAME", .description = "Connect to a server: status, version, and tools", .options = &mcp_show_options },
-    .{
-        .usage = "add NAME URL",
-        .description = "Add an HTTP server, or a command after --",
-        .subcommands = &.{.{ .usage = "slack", .description = "Add Slack's server" }},
-        .options = &mcp_add_options,
-    },
-    .{ .usage = "remove NAME", .description = "Remove a server and its login", .options = &mcp_scope_options },
-    .{ .usage = "login NAME", .description = "Sign in to an HTTP server", .options = &mcp_login_options },
-    .{ .usage = "logout NAME", .description = "Sign out and delete the login" },
-    .{ .usage = "approve NAME", .description = "Approve a project server from .mcp.json", .options = &mcp_approve_options },
-    .{ .usage = "reject NAME", .description = "Reject a project server" },
-    .{
-        .usage = "call TOOL [JSON | -]",
-        .description = "Run an MCP tool from a command fx's shell tool runs",
-        .subcommands = &.{
-            .{ .usage = "list SERVER", .description = "List a server's tools" },
-            .{ .usage = "search QUERY...", .description = "Find the tools that match QUERY" },
-            .{ .usage = "help TOOL", .description = "Show a tool's arguments" },
-        },
-    },
-};
-
-// The flags of the `fx mcp` and `/mcp` verbs, which `src/core/mcp_host/verbs.zig`
-// parses and completion offers.
-
-/// `--global` names ~/.fx/mcp.json, the default, and `--project` the
-/// project's .mcp.json. `--profile` is the older name for `--global`.
-pub const mcp_scope_options = [_]command_specs.OptionDoc{
-    .{ .flag = "--global", .description = "Use ~/.fx/mcp.json, the default" },
-    .{ .flag = "--profile", .description = "Older name for --global", .hidden = true },
-    .{ .flag = "--project", .description = "Use the project's .mcp.json" },
-};
-pub const mcp_add_options = mcp_scope_options ++ [_]command_specs.OptionDoc{
-    .{ .flag = "--env <KEY=VALUE>", .description = "Set an environment variable for a command server" },
-    .{ .flag = "--header <KEY=VALUE>", .description = "Send a header to an HTTP server" },
-    .{ .flag = "--no-login", .description = "Don't sign in to an HTTP server that needs a login" },
-};
-/// `list --connect` moved to `show NAME`; it is read to say so.
-const mcp_connect_option: command_specs.OptionDoc = .{ .flag = "--connect", .description = "Moved to show NAME", .hidden = true };
-pub const mcp_list_options = [_]command_specs.OptionDoc{ json_option, mcp_connect_option };
-/// `/mcp list` in a session prints no JSON.
-pub const mcp_list_shell_options = [_]command_specs.OptionDoc{mcp_connect_option};
-pub const mcp_show_options = [_]command_specs.OptionDoc{json_option};
-pub const mcp_login_options = [_]command_specs.OptionDoc{
-    .{ .flag = "--no-browser", .description = "Print the sign-in address instead of opening it" },
-};
-pub const mcp_approve_options = [_]command_specs.OptionDoc{
-    .{ .flag = "--all", .description = "Approve every project server" },
-};
-
 const permission_modes = [_][]const u8{ "ask", "auto", "full-access" };
 /// The built-in providers. A configured connection's name is also accepted.
 const builtin_providers = [_][]const u8{"gateway"};
@@ -280,14 +226,6 @@ pub const top_level_specs = [_]TopLevelSpec{
         .usage = "status [--json]",
         .summary = "Show configuration and runtime information",
         .options = &.{json_option},
-    },
-    .{
-        .kind = .mcp,
-        .token = "mcp",
-        .usage = "mcp <command> ...",
-        // `fx mcp -h` is the verbs' own help (`mcp_host/verbs.zig` writeUsage).
-        .summary = "Manage MCP servers without opening the interactive shell",
-        .subcommands = &mcp_subcommands,
     },
     .{
         .kind = .models,
@@ -453,7 +391,6 @@ pub const top_level_help_groups = [_]TopLevelHelpGroup{
     .{ .entries = &.{
         .{ .kind = .status, .usage = "status" },
         .{ .kind = .doctor, .usage = "doctor" },
-        .{ .kind = .mcp, .usage = "mcp <command> ..." },
         .{ .kind = .slack, .usage = "slack <install|status|refresh>" },
         .{ .kind = .workspace, .usage = "workspace" },
         .{ .kind = .config, .usage = "config" },
@@ -666,7 +603,6 @@ pub const slash_specs = [_]SlashSpec{
     .{ .kind = .effort, .command = "/effort", .help_entry = "/effort [level]", .completion_description = "choose the reasoning effort for the current model", .presentation_category = .model, .has_args = true, .accepts_payload = true },
     .{ .kind = .allowlist, .command = "/allowlist", .help_entry = "/allowlist [view [effective|workspace|global]|[workspace|global] add|remove|reset ...]", .completion_description = "manage trusted commands, tools, and URLs", .presentation_category = .security, .show_in_welcome = true, .has_args = true, .accepts_payload = true },
     .{ .kind = .undo, .command = "/undo", .help_entry = "/undo", .completion_description = "undo the latest tracked file operation", .presentation_category = .session },
-    .{ .kind = .mcp, .command = "/mcp", .help_entry = "/mcp [list|show|add|remove|login|logout|approve|reject]", .completion_description = "manage MCP servers and their logins", .presentation_category = .extensions, .has_args = true, .accepts_payload = true },
     .{ .kind = .skills, .command = "/skills", .help_entry = "/skills [list|add|install|show|create|remove|path] [name|url|path] ($ opens skill search)", .completion_description = "browse and manage skills", .presentation_category = .extensions, .has_args = true, .accepts_payload = true },
     .{ .kind = .copy, .command = "/copy", .help_entry = "/copy", .completion_description = "copy the last assistant response", .presentation_category = .session },
     .{ .kind = .feedback, .command = "/feedback", .help_entry = "/feedback", .completion_description = "open the fx feedback form", .presentation_category = .product, .show_in_welcome = true },
@@ -779,7 +715,6 @@ test "built-in slash commands register exact active order" {
         "/effort",
         "/allowlist",
         "/undo",
-        "/mcp",
         "/skills",
         "/copy",
         "/feedback",

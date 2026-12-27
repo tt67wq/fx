@@ -27,7 +27,6 @@ const output_contracts = @import("../output/output_contracts.zig");
 const diagnostics = @import("../workspace/diagnostics.zig");
 const workspace_commands = @import("../workspace/workspace_commands.zig");
 const image_commands = @import("../images/image_commands.zig");
-const app_mcp_runtime = @import("app_mcp_runtime.zig");
 const model_cache_runtime = @import("model_cache_runtime.zig");
 const provider_runtime = @import("provider_runtime.zig");
 const permissions = @import("../permissions/permissions.zig");
@@ -308,7 +307,6 @@ pub fn Handlers(comptime App: type) type {
                 .show_stats = commandShowStats,
                 .show_usage = commandShowUsage,
                 .undo_last = commandUndoLast,
-                .handle_mcp = commandHandleMcp,
                 .handle_skills = commandHandleSkills,
                 .copy_last = commandCopyLast,
                 .submit_feedback = commandSubmitFeedback,
@@ -327,37 +325,6 @@ pub fn Handlers(comptime App: type) type {
                 .show_version = commandShowVersion,
                 .unknown = commandUnknown,
             };
-        }
-
-        /// What the MCP host and `/mcp` have to say, and the reload a `/mcp` change asked for.
-        fn closeOtherMenusForMcp(app: *App, agent: *AppAgent) void {
-            closeModelMenuIfPresent(app);
-            closeHelpMenuIfPresent(app);
-            closeInlineCommandMenusIfPresent(app);
-            if (comptime @hasField(App, "skills")) app.skills.closeMenu();
-            if (comptime @hasField(App, "input_runtime")) {
-                if (comptime @hasField(@TypeOf(app.input_runtime), "settings_menu")) {
-                    app.input_runtime.settings_menu.close();
-                }
-            }
-            if (comptime agents.hasAgentField(App, "session_persistence")) {
-                agent.session_persistence.session_picker.active = false;
-            }
-        }
-
-        pub fn collectMcpHostFacts(app: *App, agent: *AppAgent) !void {
-            if (comptime !@hasDecl(App, "takeMcpHostNotices")) return;
-            // A reload that fails leaves its warning among the notices.
-            app.applyMcpHostReload(agent);
-            const notices = app.takeMcpHostNotices();
-            defer {
-                for (notices) |n| std.heap.c_allocator.free(n.text);
-                std.heap.c_allocator.free(notices);
-            }
-            for (notices) |n| try app.writeDomainNotice(.{ .topic = "mcp", .tone = if (n.warning) .warning else .neutral, .body = n.text }, true);
-            app.refreshMcpCompletion();
-            app.refreshMcpHostMenu();
-            app.refreshMcpHostStatus();
         }
 
         pub fn collectShellSnapshotFacts(app: *App) !void {
@@ -966,26 +933,6 @@ pub fn Handlers(comptime App: type) type {
                 .tone = .neutral,
                 .body = msg,
             }, true);
-        }
-
-        fn commandHandleMcp(ctx: *anyopaque, rest: []const u8) !void {
-            if (comptime !@hasDecl(App, "runMcpVerbs")) return;
-            const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime !runtime_profile.allows(App, .mcp)) {
-                try app.writeDomainNotice(.{
-                    .topic = "mcp",
-                    .tone = .warning,
-                    .body = "MCP servers are unavailable in this host; the embedding app provides MCP tools.",
-                }, true);
-                return;
-            }
-            const command = std.mem.trim(u8, rest, " \t");
-            // `/mcp` alone opens the menu, and `/mcp VERB` runs the verbs
-            // `fx mcp` has.
-            if (command.len > 0) return app.runMcpVerbs(command);
-            closeOtherMenusForMcp(app, agents.screenAgentOf(app));
-            app.openMcpHostMenu();
-            app.shell.render_requests.request(.footer);
         }
 
         noinline fn commandHandleSkills(ctx: *anyopaque, rest: []const u8) !void {
