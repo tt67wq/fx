@@ -26,6 +26,12 @@
 - **墙钟时间**：工具调用本身有计时（transcript 行尾时长），但 codemode 块内没有 `Wall time`/`Script completed` 摘要段；失败体已有 `Last nested output before failure (...ms)`（codemode_tool.zig:137）。
 - **输出截断指引**：capture cap 的 omitted-bytes marker 已有（`text_utils.formatOmittedBytesMarker`），read_tool_result 提示已有，对齐 pi 的 `Cut, N B` 措辞即可（可选）。
 
+## 实施轮进展（2026-12-27）
+
+- 前置修复已合入 main（1f4a6c7ca2）：host restore profile 链两 bug（seed.profile_explicit + movedOn 单会话存档 record 不算移组），stale 测试三波清理全部合并。
+- T-79-ui 实现轮进行中（fx-fx1）：扩面裁决 live 批批准（types.zig NestedCallSnapshot + ToolResultMemory.nested_calls + tool_runtime.zig 快照填充），resume 批暂缓（resume 详情不显示嵌套段/Wall time，记为已知限制）。
+- 模型侧文本语义不动；ISSUE-65 streak 窄测为回归门。
+
 ## 深勘补充（2026-12-27 conductor 亲核，实施轮直接引用）
 
 - **参数字段已存在，无需扩面**：`NestedCallRecord.arguments_json` 已落地（ISSUE-65 时为 streak 加的，`src/core/tooling/tool_runtime.zig:826`，canonical、record_allocator 持有）。pi 风格 `{args}` 摘要直接截它前 N 字节即可，比原估少一步结构改动。

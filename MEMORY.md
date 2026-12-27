@@ -63,3 +63,4 @@
 - 2026-12-27（codemode 唯一形态）：TUI 主会话不传 --profile 时默认应用内置 codemode-only profile（只下发 codemode 工具 + 内置 Lua 指引），新开实例继承 seed；experimental.codemode 开关退役恒 true（保留 boolean 解析兼容，codemodeEnabled 恒 true）。fx ask 保持原广告工具集。评审 minor：fx config list 会原样显示旧 codemode=false 但不生效；旧非 main profile 的会话恢复第一实例也落 codemode-only。
 
 - 2026-12-27 个人 fork 移除权限审批：运行时恒 full-access（`permission_mode`/`FX_PERMISSION_MODE`/`--ask`/`--auto` 等写什么都归一 `.yolo`，不报错兼容），删安全审查模型 provider 与 `/permissions`/`fx permissions`，TUI 不再弹黄色横幅或写 `yolo_acknowledged`；模型上下文权限提示恒为 full access。codemode 沙箱工具白名单保留；审批 UI 源码保留但不可达。红测 `3cbc3c57` -> 实现 `d9724499` -> R2 代码 `21162ac2`（reviewer R1 changes-requested 后修 5 守门恢复+TUI 横幅），`fx-perm-review` R2 approve（REVIEWED_SHA=21162ac2）。
+- [2026-12-27] 测试环境: conductor 的 run_command PATH 无 asdf shims，E2E 里裸 python3 的 shell 测试会撞 asdf「No version is set」exit 126 — 跑 E2E 需 PATH 前置 ~/.asdf/shims 且 ASDF_PYTHON_VERSION=3.15.0（setsid/daemon 系列假失败实证）
