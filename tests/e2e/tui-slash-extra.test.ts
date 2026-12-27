@@ -469,60 +469,6 @@ describe.skipIf(SKIP)("tui: extra slash commands", () => {
 
 });
 
-describe.skipIf(!tmuxAvailable())("tui: MCP commands", () => {
-
-  test(
-    "/mcp opens an inline menu without changing the transcript",
-    async () => {
-      const root = mkdtempSync(join(tmpdir(), "fx-mcp-menu-empty-"));
-      const home = join(root, "home");
-      const stderrPath = join(root, "stderr.log");
-      mkdirSync(join(home, ".fx"), { recursive: true });
-      writeFileSync(join(home, ".fx", "settings.json"), "{}");
-      // Nothing listens on port 9, so the background start fails at once.
-      writeFileSync(
-        join(home, ".fx", "mcp.json"),
-        JSON.stringify({ mcpServers: { docs: { type: "http", url: "http://127.0.0.1:9/mcp" } } }),
-      );
-
-      try {
-        session = await TmuxSession.create({
-          cwd: root,
-          stderrPath,
-          env: { HOME: home, FX_AUTO_UPGRADE: "0" },
-          width: 100,
-          height: 30,
-        });
-        await session.waitForComposer(10_000);
-        const before = await session.captureFullScrollback();
-
-        await session.sendText("/mcp");
-        await session.waitForText("MCP servers  1", 5_000);
-        await session.sendKeys("Enter");
-        await session.waitForText("esc back", 5_000);
-        await session.sendKeys("Escape");
-        await session.waitForText("MCP servers  1", 5_000);
-        await session.sendKeys("Escape");
-        const closed = await session.waitForPane(
-          (pane) => !pane.includes("MCP servers"),
-          5_000,
-        );
-        expect(hasEmptyComposer(closed)).toBe(true);
-        expect(await session.captureFullScrollback()).toBe(before);
-        expect(readFileSync(stderrPath, "utf8")).toBe("");
-      } finally {
-        if (session) {
-          await session.kill();
-          session = null;
-        }
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-});
-
 describe.skipIf(SKIP)("tui: extra slash commands", () => {
   test(
     "/skills opens the skills menu",

@@ -497,7 +497,6 @@ pub fn decideToolAuthority(
     };
 }
 
-
 fn hostGeneration(
     tools: []const []const u8,
     integrations: []const []const u8,
@@ -573,9 +572,6 @@ fn cloneKeptTools(
 ) ![][]u8 {
     return cloneKept(alloc, values, profile, keepTool);
 }
-
-
-
 
 /// A tool the child keeps from the set it starts from, unless its profile
 /// leaves it out. `subagent` is kept like any other, so a child starts its

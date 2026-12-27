@@ -473,7 +473,6 @@ fn appendCheckOwned(checks: *std.ArrayList(Check), alloc: Allocator, name: []con
     });
 }
 
-
 fn formatConfigPresence(alloc: Allocator, user_exists: bool, repo_exists: bool) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(alloc);
     defer out.deinit();

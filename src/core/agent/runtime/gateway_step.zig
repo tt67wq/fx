@@ -367,7 +367,6 @@ pub fn recordSelectedDynamicTools(alloc: Allocator, tools: *std.ArrayList(agent_
     }
 }
 
-
 pub fn gatewayHttpErrorDetail(
     alloc: Allocator,
     status: std.http.Status,
@@ -578,4 +577,3 @@ test "caller admission failure prevents request open" {
     try std.testing.expectEqual(@as(usize, 0), provider.opens);
     try std.testing.expect(!attempt_evidence.provider_admitted);
 }
-

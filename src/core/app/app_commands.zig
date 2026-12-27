@@ -2059,7 +2059,6 @@ fn writeRuntimeContextSummary(writer: *std.Io.Writer, _: anytype, _: std.mem.All
         boolLabel(io_mod.getenv("TMUX") != null),
         boolLabel(io_mod.getenv("CMUX_WORKSPACE_ID") != null),
     });
-
 }
 
 fn writeRendererState(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !void {

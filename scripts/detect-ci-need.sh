@@ -3,15 +3,6 @@
 #
 # Usage: detect-ci-need.sh <base-revision> <head-revision>
 #
-# mcp: the TLA+ MCP models and drivers job model-checks tests/tla/mcp/ and
-# tests/tla/mcp_host/ and drives the MCP engine and fx along them, which takes
-# about 20 minutes. A pull request runs it only when it touches src/mcp/,
-# src/core/mcp_host/, src/core/mcp/, those models, their drivers in
-# tests/tla/drivers/mcp/, tests/tla/drivers/mcp_host/, and
-# tests/tla/drivers/lib/, the MCP fixtures in tests/e2e/fixtures/, or the
-# helpers the drivers load: tests/e2e/tmux-helpers.ts,
-# tests/evals/eval-helpers.ts, and tests/e2e/render-lab/tape.ts.
-#
 # transcript_window: the TLA+ transcript window job model-checks
 # tests/tla/transcript_window/ and drives the window's core along the model
 # both ways. A pull request runs it only when it touches
@@ -19,15 +10,15 @@
 # tests/tla/drivers/transcript_window/, or the driver code they share:
 # tests/tla/drivers/lib/ and tests/tla/drivers/graph.mjs.
 #
-# Both run when the change touches build.zig, build.zig.zon,
-# .github/workflows/ci.yml, or this script. A change to shared code the checks
-# also run, such as the agent loop, is checked by the run on main. Set
-# CI_NEED_REQUESTED to a reason to force every check.
+# It runs when the change touches build.zig, build.zig.zon,
+# .github/workflows/ci.yml, or this script. A change to shared code the check
+# also runs, such as the agent loop, is checked by the run on main. Set
+# CI_NEED_REQUESTED to a reason to force the check.
 #
-# Writes mcp and transcript_window, each true or false, to
-# $GITHUB_OUTPUT and the reasons to $GITHUB_STEP_SUMMARY when those files are
-# set. Exits non-zero when either revision cannot be read, so the checks fail
-# instead of passing without having looked at the change.
+# Writes transcript_window, true or false, to $GITHUB_OUTPUT and the reasons
+# to $GITHUB_STEP_SUMMARY when those files are set. Exits non-zero when either
+# revision cannot be read, so the check fails instead of passing without
+# having looked at the change.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -38,24 +29,12 @@ fi
 base="$1"
 head="$2"
 
-mcp=false
 transcript_window=false
-mcp_reasons=()
 transcript_window_reasons=()
-
-require_mcp() {
-  mcp=true
-  mcp_reasons+=("$1")
-}
 
 require_transcript_window() {
   transcript_window=true
   transcript_window_reasons+=("$1")
-}
-
-require_all() {
-  require_mcp "$1"
-  require_transcript_window "$1"
 }
 
 for revision in "$base" "$head"; do
@@ -71,69 +50,44 @@ if ! changed_files="$(git diff --name-only --no-renames "$base" "$head")"; then
 fi
 
 if [ -n "${CI_NEED_REQUESTED:-}" ]; then
-  require_all "$CI_NEED_REQUESTED"
+  require_transcript_window "$CI_NEED_REQUESTED"
 fi
 
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   case "$path" in
     .github/workflows/ci.yml | scripts/detect-ci-need.sh)
-      require_all "$path: the checks changed" ;;
+      require_transcript_window "$path: the check changed" ;;
     build.zig | build.zig.zon)
-      require_all "$path: build configuration changed" ;;
-    tests/tla/drivers/mcp/* | tests/tla/drivers/mcp_host/*)
-      require_mcp "$path: MCP driver changed" ;;
-    tests/tla/drivers/lib/*)
-      require_mcp "$path: shared driver code changed"
+      require_transcript_window "$path: build configuration changed" ;;
+    tests/tla/drivers/lib/* | tests/tla/drivers/graph.mjs)
       require_transcript_window "$path: shared driver code changed" ;;
     tests/tla/drivers/transcript_window/*)
       require_transcript_window "$path: transcript window driver changed" ;;
-    tests/tla/drivers/graph.mjs)
-      require_transcript_window "$path: shared driver code changed" ;;
-    src/mcp/* | src/core/mcp_host/* | src/core/mcp/*)
-      require_mcp "$path: MCP code changed" ;;
-    tests/tla/mcp/* | tests/tla/mcp_host/*)
-      require_mcp "$path: MCP model changed" ;;
     src/ui/transcript/transcript_window*)
       require_transcript_window "$path: transcript window code changed" ;;
     tests/tla/transcript_window/*)
       require_transcript_window "$path: transcript window model changed" ;;
-    tests/e2e/fixtures/mcp-* | tests/e2e/tmux-helpers.ts | tests/evals/eval-helpers.ts | tests/e2e/render-lab/tape.ts)
-      require_mcp "$path: a file the MCP drivers load changed" ;;
   esac
 done <<<"$changed_files"
 
-# Prints whether one check runs, and why. The reasons follow the name and
-# whether it is needed.
-report() {
-  local name="$1" needed="$2"
-  shift 2
-  if [ "$needed" = true ]; then
-    printf '%s check needed:\n' "$name"
-    printf '  %s\n' "$@"
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      {
-        printf '### %s check runs\n\n' "$name"
-        printf -- '- %s\n' "$@"
-        printf '\n'
-      } >>"$GITHUB_STEP_SUMMARY"
-    fi
-  else
-    printf 'No %s change; the %s check runs on main.\n' "$name" "$name"
-    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-      printf 'No %s change; the %s check runs on main.\n\n' "$name" "$name" >>"$GITHUB_STEP_SUMMARY"
-    fi
+if [ "$transcript_window" = true ]; then
+  printf '%s check needed:\n' "transcript window"
+  printf '  %s\n' "${transcript_window_reasons[@]}"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      printf '### transcript window check runs\n\n'
+      printf -- '- %s\n' "${transcript_window_reasons[@]}"
+      printf '\n'
+    } >>"$GITHUB_STEP_SUMMARY"
   fi
-}
-
-# The ${array[@]+...} form keeps an empty array from tripping set -u in bash
-# 3.2, which macOS ships.
-report MCP "$mcp" ${mcp_reasons[@]+"${mcp_reasons[@]}"}
-report "transcript window" "$transcript_window" ${transcript_window_reasons[@]+"${transcript_window_reasons[@]}"}
+else
+  printf 'No transcript window change; the transcript window check runs on main.\n'
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf 'No transcript window change; the transcript window check runs on main.\n\n' >>"$GITHUB_STEP_SUMMARY"
+  fi
+fi
 
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
-  {
-    printf 'mcp=%s\n' "$mcp"
-    printf 'transcript_window=%s\n' "$transcript_window"
-  } >>"$GITHUB_OUTPUT"
+  printf 'transcript_window=%s\n' "$transcript_window" >>"$GITHUB_OUTPUT"
 fi

@@ -27,7 +27,7 @@ class DetectCiNeedTests(unittest.TestCase):
         }
         self.git("init", "-q")
         self.write("src/core/server.zig", "pub fn serve() void {}\n")
-        self.write("src/mcp/engine.zig", "pub fn run() void {}\n")
+        self.write("src/ui/transcript/transcript_window.zig", "pub fn run() void {}\n")
         self.write("README.md", "fx\n")
         self.base = self.commit("base")
 
@@ -70,33 +70,28 @@ class DetectCiNeedTests(unittest.TestCase):
         output_path.unlink()
         return result.returncode, outputs, result.stdout + result.stderr
 
-    def assert_needs(
-        self, *, mcp: bool, transcript_window: bool = False, **env: str,
-    ) -> str:
+    def assert_needs(self, *, transcript_window: bool = False, **env: str) -> str:
         code, outputs, text = self.detect(**env)
         self.assertEqual(0, code, text)
         self.assertEqual(
-            {
-                "mcp": str(mcp).lower(),
-                "transcript_window": str(transcript_window).lower(),
-            },
+            {"transcript_window": str(transcript_window).lower()},
             outputs,
             text,
         )
         return text
 
     def commit_each(
-        self, paths: tuple[str, ...], *, mcp: bool, transcript_window: bool = False,
+        self, paths: tuple[str, ...], *, transcript_window: bool = False,
     ) -> None:
         for path in paths:
             with self.subTest(path=path):
                 self.write(path, f"// {path}\n")
                 self.commit(path)
-                text = self.assert_needs(mcp=mcp, transcript_window=transcript_window)
+                text = self.assert_needs(transcript_window=transcript_window)
                 self.assertIn(path, text)
                 self.base = self.git("rev-parse", "HEAD")
 
-    def test_change_outside_both_checks_skips_them(self) -> None:
+    def test_change_outside_the_check_skips_it(self) -> None:
         self.write("README.md", "fx docs\n")
         self.write("src/ui/composer.zig", "pub fn draw() void {}\n")
         self.write("src/core/agent/loop.zig", "pub fn run() void {}\n")
@@ -105,7 +100,7 @@ class DetectCiNeedTests(unittest.TestCase):
         self.write(".github/workflows/macos.yml", "name: macOS\n")
         self.commit("head")
 
-        self.assert_needs(mcp=False)
+        self.assert_needs()
 
     def test_removed_sdk_paths_need_no_check(self) -> None:
         for path in (
@@ -117,25 +112,10 @@ class DetectCiNeedTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.write(path, f"// {path}\n")
                 self.commit(path)
-                self.assert_needs(mcp=False)
+                self.assert_needs()
                 self.base = self.git("rev-parse", "HEAD")
 
-    def test_mcp_paths_need_only_the_mcp_check(self) -> None:
-        self.commit_each((
-            "src/mcp/engine.zig",
-            "src/core/mcp_host/host.zig",
-            "src/core/mcp/config.zig",
-            "tests/tla/mcp/Engine.tla",
-            "tests/tla/mcp_host/Host.tla",
-            "tests/tla/drivers/mcp/driver.ts",
-            "tests/tla/drivers/mcp_host/sign-in.test.ts",
-            "tests/e2e/fixtures/mcp-legacy-stdio.mjs",
-            "tests/e2e/tmux-helpers.ts",
-            "tests/evals/eval-helpers.ts",
-            "tests/e2e/render-lab/tape.ts",
-        ), mcp=True)
-
-    def test_transcript_window_paths_need_only_that_check(self) -> None:
+    def test_transcript_window_paths_need_that_check(self) -> None:
         self.commit_each((
             "src/ui/transcript/transcript_window.zig",
             "src/ui/transcript/transcript_window_shell.zig",
@@ -143,48 +123,42 @@ class DetectCiNeedTests(unittest.TestCase):
             "tests/tla/transcript_window/spec/TranscriptWindow.tla",
             "tests/tla/transcript_window/check.sh",
             "tests/tla/drivers/transcript_window/verify.ts",
-        ), mcp=False, transcript_window=True)
+        ), transcript_window=True)
 
     def test_the_rest_of_the_transcript_needs_no_model_check(self) -> None:
         self.write("src/ui/transcript/runtime.zig", "pub fn run() void {}\n")
         self.commit("head")
 
-        self.assert_needs(mcp=False, transcript_window=False)
+        self.assert_needs(transcript_window=False)
 
-    def test_shared_driver_code_needs_each_check_that_loads_it(self) -> None:
-        self.commit_each(("tests/tla/drivers/lib/context.ts",), mcp=True, transcript_window=True)
-        self.commit_each(("tests/tla/drivers/graph.mjs",), mcp=False, transcript_window=True)
+    def test_shared_driver_code_needs_the_check(self) -> None:
+        self.commit_each(("tests/tla/drivers/lib/context.ts",), transcript_window=True)
+        self.commit_each(("tests/tla/drivers/graph.mjs",), transcript_window=True)
 
-    def test_build_and_check_inputs_need_every_check(self) -> None:
+    def test_build_and_check_inputs_need_the_check(self) -> None:
         self.commit_each((
             "build.zig",
             "build.zig.zon",
             ".github/workflows/ci.yml",
             "scripts/detect-ci-need.sh",
-        ), mcp=True, transcript_window=True)
+        ), transcript_window=True)
 
-    def test_mcp_driver_folders_need_only_the_mcp_check(self) -> None:
-        self.write("tests/tla/drivers/mcp/scenarios/u01-wire.mjs", "export {};\n")
-        self.commit("nested driver")
-
-        self.assert_needs(mcp=True)
-
-    def test_transcript_window_driver_folder_needs_only_that_check(self) -> None:
+    def test_transcript_window_driver_folder_needs_that_check(self) -> None:
         self.write("tests/tla/drivers/transcript_window/fixtures/trace.mjs", "export {};\n")
         self.commit("nested driver")
 
-        self.assert_needs(mcp=False, transcript_window=True)
+        self.assert_needs(transcript_window=True)
 
-    def test_deleted_and_renamed_files_need_their_checks(self) -> None:
+    def test_deleted_and_renamed_files_need_their_check(self) -> None:
         self.git("mv", "src/core/server.zig", "src/server.zig")
-        self.git("rm", "-q", "src/mcp/engine.zig")
+        self.git("rm", "-q", "src/ui/transcript/transcript_window.zig")
         self.commit("head")
 
-        text = self.assert_needs(mcp=True)
-        self.assertIn("src/mcp/engine.zig", text)
+        text = self.assert_needs(transcript_window=True)
+        self.assertIn("src/ui/transcript/transcript_window.zig", text)
 
-    def test_request_forces_every_check(self) -> None:
-        text = self.assert_needs(mcp=True, transcript_window=True, CI_NEED_REQUESTED="push to main")
+    def test_request_forces_the_check(self) -> None:
+        text = self.assert_needs(transcript_window=True, CI_NEED_REQUESTED="push to main")
         self.assertIn("push to main", text)
 
     def test_unreadable_revision_fails_instead_of_skipping(self) -> None:

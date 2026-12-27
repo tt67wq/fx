@@ -1670,7 +1670,7 @@ const ProvisionalStatusTestCapture = struct {
     }
 
     fn noopAppendRuntimeContext(_: *anyopaque, _: Allocator, _: *std.ArrayList(types.ChatMessage)) !void {}
-    fn noopRequestPermission(_: *anyopaque, _: Allocator, _: ToolCall, _: types.ReviewTurnContext, _: types.PermissionMode, _: []const types.PermissionGrant, _: ?runtime_tool_contracts.LiveToolAuthority, _: ?runtime_tool_contracts.LivePermissionRevalidation, _: []const []const u8, _: ?[]const u8) !command_admission.PermissionOutcome {
+    fn noopRequestPermission(_: *anyopaque, _: Allocator, _: ToolCall, _: types.ReviewTurnContext, _: types.PermissionMode, _: []const types.PermissionGrant, _: ?runtime_tool_contracts.LiveToolAuthority, _: ?runtime_tool_contracts.LivePermissionRevalidation, _: []const []const u8) !command_admission.PermissionOutcome {
         return .{ .decision = .once, .execution_authority = .ordinary };
     }
     fn describeToolAction(_: *anyopaque, arena: Allocator, call: ToolCall, _: ?[]const u8, _: []const []const u8) ![]const u8 {
@@ -3111,7 +3111,7 @@ test "failure status detail masks secret-shaped failure output" {
         .status_detail = "preflight failed",
     };
     const failure_output = "MY_NOTE_" ++ "TOKEN=abcdefgh";
-    const detail = (try failureStatusDetail(arena, call, result, failure_output, &.{})).?;
+    const detail = (try failureStatusDetail(arena, call, result, failure_output)).?;
     try std.testing.expect(std.mem.find(u8, detail, "[redacted]") != null);
     try std.testing.expect(std.mem.find(u8, detail, "abcdefgh") == null);
 }
@@ -3131,7 +3131,7 @@ test "failure status detail masks the actionable edit failure reason" {
         .status_detail = "preflight failed",
     };
     const failure_output = "edit_file failed: MY_NOTE_" ++ "TOKEN=abcdefgh";
-    const detail = (try failureStatusDetail(arena, call, result, failure_output, &.{})).?;
+    const detail = (try failureStatusDetail(arena, call, result, failure_output)).?;
     try std.testing.expectEqualStrings("MY_NOTE_" ++ "TOKEN=[redacted]", detail);
 }
 
@@ -3150,7 +3150,7 @@ test "failure status detail terminal-encodes the actionable edit failure reason"
         .status_detail = "preflight failed",
     };
     const failure_output = "edit_file failed: reset terminal\x1b[2J";
-    const detail = (try failureStatusDetail(arena, call, result, failure_output, &.{})).?;
+    const detail = (try failureStatusDetail(arena, call, result, failure_output)).?;
     try std.testing.expect(std.mem.findScalar(u8, detail, 0x1b) == null);
     try std.testing.expect(std.mem.find(u8, detail, "\\x1b") != null);
 }

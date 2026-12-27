@@ -57,11 +57,6 @@ const NO_SETTING_ENV = Object.fromEntries(
 );
 const MISSING_AUTH_MESSAGE =
   "fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.";
-const MODERN_MCP_FIXTURE = join(
-  import.meta.dirname,
-  "fixtures",
-  "mcp-modern-stdio.mjs",
-);
 
 const KEYCHAIN_SERVICE = "FX_AI_GATEWAY_API_KEY";
 
@@ -570,120 +565,6 @@ describe("cli: version", () => {
 });
 
 describe("cli: status", () => {
-  test(
-    "status and doctor expose the MCP profile error that blocks ask startup",
-    async () => {
-      const root = mkdtempSync(join(tmpdir(), "fx-e2e-mcp-config-diagnostic-"));
-      const home = join(root, "home");
-      const workspace = join(root, "workspace");
-      const fxDir = join(home, ".fx");
-      mkdirSync(fxDir, { recursive: true, mode: 0o700 });
-      mkdirSync(workspace);
-      writeFileSync(join(fxDir, "mcp.json"), "{invalid json", { mode: 0o600 });
-      const gateway = startFakeGateway([]);
-
-      try {
-        const env = {
-          HOME: realpathSync(home),
-          AI_GATEWAY_API_KEY: "mcp-config-diagnostic-key",
-          VERCEL_OIDC_TOKEN: undefined,
-          FX_DISABLE_KEYCHAIN: "1",
-          FX_AUTO_UPGRADE: "0",
-          FX_MODEL: FAKE_GATEWAY_MODEL,
-          FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl,
-        };
-        const cwd = realpathSync(workspace);
-        const before = snapshotTree(home);
-
-        const statusText = await runFx(["status"], { cwd, env });
-        const statusJsonResult = await runFx(["status", "--json"], { cwd, env });
-        const doctorText = await runFx(["doctor"], { cwd, env });
-        const doctorJsonResult = await runFx(["doctor", "--json"], { cwd, env });
-        const ask = await runFx(
-          ["ask", "--json", "--no-save", "Do nothing."],
-          { cwd, env },
-        );
-
-        for (const result of [statusText, statusJsonResult, doctorText, doctorJsonResult]) {
-          expect(result.code).toBe(0);
-          expect(result.stderr).toBe("");
-        }
-        expect(statusText.stdout).toContain(
-          "[status] mcp_config_error=McpConfigInvalidJson\n",
-        );
-        expect(JSON.parse(statusJsonResult.stdout)).toMatchObject({
-          kind: "status",
-          mcp_config_error: "McpConfigInvalidJson",
-        });
-        expect(doctorText.stdout).toContain(
-          "[fail] mcp_config: failed to load ~/.fx/mcp.json: McpConfigInvalidJson\n",
-        );
-        const doctorJson = JSON.parse(doctorJsonResult.stdout);
-        expect(doctorJson.fail_count).toBe(1);
-        expect(
-          doctorJson.checks.filter(
-            (check: { name: string }) => check.name === "mcp_config",
-          ),
-        ).toEqual([
-          {
-            name: "mcp_config",
-            status: "fail",
-            detail: "failed to load ~/.fx/mcp.json: McpConfigInvalidJson",
-          },
-        ]);
-        expect(ask.code).toBe(1);
-        expect(ask.stderr).toBe("");
-        expect(JSON.parse(ask.stdout)).toMatchObject({
-          exit_code: 1,
-          error: "McpConfigInvalidJson",
-        });
-        expect(gateway.requestCount()).toBe(0);
-        expect(snapshotTree(home)).toEqual(before);
-
-        writeFileSync(
-          join(fxDir, "mcp.json"),
-          JSON.stringify({
-            "MCP-Servers": { fixture: { command: "node" } },
-          }) + "\n",
-          { mode: 0o600 },
-        );
-        const warningStatus = await runFx(["status", "--json"], { cwd, env });
-        const warningDoctor = await runFx(["doctor", "--json"], { cwd, env });
-        expect(JSON.parse(warningStatus.stdout)).toMatchObject({
-          mcp_config_warning: {
-            cause: "suspicious_server_key",
-            key: "MCP-Servers",
-            additional_matches: 0,
-          },
-        });
-        expect(
-          JSON.parse(warningDoctor.stdout).checks.find(
-            (check: { name: string }) => check.name === "mcp_config",
-          ),
-        ).toMatchObject({ status: "warn" });
-
-        writeFileSync(join(fxDir, "mcp.json"), '{"mcp":{}}\n', { mode: 0o600 });
-        const validBefore = snapshotTree(home);
-        const validStatus = await runFx(["status", "--json"], { cwd, env });
-        const validDoctor = await runFx(["doctor", "--json"], { cwd, env });
-        expect(validStatus.code).toBe(0);
-        expect(validDoctor.code).toBe(0);
-        expect(JSON.parse(validStatus.stdout)).not.toHaveProperty("mcp_config_error");
-        expect(
-          JSON.parse(validDoctor.stdout).checks.some(
-            (check: { name: string }) => check.name === "mcp_config",
-          ),
-        ).toBe(false);
-        expect(gateway.requestCount()).toBe(0);
-        expect(snapshotTree(home)).toEqual(validBefore);
-      } finally {
-        gateway.stop();
-        rmSync(root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
   test(
     "experimental.codemode_derived_surface is a known settings key",
     async () => {
@@ -1428,36 +1309,6 @@ describe("cli: status", () => {
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("--channel <stable|dev>");
       expect(result.stdout).toContain("Select and remember the release channel");
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx mcp list reports bad arguments as JSON when --json is given",
-    async () => {
-      const home = mkdtempSync(join(tmpdir(), "fx-mcp-list-json-"));
-      try {
-        for (const [args, error] of [
-          [["mcp", "list", "--bogus", "--json"], "unknown flag --bogus"],
-          [["mcp", "list", "--json", "--bogus"], "unknown flag --bogus"],
-          [["mcp", "list", "extra", "--json"], "fx mcp list takes no server name."],
-        ] as const) {
-          const result = await runFx([...args], { env: { HOME: home } });
-          expect(result.code).toBe(2);
-          expect(result.stderr).toBe("");
-          expect(JSON.parse(result.stdout)).toEqual({
-            kind: "mcp_list",
-            error,
-            code: "InvalidLocalSurfaceArgs",
-          });
-        }
-        const text = await runFx(["mcp", "list", "--bogus"], { env: { HOME: home } });
-        expect(text.code).toBe(2);
-        expect(text.stdout).toBe("");
-        expect(text.stderr).toStartWith("fx mcp list: unknown flag --bogus\nusage: fx mcp list");
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
     },
     TIMEOUT,
   );
@@ -5839,137 +5690,6 @@ describe("cli: workspace access", () => {
   );
 });
 
-describe("cli: MCP profile", () => {
-  test("status, doctor, and list start no MCP server, and show connects one", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-cli-mcp-inspect-")));
-    const home = join(root, "home");
-    const workspace = join(root, "workspace");
-    const pidPath = join(root, "mcp.pid");
-    mkdirSync(join(home, ".fx"), { recursive: true, mode: 0o700 });
-    mkdirSync(workspace);
-    writeFileSync(join(home, ".fx", "settings.json"), "{}\n", { mode: 0o600 });
-    writeFileSync(
-      join(home, ".fx", "mcp.json"),
-      JSON.stringify({
-        mcp: {
-          fixture: {
-            type: "local",
-            command: [process.execPath, MODERN_MCP_FIXTURE],
-            environment: { FX_MCP_PID_PATH: pidPath },
-          },
-        },
-      }),
-      { mode: 0o600 },
-    );
-    const env = { HOME: home, ...NO_GATEWAY_AUTH };
-    try {
-      const status = await runFx(["status", "--json"], { cwd: workspace, env });
-      expect(status.code).toBe(0);
-      expect(JSON.parse(status.stdout.trim()).mcp).toMatchObject({
-        connection_check: "not_checked",
-        servers: [{
-          name: "fixture",
-          source: "profile",
-          connection: "not_checked",
-          authentication: "not_checked",
-        }],
-      });
-      expect(existsSync(pidPath)).toBe(false);
-
-      const doctor = await runFx(["doctor", "--json"], { cwd: workspace, env });
-      expect(doctor.code).toBe(0);
-      expect(JSON.parse(doctor.stdout.trim()).mcp.connection_check).toBe(
-        "not_checked",
-      );
-      expect(existsSync(pidPath)).toBe(false);
-
-      const listed = await runFx(["mcp", "list"], { cwd: workspace, env });
-      expect(listed.code).toBe(0);
-      expect(listed.stdout).toMatch(/fixture +~\/\.fx\/mcp\.json +stdio +not started/);
-      expect(existsSync(pidPath)).toBe(false);
-
-      const shown = await runFx(
-        ["mcp", "show", "fixture"],
-        { cwd: workspace, env, timeoutMs: TIMEOUT },
-      );
-      expect(shown.code).toBe(0);
-      expect(shown.stderr).toBe("");
-      expect(shown.stdout).toContain("ready, 1 tool");
-      expect(existsSync(pidPath)).toBe(true);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  test("add refuses a profile with both mcp and mcpServers and leaves it as it was", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-cli-mcp-keys-")));
-    const home = join(root, "home");
-    const profilePath = join(home, ".fx", "mcp.json");
-    mkdirSync(join(home, ".fx"), { recursive: true, mode: 0o700 });
-    const both = JSON.stringify({
-      mcp: { alpha: { command: "alpha-server" } },
-      mcpServers: { beta: { command: "beta-server" } },
-    });
-    writeFileSync(profilePath, both, { mode: 0o600 });
-    try {
-      const refused = await runFx(
-        ["mcp", "add", "gamma", "--", "gamma-server"],
-        { env: { HOME: home, ...NO_GATEWAY_AUTH } },
-      );
-      expect(refused.code).toBe(1);
-      expect(refused.stderr).toBe(
-          "Couldn't add gamma to ~/.fx/mcp.json: the file has both \"mcp\" and \"mcpServers\"; merge them into one.\n",
-      );
-      expect(readFileSync(profilePath, "utf8")).toBe(both);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("concurrent adds of different names keep both", async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-cli-mcp-race-")));
-    const home = join(root, "home");
-    mkdirSync(home, { recursive: true });
-    try {
-      const [first, second] = await Promise.all([
-        runFx(["mcp", "add", "first", "--", "first-server"], {
-          env: { HOME: home, ...NO_GATEWAY_AUTH },
-        }),
-        runFx(["mcp", "add", "second", "--", "second-server"], {
-          env: { HOME: home, ...NO_GATEWAY_AUTH },
-        }),
-      ]);
-      expect(first.code).toBe(0);
-      expect(second.code).toBe(0);
-      const profile = JSON.parse(
-        readFileSync(join(home, ".fx", "mcp.json"), "utf8"),
-      );
-      expect(Object.keys(profile.mcpServers).sort()).toEqual(["first", "second"]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("add fails precisely without HOME and on a flag it doesn't have", async () => {
-    const missingHome = await runFx(["mcp", "add", "fixture", "--", "node"], {
-      env: { HOME: undefined, ...NO_GATEWAY_AUTH },
-    });
-    expect(missingHome.code).toBe(1);
-    expect(missingHome.stderr).toBe("fx mcp: HOME isn't set\n");
-
-    const flagged = await runFx(
-      ["mcp", "add", "--transport", "sse", "fixture", "https://example.test"],
-      { env: { HOME: tmpdir(), ...NO_GATEWAY_AUTH } },
-    );
-    expect(flagged.code).toBe(2);
-    expect(flagged.stderr).toStartWith("fx mcp add: unknown flag --transport\nusage: fx mcp add");
-  });
-});
-
-function shellAvailable(shell: string): boolean {
-  return spawnSync("sh", ["-c", `command -v ${shell}`]).status === 0;
-}
-
 describe("cli: completion", () => {
   // The words on the command line, the last one under the cursor, and what
   // Tab offers there.
@@ -5981,8 +5701,6 @@ describe("cli: completion", () => {
     [["fx", "config", "get", "theme", ""], ""],
     [["fx", "ask", "--permission-mode", ""], "ask auto full-access"],
     [["fx", "--model", "gpt-5", "ask", "--permission-m"], "--permission-mode"],
-    [["fx", "mcp", ""], "list show add remove login logout approve reject call"],
-    [["fx", "mcp", "add", "--g"], "--global"],
     [["fx", "usage", "--period", ""], "today 7d month"],
     [["fx", "login", ""], "vercel"],
     [["fx", "completion", ""], "bash zsh fish"],

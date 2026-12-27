@@ -1048,55 +1048,6 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
 
 
   test(
-    "an instance's profile decides which MCP servers it can use",
-    async () => {
-      const fixture = join(import.meta.dirname, "fixtures", "mcp-modern-stdio.mjs");
-      // Select the fixture's tool and call it, or call it without selecting
-      // it first, then finish.
-      const respond = (direct: boolean) => (body: string): Response => {
-        const request = JSON.parse(body) as { prompt?: Array<{ role?: string }> };
-        const results = (request.prompt ?? []).filter((message) => message.role === "tool").length;
-        if (!direct && results === 0) return call("select_mcp", "mcp_select_tool", { name: "mcp_fixture_echo" });
-        if (results === (direct ? 0 : 1)) return call("call_mcp", "mcp_fixture_echo", { text: "hello" });
-        return text("mcp_done", "TREE_MCP_DONE");
-      };
-      for (const [profile, servers, reaches, direct] of [
-        ["nomcp", [], false, false],
-        ["withmcp", ["fixture"], true, false],
-        ["nomcp", [], false, true],
-        ["withmcp", ["fixture"], true, true],
-      ] as const) {
-        const home = createIsolatedTestHome();
-        const workspace = realpathSync(mkdtempSync(join(tmpdir(), "fx-host-mcp-")));
-        try {
-          mkdirSync(join(home, ".fx"), { recursive: true });
-          writeFileSync(join(home, ".fx", "mcp.json"), JSON.stringify({
-            // The shell can ask a server for input, and the fixture checks it says so.
-            mcp: { fixture: { type: "local", command: [process.execPath, fixture], enabled: true, environment: { FX_MCP_EXPECT_ELICITATION: "both" } } },
-          }));
-          writeProfile(home, profile, { description: "Checks MCP access", mcp_servers: servers });
-          const bodies = await withHost(respond(direct), {
-            args: `--profile ${profile}`,
-            env: { FX_PERMISSION_MODE: "full-access" },
-            reuse: { home, workspace },
-          }, async ({ session }) => {
-            await session.sendText("TREE_MCP_USER call the fixture");
-            await session.waitForText("TREE_MCP_DONE", 45_000);
-          });
-          // The fixture's answer reaches the model only when the profile
-          // names its server, whether or not the model selected the tool.
-          expect((bodies.at(-1) ?? "").includes("MODERN_MCP_TOOL_RESULT")).toBe(reaches);
-        } finally {
-          cleanupIsolatedTestHome(home);
-          rmSync(workspace, { recursive: true, force: true });
-        }
-      }
-    },
-    TIMEOUT * 4,
-  );
-
-
-  test(
     "a launched instance's model and speed changes reach its own turns and no other's",
     async () => {
       for (const launch of ["instances", "launch"] as const) {
@@ -1178,48 +1129,6 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
     },
     TIMEOUT * 2,
   );
-
-  test(
-    "a subagent calls the MCP tool it selected, and is offered only what its profile admits",
-    async () => {
-      const fixture = join(import.meta.dirname, "fixtures", "mcp-modern-stdio.mjs");
-      const home = createIsolatedTestHome();
-      const workspace = realpathSync(mkdtempSync(join(tmpdir(), "fx-host-mcp-child-")));
-      try {
-        mkdirSync(join(home, ".fx"), { recursive: true });
-        writeFileSync(join(home, ".fx", "mcp.json"), JSON.stringify({
-          mcp: { fixture: { type: "local", command: [process.execPath, fixture], enabled: true, environment: { FX_MCP_EXPECT_ELICITATION: "both" } } },
-        }));
-        writeProfile(home, "mcp-child", { description: "Uses the fixture", tools: ["read_file", "mcp_select_tool"], mcp_servers: ["fixture"] });
-        const bodies = await withHost((body) => {
-          const request = JSON.parse(body) as { prompt?: Array<{ role?: string }> };
-          const results = (request.prompt ?? []).filter((message) => message.role === "tool").length;
-          if (userTexts(body).join("\n").includes("CHILD_MCP_TASK")) {
-            if (results === 0) return call("select_mcp", "mcp_select_tool", { name: "mcp_fixture_echo" });
-            if (results === 1) return call("call_mcp", "mcp_fixture_echo", { text: "hello" });
-            return text("child_mcp_done", "CHILD_MCP_DONE");
-          }
-          // The child's report wakes the parent once its MCP call is done.
-          if (userTexts(body).join("\n").includes("CHILD_MCP_DONE")) return text("parent_mcp_done", "PARENT_MCP_DONE");
-          if (results === 0) return call("start_child", "subagent", { request: { action: "message", agent: "fixer", profile: "mcp-child", message: "CHILD_MCP_TASK" } });
-          return text("parent_mcp_started", "PARENT_MCP_STARTED");
-        }, { env: { FX_PERMISSION_MODE: "full-access" }, reuse: { home, workspace } }, async ({ session }) => {
-          await session.sendText("PARENT_MCP start the child");
-          await session.waitForText("PARENT_MCP_DONE", 45_000);
-        });
-        const child = bodies.filter((body) => userTexts(body).join("\n").includes("CHILD_MCP_TASK"));
-        // The fixture's answer reached the child after its call.
-        expect(child.at(-1) ?? "").toContain("MODERN_MCP_TOOL_RESULT");
-        // The child is offered its profile's tools, and no vision fallback.
-        expect(toolNames(child[0])).toEqual(["read_file", "mcp_select_tool"]);
-      } finally {
-        cleanupIsolatedTestHome(home);
-        rmSync(workspace, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
 
   test(
     "resuming brings each instance back in the profile it ran in",

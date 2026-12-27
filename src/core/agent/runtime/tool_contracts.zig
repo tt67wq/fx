@@ -176,7 +176,7 @@ pub const ToolExecutionRequest = struct {
     current_turn_messages: []const ChatMessage = &.{},
     session_grants: []const PermissionGrant,
     live_authority: ?LiveToolAuthority = null,
-    advertised_dynamic_tool_names: []const []const u8,
+    advertised_dynamic_tool_names: []const []const u8 = &.{},
     max_tool_result_bytes: usize,
     /// The owning agent loop already ran its policy-neutral idempotency and
     /// availability classifiers for this exact effective call.

@@ -12,7 +12,7 @@
 - 验证永远用 `./zig-out/bin/fx`，不用 PATH 上的 fx。宣布完成前必须亲手跑二进制走过改动路径（AGENTS.md 五道门）。
 
 ## 结构速查
-- `src/main.zig` 组合根；`src/core/` 状态与契约；`src/tools/` 工具实现；`src/builtins/` 命令/工具规格；`src/gateway/` 传输；`src/ui/` 渲染；`src/mcp/` MCP 引擎。
+- `src/main.zig` 组合根；`src/core/` 状态与契约；`src/tools/` 工具实现；`src/builtins/` 命令/工具规格；`src/gateway/` 传输；`src/ui/` 渲染。
 - 四个 CI 强制边界：agents / compactor / indexer / recovery，外部只 import 各自前门文件。
 - 一次对话主路径：ui/event_loop → core/app/app_agent_runtime.zig:1217 → core/agent/runtime/orchestrator.zig processAgentPrompt → gateway_step.streamModelCompletion → tooling/tool_runtime.executeToolCallAuthorized → tool_dispatch.dispatchToolCall → tools/*。
 

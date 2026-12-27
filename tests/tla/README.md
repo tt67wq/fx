@@ -1,6 +1,6 @@
 # TLA+ models
 
-TLA+ specifications for fx, checked with TLC, together with the scripts and Bun drivers that check them. CI runs the MCP and transcript window models on `main` and on pull requests that change the code they cover, as `scripts/detect-ci-need.sh` decides; the `fx mcp call` model on `main` and on pull requests labeled `ci:tla-mcp-call`; and the recovery and agent_runtime models, each with its driver, on every pull request. Run the others when you change the behavior they describe.
+TLA+ specifications for fx, checked with TLC, together with the scripts and Bun drivers that check them. CI runs the transcript window model on `main` and on pull requests that change the code it covers, as `scripts/detect-ci-need.sh` decides, and the recovery and agent_runtime models, each with its driver, on every pull request. Run the others when you change the behavior they describe.
 
 | Folder | What it models | Checker |
 |---|---|---|
@@ -10,9 +10,6 @@ TLA+ specifications for fx, checked with TLC, together with the scripts and Bun 
 | `fuzzy_match/` | The one engine every menu and picker uses to match typed text (`src/core/shared/fuzzy_match.zig`): the exact, prefix, substring, word, and fuzzy tiers, name and text fields, UTF-8 characters, that typing more never shows more, that a long query matches only as typed, and the ranked and filtered listings menus build from it. `design/` holds the goal and context the checks trace to, `cases/edge.json` the hand-worked edge table, and `mutations.json` the planted bugs. | `fuzzy_match/check.sh`, which runs `bun run verify`: TLC on every config, every planted bug in the spec, the oracle, and the engine, the edge table, the engine against the model and a TypeScript oracle that TLC checks, the stress budgets, and the built binary's Models and skills menus checked by TLC |
 | `image_route/` | How images reach the model on each request (`src/core/images/image_route.zig`): whether the catalog's `vision` tag makes image input native, the user-image route and vision tool mode, tool images and images from earlier turns attached or withheld with a notice, only images attached this turn failing a request, one capability request and one catalog-down notice per turn, and crashes, duplicate requests, and lost or stale replies. `design/` holds the goal, vision, context, and design the checks trace to, and `mutations.json` the planted bugs. | `image_route/check.sh`, which runs `bun run verify`: TLC, every graph edge replayed against the real core, code traces checked by TLC, `fx ask` turns of the built `zig-out/bin/fx` checked by TLC (`spec/BinaryImageRoute.tla`), every planted bug, and `design/DESIGN.md` traceability |
 | `indexer/` | When a scanned root's listing may be reused, merging parallel grep results, the file picker's loading row, and listing snapshots (`src/core/indexer/`). | `indexer/check.sh` |
-| `mcp/` | The MCP engine (`src/mcp/`): wire format, requests, stdio, version detection, the tool catalog, both HTTP transports, input-required rounds, authorization, subscriptions, elicitation, and the engine. `rules.md` lists the MCP specification rules the models cite by ID. | `mcp/check.sh`, then the drivers in `drivers/mcp/` |
-| `mcp_host/` | fx's MCP host (`src/core/mcp_host/`): host lifecycle, saved credentials, logins shared between processes, logins beside processes that run an older build (`MixedBuilds.tla`), sign-in, elicitation routing, and calls held for the URLs a server asks the user to open. | `mcp_host/check.sh`, `bun test drivers/mcp_host/` |
-| `mcp_call/` | The `fx mcp call` bridge core (`src/core/mcp_host/mcp_call.zig`): how a session admits MCP calls from its shell commands by token, keeps the permission check ahead of each call, runs each call at most once, replies once, lets work go when a client, subagent, or session ends, and logs every result it drops. The shell around the core has not landed. `design/` holds the goal, vision, context, design, ledger, and finish list the checks trace to, and `mutations.json` the planted bugs. | `mcp_call/check.sh`, which runs `bun run verify`: TLC, the core's tests, every distinct graph transition replayed against the real core, code traces checked by TLC, every planted bug, and `design/DESIGN.md` traceability |
 | `prompt_context/` | How fx lays out a model request (`src/core/agent/runtime/prompt_context.zig`, `orchestrator.zig` `appendStablePromptContext`) and how Anthropic models and OpenAI GPT-5.6 and later reuse it through AI Gateway: the two stable cache markers in each provider's syntax, the provider's own automatic or implicit breakpoints, the four-marker limit, which sessions, worktrees and repositories read which prefix, and what mid-session changes (rules delivered from a subfolder `AGENTS.md`, a named skill, a branch switch) cost the cached conversation. | `prompt_context/check.sh`, `bun test drivers/prompt_context/` |
 | `recovery/` | Recovery for one model request (`src/core/recovery/`): retry waits, the crash-loop guard, resuming after a closed window, the status line, and the save that goes with every send. Eight planted mutations, each a bug fx has had or a promise of the API, must each be caught by its named rule. `RecoveryTimed.tla` puts the model on a one-second clock: no wait passes the 30-second cap, a waiting countdown changes every second, a resend's retry status gives way to the thinking row within the hand-off time, and on a healthy world a request ends within one capped wait and one send. Its three planted bugs must each be caught. `Resume.tla` models the app around the module across process exits: the record each send saves in its turn, closing on SIGHUP and SIGTERM, and a launch that resumes the request a kill, a crash, or a close left unfinished, or asks first after two crashes or a day. Its eight planted bugs must each be caught by their named rule, and `resume-today.cfg` shows fx before it stranding the request. | `recovery/check.sh` and `bun tests/tla/drivers/recovery/driver.ts`, then `bun tests/tla/drivers/resume/driver.ts` on request |
 | `session/` | The session the interactive app has open across launches, prompts, `/new`, `/clear`, `/resume`, `/fork`, quitting and crashes, and what `/status` and the exit line say about it (`ShellSession.tla`, `src/core/session/`, D90). How an agent turn streams into the session log and commits, and how each tool result keeps the time it was made, so an unchanged rebuild of the turn encodes the same bytes, through results that lost their stamp, compaction, recovery from a checkpoint, and faults (`TurnStream.tla`, `src/core/session/session_adapter.zig`, `src/core/agent/runtime/tool_batch.zig`). | `session/check.sh`, then `bun test ./tests/tla/drivers/session/`, which runs the real binary along both models and has TLC check every run. `stream.test.ts` runs `fx ask` turns against a local gateway fixture, compacting ones included; `FX_TLA_WALKS`, `FX_TLA_WALK_STEPS` and `FX_TLA_SEED` set its random walks, `FX_TLA_STRESS_STEPS` its long turn, and `FX_TLA_BASE_BIN` adds the long and compacting turns on another binary for comparison |
@@ -35,7 +32,7 @@ curl -fL -o ~/.local/share/tla/tla2tools.jar \
   https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
 ```
 
-Set `TLA2TOOLS_JAR` to use a jar in another location. The scripts look for Java in `JAVA_HOME`, then in Homebrew's OpenJDK, then on `PATH`. The `mcp/` and `session_manager/` runners also need Python 3.
+Set `TLA2TOOLS_JAR` to use a jar in another location. The scripts look for Java in `JAVA_HOME`, then in Homebrew's OpenJDK, then on `PATH`. The `session_manager/` runner also needs Python 3.
 
 The drivers need Bun. Most of them also run the binary that `zig build` puts in `zig-out/bin/fx`, and the terminal ones need tmux. They take these settings from the environment:
 
@@ -46,19 +43,9 @@ The drivers need Bun. Most of them also run the binary that `zig build` puts in 
 | `FX_TLA_OUT` | a folder under the system temp folder | Where traces, TLC logs, and reports go |
 | `FX_SOUND` | `0` in every driver | Keep it at `0`; sound playback can overload a machine during a run |
 
-## MCP in CI
-
-CI's `TLA+ MCP models and drivers` job runs each engine model's smoke config (`mcp/run.py check`), `mcp_host/check.sh`, and both MCP drivers, on `main` and on pull requests that change MCP code, these models, their drivers, or the files the drivers load. The engine models' planted bugs (`mcp/check.sh`) run only by hand: they measure the checks, not the code.
-
-`.github/workflows/tla-mcp-call.yml` runs `mcp_call/check.sh`, planted bugs included, on every push to `main` and on pull requests labeled `ci:tla-mcp-call`.
-
 ## Transcript window in CI
 
 CI's `TLA+ transcript window model` job runs `transcript_window/check.sh --ci` on `main` and on pull requests that change the window's code, its model, its drivers, or the driver code they share. `--ci` leaves out the planted bugs and the run of a built fx along the model, which run only by hand with `transcript_window/check.sh`.
-
-## MCP models without a driver here
-
-The engine models of the two HTTP transports, input-required rounds, authorization, subscriptions, and elicitation are model-checked only. Their traces came from a conformance adapter that is not part of fx. The `drivers/mcp_host/` sign-in tests drive real fx over HTTP against the fake server in `drivers/mcp/fakes/`.
 
 The `cli/` and `shell_command/` tests also check a proposed design. Those checks run only with `FX_TLA_PROPOSED=1`, and they fail until fx implements the design.
 
@@ -75,10 +62,6 @@ tests/tla/session_manager/trace/selftest.sh             # the trace validator mu
 tests/tla/session_manager/rollout/run.py check          # the rollout models; mutate for their planted bugs
 tests/tla/indexer/check.sh                              # every config and its expected verdict
 tests/tla/cli/check.sh                                  # likewise for cli/, shell_command/, terminal/, usage/
-tests/tla/mcp/check.sh                                  # every MCP engine model and planted bug
-tests/tla/mcp_host/check.sh                             # every MCP host model, planted bug, and finding
-bun tests/tla/drivers/mcp/driver.ts                      # src/mcp/ along the MCP engine models
-bun test ./tests/tla/drivers/mcp_host/                  # fx's MCP host along its models; FX_BIN picks the binary
 tests/tla/recovery/check.sh                             # the recovery model and its planted bugs
 bun tests/tla/drivers/recovery/driver.ts --self-check   # recovery.zig along Recovery.tla, and three planted module bugs
 bun tests/tla/drivers/resume/driver.ts --walks 5 --self-check   # the TUI along Resume.tla; drop --walks for every walk

@@ -894,10 +894,10 @@ test "built-in tools register exact active local order" {
         "web_fetch",
         "web_search",
         "shell",
-            "skill",
+        "skill",
         "install_skill",
         "subagent",
-            "ask_user_question",
+        "ask_user_question",
         "vision",
         "read_tool_result",
     };

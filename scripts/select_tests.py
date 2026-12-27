@@ -43,7 +43,7 @@ def plan(paths: list[str], exists=None) -> Plan:
         return Plan("empty", [], "no src/*.zig changes")
     if len(paths) > 3:
         return Plan("full", [], "more than 3 changed files")
-    # Top-level module directory = first level under src/ (core, mcp, ui, gateway).
+    # Top-level module directory = first level under src/ (core, ui, gateway).
     modules = {p.split("/")[1] for p in zig}
     if len(modules) >= 2:
         return Plan("full", [], "changes span 2+ top-level modules")

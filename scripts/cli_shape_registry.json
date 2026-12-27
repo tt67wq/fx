@@ -53,14 +53,6 @@
       "job": "setting-override",
       "stability": "stable"
     },
-    "FX_MCP_CALL_SOCKET": {
-      "job": "internal",
-      "stability": "internal"
-    },
-    "FX_MCP_CALL_TOKEN": {
-      "job": "internal",
-      "stability": "internal"
-    },
     "FX_MODEL": {
       "job": "setting-override",
       "stability": "stable"
@@ -248,7 +240,6 @@
   },
   "not_env": {
     "FX_AI_GATEWAY_API_KEY": "Keychain service name for the AI Gateway API key, not an env var",
-    "FX_MCP_OAUTH_CREDENTIALS_V3": "Keychain service name for MCP OAuth credentials, not an env var",
     "FX_OAUTH_SESSION_V1": "Keychain service name for the fx OAuth session, not an env var",
     "FX_PARITY_LOG": "Set for the fake shell in a unit test; fx never reads it",
     "FX_TEST_AI_GATEWAY_API_KEY": "Keychain service name used by keychain tests, not an env var"
@@ -260,7 +251,6 @@
     "COLORTERM",
     "COLUMNS",
     "COMSPEC",
-    "DISPLAY",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_NOSYSTEM",
     "GIT_CONFIG_SYSTEM",
@@ -271,18 +261,14 @@
     "NO_COLOR",
     "PATH",
     "SHELL",
-    "SSH_CONNECTION",
     "TERM",
     "TERM_PROGRAM",
     "TMPDIR",
     "TMUX",
     "TMUX_PANE",
-    "TYPESAFE_API_KEY",
-    "TYPESAFE_BASE_URL",
     "USER",
     "USERPROFILE",
     "VERCEL_OIDC_TOKEN",
-    "WAYLAND_DISPLAY",
     "XDG_CONFIG_HOME",
     "ZDOTDIR"
   ],

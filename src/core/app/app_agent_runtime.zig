@@ -235,7 +235,6 @@ pub fn Runtime(comptime App: type) type {
             return if (run.inFlight()) null else run.admission.permission_mode;
         }
 
-
         fn resolveChildLiveToolAction(
             raw: *anyopaque,
             alloc: Allocator,
@@ -689,7 +688,6 @@ pub fn Runtime(comptime App: type) type {
             return tool_runtime.validateToolCall(toolContext(app, agent, ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, gateway_retry_count, gateway_chat_url), arena, call);
         }
 
-
         pub fn checkToolAvailability(
             app: *App,
             agent: *AppAgent,
@@ -805,7 +803,6 @@ pub fn Runtime(comptime App: type) type {
                 .project_context = modelVisibleProjectContext(app, agent),
             }, arena, messages);
         }
-
 
         pub fn appendTransientRuntimeContextMessage(
             app: *App,
@@ -1546,8 +1543,6 @@ fn presentationLabel(presentation: tool_dispatch.CallPresentation, state: ToolAc
     };
 }
 
-
-
 const test_ignored_list_entries = [_][]const u8{ ".git", "zig-out" };
 const test_gateway_chat_url = "https://gateway.test/chat";
 const test_tools = [_]tool_dispatch.Tool{
@@ -1788,7 +1783,6 @@ const FakeApp = struct {
         return self.context_registry;
     }
 
-
     fn promptPolicy(_: *const FakeApp, _: anytype) prompt_policy_contract.Policy {
         return test_prompt_policy;
     }
@@ -1809,8 +1803,6 @@ const FakeApp = struct {
         self.agent().change_tracker.deinit(self.alloc);
         self.lifecycle_runtime.deinit();
     }
-
-
 
     fn subagentToolContextForAdmission(
         self: *FakeApp,
@@ -1889,7 +1881,7 @@ const FakeApp = struct {
     }
 
     pub fn requestToolPermissionSync(self: *FakeApp, arena: Allocator, call: ToolCall, permission_mode: PermissionMode, local_grants: []const PermissionGrant) !command_admission.PermissionOutcome {
-        return Runtime(FakeApp).requestToolPermissionSync(self, self.agent(), arena, call, "", permission_mode, local_grants, null, null, &.{}, null, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
+        return Runtime(FakeApp).requestToolPermissionSync(self, self.agent(), arena, call, "", permission_mode, local_grants, null, null, &.{}, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
     }
 
     pub fn requestToolPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {

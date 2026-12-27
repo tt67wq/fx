@@ -245,51 +245,6 @@
       "test_file": "vision-route-fake-gateway.test.ts"
     },
     {
-      "name": "e2e-mcp-http",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./mcp-http.test.ts"
-      ],
-      "test_file": "mcp-http.test.ts"
-    },
-    {
-      "name": "e2e-mcp-legacy-remote",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./mcp-legacy-remote.test.ts"
-      ],
-      "test_file": "mcp-legacy-remote.test.ts"
-    },
-    {
-      "name": "e2e-mcp-stdio",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./mcp-stdio.test.ts"
-      ],
-      "test_file": "mcp-stdio.test.ts"
-    },
-    {
-      "name": "e2e-mcp-auth",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./mcp-auth.test.ts"
-      ],
-      "test_file": "mcp-auth.test.ts",
-      "allow_keychain": true
-    },
-    {
       "name": "e2e-session-recovery",
       "argv": [
         "bun",
@@ -492,17 +447,6 @@
       ],
       "test_file": "oauth-keychain-migration.test.ts",
       "allow_keychain": true
-    },
-    {
-      "name": "verify-mcp-verbs",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./mcp-verbs.test.ts"
-      ],
-      "test_file": "mcp-verbs.test.ts"
     },
     {
       "name": "verify-tui-auth-source-selection",
@@ -839,17 +783,6 @@
       ],
       "test_file": "codemode-engine.test.ts",
       "requires_tmux": false
-    },
-    {
-      "name": "verify-mcp-mrtr",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./mcp-mrtr.test.ts"
-      ],
-      "test_file": "mcp-mrtr.test.ts"
     },
     {
       "name": "verify-tui-thinking-display",

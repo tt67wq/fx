@@ -589,7 +589,6 @@ const test_entry_context_registry = context_contract.Registry{ .default_provider
     .append_transient_fn = appendNoopTransientContextForTest,
 } };
 
-
 fn testConfig() Config {
     return .{
         .version = "0.2.10",

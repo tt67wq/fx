@@ -2570,7 +2570,6 @@ fn prepareAvailabilityTerminal(
     };
 }
 
-
 fn containsString(items: []const []const u8, item: []const u8) bool {
     for (items) |candidate| {
         if (std.mem.eql(u8, candidate, item)) return true;

@@ -391,8 +391,10 @@ pub fn executeToolCallAuthorized(
         execution_ctx.permission_grants = authority.grants;
         execution_ctx.session_grants = authority.grants;
         execution_ctx.permission_rules = authority.rules;
+        execution_ctx.advertised_dynamic_tool_names = authority.integrations;
     } else {
         execution_ctx.session_grants = request.session_grants;
+        execution_ctx.advertised_dynamic_tool_names = request.advertised_dynamic_tool_names;
     }
     execution_ctx.max_tool_result_bytes = request.max_tool_result_bytes;
     execution_ctx.current_turn_messages = request.current_turn_messages;
@@ -591,6 +593,7 @@ pub fn executeToolCall(
         .authority = .ordinary,
         .current_turn_messages = ctx.current_turn_messages,
         .session_grants = ctx.session_grants,
+        .advertised_dynamic_tool_names = ctx.advertised_dynamic_tool_names,
         .max_tool_result_bytes = ctx.max_tool_result_bytes,
     });
 }

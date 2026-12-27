@@ -1204,7 +1204,6 @@ fn selectOutputMode(quiet: bool, json: bool, stdout_is_tty: bool, no_color: bool
     return if (no_color) .terminal_no_color else .terminal;
 }
 
-
 fn checkHeadlessCancellation(deps: RunDeps) !void {
     if (comptime supports_headless_interrupt) {
         if (deps.install_headless_interrupt and
@@ -2272,8 +2271,6 @@ fn appendStaticContext(raw_ctx: *anyopaque, arena: Allocator, messages: *std.Arr
     }, arena, messages);
 }
 
-
-
 fn validateToolCall(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall) !agent_runtime.ToolCallValidationResult {
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
     if (try ctx.cfg.mode_registry.toolPolicyDeniedJson(arena, ctx.deps.tool_set, ctx.mode_id, call.name)) |reason| {
@@ -2590,9 +2587,6 @@ fn describeToolActionDenied(raw_ctx: *anyopaque, arena: Allocator, call: ToolCal
     });
     return arena.print("{s}: {s}", .{ label, action });
 }
-
-
-
 
 fn permissionTargetForCall(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, advertised_dynamic_tool_names: []const []const u8) ![]const u8 {
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
@@ -5442,7 +5436,6 @@ const test_startup_cancellation_context_registry = context_contract.Registry{ .d
     .append_static_fn = testNoStaticContext,
     .append_transient_fn = testNoTransientContext,
 } };
-
 
 fn testProcessQueuedPromptAfterStartupCancellation(
     agent: *agent_runtime.Agent,

@@ -13,7 +13,6 @@ Pick the lowest layer that proves the behavior, and extend the closest existing 
 | A parser, policy, reducer, formatter, or state transition | An inline `test` block in the owning `src/` file |
 | Terminal cells, wrapping, cursor, scroll, or resize | `src/ui/resize_tests.zig` or a VT test in the owning UI file |
 | CLI or TUI behavior of the built binary | A root `tests/e2e/*.test.ts` file; terminal flows use `tui-*.test.ts` |
-| fx against the official MCP client conformance suite | `tests/e2e/conformance/`, an isolated npm project |
 | Evidence tooling for terminal rendering bugs | `tests/e2e/render-lab/` |
 | Task quality or tool choice with real models | `tests/evals/` |
 | Saved inputs for a fuzz test | `tests/fuzz/corpus/<target>/`, with the target listed in `tests/fuzz/targets.json` |
@@ -27,8 +26,7 @@ tests/
 ├── e2e/                   deterministic runtime tests, run on every pull request
 │   ├── *.test.ts          one file per feature area, all at this level
 │   ├── *.ts               shared helpers, such as tmux-helpers.ts and tui-render-assertions.ts
-│   ├── fixtures/          fake servers, MCP servers, and recorded captures
-│   ├── conformance/       MCP conformance package, run with npm
+│   ├── fixtures/          fake servers and recorded captures
 │   └── render-lab/        rendering evidence tool
 ├── evals/                 model-backed evals, run only on request
 ├── fixtures/
@@ -39,7 +37,6 @@ tests/
 │   └── corpus/<target>/   saved inputs that zig build test replays; CONTRIBUTING.md explains them
 └── tla/                   TLA+ models, their checkers, and their Bun drivers
     ├── session_manager/   one folder per model area, named after the module it describes,
-    ├── mcp/               each with a check.sh; tla/README.md lists them all
     ├── ...
     ├── lib/               tlc.sh, tlc.py, and run-tlc.sh: find TLC and run configs with their verdicts
     └── drivers/           Bun drivers that run real code and have TLC check each run
@@ -84,11 +81,11 @@ python3 -m scripts.pgso.corpus --manifest scripts/pgso/corpus.json --list   # fr
 
 Every TLA+ spec, its TLC checker, the Bun drivers that walk code along a spec, and the design record a spec checks live in `tests/tla/`, and nowhere else. `tests/tla/README.md` lists the requirements and commands.
 
-- Name a model's folder after the module it describes: `session_manager/` for `src/core/session_manager/` and `mcp_host/` for `src/core/mcp_host/`.
+- Name a model's folder after the module it describes: `session_manager/` for `src/core/session_manager/` and `recovery/` for `src/core/recovery/`.
 - Give each folder a `check.sh` that runs every config and exits non-zero when one misses its expected verdict. Configs that must fail, such as witnesses and planted mutations, are part of that contract, so encode their verdicts in `check.sh`. Source `../lib/tlc.sh` and list each config with its verdict for `tlc_verdicts`, rather than finding TLC yourself. A Python checker gets Java and the jar from `toolchain()` in `lib/tlc.py`.
 - Put Bun drivers in `tests/tla/drivers/<area>/`. They run the code under test, from `zig-out/bin/fx` or by relative import, and have TLC check each run. Use `drivers/lib/tlc.ts` to run TLC and `drivers/lib/context.ts` for the binary, the output folder, and the `tests/e2e/` helpers. Every fx process a driver starts sets `FX_SOUND=0`. Generated output goes to the temp folder or is ignored by git.
-- A model of code that has not landed says so at the top, and the drivers that need that code run only behind an explicit flag, such as `--next` or `FX_TLA_NEXT_MCP=1`. `tests/tla/README.md` lists them. Remove the flag in the change that lands the code.
-- When a change alters behavior that a spec models, update the spec in the same change and run its checker. CI runs the `mcp/` and `mcp_host/` models and their drivers on `main` and on pull requests that change the code they cover (`scripts/detect-ci-need.sh`), the `mcp_call/` model on `main` and on pull requests labeled `ci:tla-mcp-call`, and the `recovery/` and `agent_runtime/` models and their drivers on every pull request; run the others yourself.
+- A model of code that has not landed says so at the top, and the drivers that need that code run only behind an explicit flag, such as `--next` or `FX_TLA_PROPOSED=1`. `tests/tla/README.md` lists them. Remove the flag in the change that lands the code.
+- When a change alters behavior that a spec models, update the spec in the same change and run its checker. CI runs the transcript window model on `main` and on pull requests that change the code it covers.
 - A new model, checker, or driver gets a row in `tests/tla/README.md`.
 
 ## Cite tests and specs from `src/`

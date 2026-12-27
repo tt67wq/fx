@@ -1763,7 +1763,6 @@ fn applyPermissionMutationToRoot(
     return applyPermissionPatch(arena, target, mutation.patch);
 }
 
-
 fn workspaceObject(
     arena: Allocator,
     root: *std.json.Value,

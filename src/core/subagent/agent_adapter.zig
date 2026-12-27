@@ -716,7 +716,6 @@ fn appendStaticContext(raw: *anyopaque, arena: Allocator, messages: *std.ArrayLi
     }, arena, messages);
 }
 
-
 test "subagent inherits model capabilities" {
     const ResolverFixture = struct {
         fn resolve(

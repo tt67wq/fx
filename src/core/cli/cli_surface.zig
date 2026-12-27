@@ -2446,7 +2446,7 @@ fn statusSnapshotFromStartup(startup: app_lifecycle.StartupStatus) output_contra
         .channel = .stable,
         .version = "",
         .revision = "",
-    }, .clear);
+    });
 }
 
 fn statusSnapshotFromStartupWithBuild(
@@ -2526,7 +2526,6 @@ fn writeTopLevelUsage(command_catalog: CommandCatalog, deps: RunDeps, kind: TopL
     try writeStderr(deps, command_specs.topLevelUsage(command_catalog, kind));
     try writeStderr(deps, "\n");
 }
-
 
 fn writeUsageOrJsonError(
     alloc: Allocator,

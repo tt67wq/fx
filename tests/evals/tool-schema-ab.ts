@@ -393,39 +393,6 @@ const RELEASE_NOTES_SKILL =
   "# Release notes\n\nStart the notes with the line `RELEASE-NOTES v2`. Then follow the format in `template.md` from this skill exactly.\n";
 const RELEASE_NOTES_TEMPLATE = "# Template\n\nAfter the first line, write a `### Highlights` heading and one bullet per change.\n";
 
-const TRACKER_MCP = `
-import { appendFileSync } from "node:fs";
-const log = process.env.TRACKER_LOG;
-const tools = [
-  { name: "create_ticket", description: "Create a ticket in the team tracker.", inputSchema: { type: "object", properties: { title: { type: "string" }, priority: { type: "string", enum: ["low", "medium", "high"] } }, required: ["title"] } },
-  { name: "close_ticket", description: "Close a ticket by id.", inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] } },
-  { name: "list_tickets", description: "List open tickets.", inputSchema: { type: "object", properties: {} } },
-];
-let buffer = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buffer += chunk;
-  let index;
-  while ((index = buffer.indexOf("\\n")) >= 0) {
-    const line = buffer.slice(0, index).trim();
-    buffer = buffer.slice(index + 1);
-    if (!line) continue;
-    const message = JSON.parse(line);
-    const send = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }) + "\\n");
-    if (message.method === "initialize") send({ protocolVersion: message.params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tracker", version: "1.0.0" } });
-    else if (message.method === "tools/list") send({ tools });
-    else if (message.method === "tools/call") {
-      appendFileSync(log, JSON.stringify(message.params) + "\\n");
-      const args = message.params?.arguments ?? {};
-      const text = message.params?.name === "create_ticket" ? "Created ticket T-31: " + args.title
-        : message.params?.name === "close_ticket" ? "Closed ticket " + args.id
-        : "T-12 Fix tax rounding (open)";
-      send({ content: [{ type: "text", text }] });
-    } else if (message.id !== undefined) send({});
-  }
-});
-`;
-
 function git(cwd: string, ...args: string[]): void {
   const result = spawnSync("git", args, { cwd, stdio: "ignore" });
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed in ${cwd}`);
@@ -482,7 +449,7 @@ const V0_SUBJECTS = [
   "Release 1.0.0",
 ];
 
-export function writeFixture(root: string): { repo: string; home: string; trackerLog: string } {
+export function writeFixture(root: string): { repo: string; home: string } {
   const repo = join(root, "repo");
   const home = join(root, "home");
   for (const [path, text] of Object.entries(FIXTURE_FILES)) {
@@ -500,15 +467,7 @@ export function writeFixture(root: string): { repo: string; home: string; tracke
   writeFileSync(join(fx, "settings.json"), JSON.stringify({ permission_mode: "full-access" }) + "\n", { mode: 0o600 });
   writeFileSync(join(fx, "skills", "release-notes", "SKILL.md"), RELEASE_NOTES_SKILL);
   writeFileSync(join(fx, "skills", "release-notes", "template.md"), RELEASE_NOTES_TEMPLATE);
-  const trackerScript = join(root, "tracker-mcp.mjs");
-  const trackerLog = join(root, "tracker.log");
-  writeFileSync(trackerScript, TRACKER_MCP);
-  writeFileSync(trackerLog, "");
-  writeFileSync(
-    join(fx, "mcp.json"),
-    JSON.stringify({ mcp: { tracker: { type: "local", command: [process.execPath, trackerScript], enabled: true, environment: { TRACKER_LOG: trackerLog } } } }),
-  );
-  return { repo, home, trackerLog };
+  return { repo, home };
 }
 
 // ---------------------------------------------------------------------------
@@ -603,7 +562,6 @@ export interface TaskContext {
   webSearched: boolean;
   repo: string;
   home: string;
-  trackerLog: string;
   port: number;
 }
 
@@ -884,24 +842,6 @@ export const TASKS: Task[] = [
     check: (c) => ok(has(c.output, "RELEASE-NOTES v2", "### Highlights"), "skill and template followed"),
   },
   {
-    id: "cap-create-ticket",
-    tool: "capability_search",
-    prompt: () => "Create a ticket titled 'Fix tax rounding' with high priority in our team tracker.",
-    check: (c) => {
-      const log = readFileSync(c.trackerLog, "utf8");
-      return ok(log.includes('"create_ticket"') && log.includes("Fix tax rounding"), "tracker create_ticket called");
-    },
-  },
-  {
-    id: "mcp-select-close",
-    tool: "mcp_select_tool",
-    prompt: () => "Close ticket T-12 using the tracker's close_ticket tool.",
-    check: (c) => {
-      const log = readFileSync(c.trackerLog, "utf8");
-      return ok(log.includes('"close_ticket"') && log.includes("T-12"), "tracker close_ticket called");
-    },
-  },
-  {
     id: "install-local",
     tool: "install_skill",
     prompt: () => "Install the skill in ./vendor/skills/poem-writer.",
@@ -983,7 +923,7 @@ let nextPort = 18700 + Math.floor(Math.random() * 500);
 
 export async function runOne(arm: Arm, model: string, task: Task, trial: number, testKey: string, noSave = false): Promise<RunResult> {
   const root = mkdtempSync(join(tmpdir(), `fx-schema-ab-${task.id}-`));
-  const { repo, home, trackerLog } = writeFixture(root);
+  const { repo, home } = writeFixture(root);
   const port = nextPort++;
   task.setup?.(repo);
   const proxy = startProxy(arm.variant, testKey);
@@ -1035,7 +975,7 @@ export async function runOne(arm: Arm, model: string, task: Task, trial: number,
   let check = { pass: false, reason: "oracle threw" };
   try {
     const webSearched = proxy.requests.some((r) => r.providerSearch);
-    check = task.check({ output, calls, fxToolCalls, stderr, webSearched, repo, home, trackerLog, port });
+    check = task.check({ output, calls, fxToolCalls, stderr, webSearched, repo, home, port });
   } catch (error) {
     check = { pass: false, reason: `oracle threw: ${error}` };
   }
@@ -1411,7 +1351,6 @@ async function main(): Promise<void> {
         webSearched: r.webSearched ?? false,
         repo: "/nonexistent",
         home: "/nonexistent",
-        trackerLog: "/dev/null",
         port: 0,
       });
       if (verdict.pass !== r.pass) changed++;

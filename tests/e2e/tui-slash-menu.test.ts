@@ -791,18 +791,9 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
   );
 
   test(
-    "fuzzy queries find commands, skills, and MCP servers",
+    "fuzzy queries find commands and skills",
     async () => {
       const fixture = createSkillRankingFixture();
-      writeFileSync(
-        join(fixture.home, ".fx", "mcp.json"),
-        JSON.stringify({
-          mcpServers: {
-            context7: { type: "http", url: "http://127.0.0.1:9/mcp" },
-            linear: { type: "http", url: "http://127.0.0.1:9/linear" },
-          },
-        }),
-      );
       session = await TmuxSession.create({
         cwd: fixture.workspace,
         env: {
@@ -837,18 +828,6 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       );
       await session.sendKeys("C-u");
 
-      const serverRow = (name: string) => new RegExp(`^\\s*(?:›\\s*)?${name}\\s{2,}.*profile\\s*$`, "m");
-      await session.sendText("/mcp");
-      await session.waitForPane(
-        (pane) => serverRow("context7").test(pane) && serverRow("linear").test(pane),
-        10_000,
-      );
-      await session.sendLiteralText("ctx7");
-      const filtered = await session.waitForText(/MCP servers\s+1 of 2/, 5_000);
-      expect(filtered).toMatch(serverRow("context7"));
-      expect(filtered).not.toMatch(serverRow("linear"));
-      await session.sendKeys("Escape");
-      await session.waitForPane((pane) => !pane.includes("MCP servers"), 5_000);
       expect(readFileSync(fixture.stderrPath, "utf8")).toBe("");
 
       await session.sendKeys("C-u");
@@ -1266,23 +1245,8 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       );
       expect(modelRow).toBeDefined();
       expect(modelRow!.trimStart().startsWith("/model")).toBe(true);
-      const metadataColumn = modelRow!.lastIndexOf("Model");
-
-      await session.sendKeys("Down");
-      await session.waitForText(
-        "manage MCP servers and their logins",
-        5_000,
-      );
-      const scrolledGrid = await session.capturePaneGrid();
-      const mcpRow = scrolledGrid.find((line) =>
-        line.includes("/mcp") &&
-        line.includes("manage MCP servers and their logins")
-      );
-      expect(mcpRow).toBeDefined();
-      expect(mcpRow!.indexOf("Extensions")).toBe(metadataColumn);
-      expect(mcpRow!.indexOf("Extensions") + "Extensions".length).toBe(99);
       expect(modelRow).toContain("Model");
-      expect(scrolledGrid.join("\n")).toContain("↑↓ navigate     enter use     esc close");
+      expect(initialGrid.join("\n")).toContain("↑↓ navigate     enter use     esc close");
       expect(session.isAlive()).toBe(true);
 
       await session.sendKeys("C-u");
@@ -1338,13 +1302,8 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       );
       grid = await session.capturePaneGrid();
       const modelRow = grid.find((line) => line.includes("/model"));
-      const mcpRow = grid.find((line) => line.includes("/mcp"));
       expect(modelRow).toContain("choose what model and reasoning effort to use");
       expect(modelRow).not.toContain("Model");
-      expect(mcpRow).toContain(
-        "manage MCP servers and their logins",
-      );
-      expect(mcpRow).not.toContain("Extensions");
 
       await session.sendKeys("C-u");
       await session.sendLiteralText("/managed-menu");
@@ -1368,11 +1327,8 @@ describe.skipIf(SKIP)("tui: slash menu", () => {
       );
       grid = await session.capturePaneGrid();
       const restartedModelRow = grid.find((line) => line.includes("/model"));
-      const restartedMcpRow = grid.find((line) => line.includes("/mcp"));
       expect(restartedModelRow).toBeDefined();
-      expect(restartedMcpRow).toBeDefined();
       expect(restartedModelRow).not.toContain("Model");
-      expect(restartedMcpRow).not.toContain("Extensions");
 
       await session.sendKeys("C-u");
       await session.sendText("/quit");

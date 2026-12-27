@@ -25,7 +25,6 @@ const history_range = @import("../shared/history_range.zig");
 
 const Allocator = std.mem.Allocator;
 
-
 /// Decides one tool call against a subagent's live authority, resolved fresh
 /// from `resolver` for `child_id`. The child engine and child agents both use
 /// it, so a subagent is held to its admission's tools and integrations

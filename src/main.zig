@@ -1796,7 +1796,6 @@ const App = struct {
         return agent.session.hasContextToCompact();
     }
 
-
     fn effectiveToolSet(self: *const App, agent: *const agents.Agent) tool_set_contract.ToolSet {
         if (comptime host_profile.tools) {
             return agent.profile_tools orelse builtin_tools.gatedToolSet(self.codemodeGate());

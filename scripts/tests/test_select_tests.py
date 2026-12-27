@@ -56,7 +56,7 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(plan.exit_code, 3)
 
     def test_two_top_modules_is_full(self) -> None:
-        plan = st.plan(["src/core/indexer/wildmatch.zig", "src/mcp/engine.zig"])
+        plan = st.plan(["src/core/indexer/wildmatch.zig", "src/gateway/http.zig"])
         self.assertEqual(plan.kind, "full")
         self.assertEqual(plan.exit_code, 3)
 

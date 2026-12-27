@@ -56,8 +56,9 @@ Removed in this fork:
 * WebAssembly and Node N-API entry points (`wasm_core_main`, `wasm_term_main`, `napi_*`).
 * ChatGPT and Grok subscription sign-in. API-key providers still work.
 * Checkpoint and journal session recovery.
+* MCP support: no MCP engine, host, `fx mcp` commands, model tools, or configuration.
 
-Everything else carries over: the agent loop, sessions, permission modes, MCP support, skills, the workspace indexer, subagents, and compaction.
+Everything else carries over: the agent loop, sessions, permission modes, skills, the workspace indexer, subagents, and compaction.
 
 ## Build
 
@@ -86,12 +87,11 @@ Run `fx` for the interactive terminal, or `fx ask "topic"` for a one-shot answer
 fx/
 ├── src/
 │   ├── main.zig     entry point that wires everything together
-│   ├── core/        agent loop, sessions, config, permissions, MCP, skills
+│   ├── core/        agent loop, sessions, config, permissions, skills
 │   ├── builtins/    built-in tool specs, providers, system prompt, hooks
 │   ├── tools/       built-in tools, including the codemode sandbox
 │   ├── ui/          terminal rendering and input
 │   ├── gateway/     model provider transport
-│   └── mcp/         MCP engine
 ├── tests/           end-to-end tests, evals, fuzz targets, and TLA+ models
 └── benchmarks/      startup, memory, and latency benchmarks
 ```
