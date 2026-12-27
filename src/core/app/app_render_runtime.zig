@@ -4667,7 +4667,7 @@ test "core.app_render_runtime paints a rebased terminal status after cancellatio
     var history: std.ArrayList(u8) = .empty;
     defer history.deinit(alloc);
     var offset: u64 = 0;
-    const id: types.ToolLifecycleId = .{ .turn_id = 1, .call_id = "call_mcp" };
+    const id: types.ToolLifecycleId = .{ .turn_id = 1, .call_id = "call_1" };
     _ = try app.shell.applyToolLifecycle(alloc, .{ .authoritative_started = .{
         .id = id,
         .reconciles_provisional_call_id = null,

@@ -3380,14 +3380,12 @@ test "semantic notice topics never render the tool-activity bullet or forced cap
     const alloc = std.testing.allocator;
     for ([_]types.NoticeTone{ .neutral, .information, .success, .warning, .@"error", .cancelled }) |tone| {
         const rendered = try renderSemanticNotice(alloc, .{
-            .topic = "mcp",
+            .topic = "session",
             .tone = tone,
             .body = "body",
         }, .{}, 80);
         defer alloc.free(rendered);
         try std.testing.expect(std.mem.find(u8, rendered, "●") == null);
-        try std.testing.expect(std.mem.find(u8, rendered, "Mcp") == null);
-        try std.testing.expect(std.mem.find(u8, rendered, "mcp:") != null);
     }
 }
 

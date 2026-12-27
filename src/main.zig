@@ -4117,7 +4117,7 @@ test "process io connects through a reachable address while fx tasks hold every 
     defer server.deinit(io);
     Fake.port = server.socket.address.getPort();
 
-    // Hold more tasks than there are CPUs, as running MCP servers, request
+    // Hold more tasks than there are CPUs, as background work and request
     // watches, and requests do.
     var gate: std.Io.Event = .unset;
     var holders: std.Io.Group = .init;
@@ -5043,7 +5043,6 @@ test {
     _ = @import("gateway/chat_completions_protocol.zig");
     _ = @import("gateway/json_depth.zig");
     _ = provider_runtime;
-    _ = @import("core/shared/mcp_stub.zig").ns_model;
     _ = @import("core/output/activity_status.zig");
     _ = @import("core/agent/agent_runtime.zig");
     _ = @import("core/agent/execution_memory.zig");
@@ -5155,10 +5154,6 @@ test {
     _ = @import("core/execution/command_runner.zig");
     _ = @import("core/permissions/direct_command.zig");
     _ = @import("core/permissions/command_admission.zig");
-    _ = @import("core/shared/mcp_stub.zig").ns_tool_result;
-    _ = @import("core/shared/mcp_stub.zig").ns_tool_search;
-    _ = @import("core/shared/mcp_stub.zig").ns_http_config;
-    _ = @import("core/shared/mcp_stub.zig").ns_elicitation_interaction;
     _ = @import("core/config/model_capabilities.zig");
     _ = @import("core/output/output_contracts.zig");
     _ = @import("core/workspace/pathing.zig");

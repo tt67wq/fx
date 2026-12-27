@@ -2031,7 +2031,7 @@ test "app model id loading uses the injected catalog provider" {
     try std.testing.expectEqualStrings("provider/second", ids.items[1]);
 }
 
-test "app agent runtime builds tool context from app state and MCP callbacks" {
+test "app agent runtime builds tool context from app state" {
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc);
     defer app.deinit();
@@ -2074,18 +2074,6 @@ test "app agent runtime builds tool context from app state and MCP callbacks" {
     try std.testing.expectEqual(&app.agent().change_tracker, ctx.tracker.?);
     const child_ctx = Runtime(FakeApp).childToolContext(ctx);
     try std.testing.expect(child_ctx.tracker == null);
-    try std.testing.expect(ctx.mcp_has_tool.?(ctx.mcp_ctx.?, "mcp_lookup", .unrestricted));
-
-    const result = try ctx.mcp_call_tool.?(
-        ctx.mcp_ctx.?,
-        alloc,
-        "mcp_lookup",
-        "{}",
-        ctx.max_tool_result_bytes,
-        .{},
-    );
-    defer alloc.free(result.?.model_output);
-    try std.testing.expectEqualStrings("{\"ok\":true}", result.?.model_output);
 }
 
 test "app prompt projection configures web search then blocks native execution" {
@@ -2235,7 +2223,7 @@ test "app agent runtime tool context carries the codemode derived surface gate" 
     try std.testing.expect(testToolContext(&app).codemode_derived_surface);
 }
 
-test "app agent runtime formats active completed denied and MCP tool actions" {
+test "app agent runtime formats active completed denied and unknown tool actions" {
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
     defer arena_state.deinit();
@@ -2291,11 +2279,11 @@ test "app agent runtime formats active completed denied and MCP tool actions" {
 
     const malformed_unknown: ToolCall = .{
         .id = "malformed_unknown",
-        .name = "mcp_unknown",
+        .name = "unknown_tool",
         .arguments_json = "{",
     };
     const malformed_unknown_completed = try app.describeToolActionCompleted(app.agent(), arena, malformed_unknown);
-    try std.testing.expect(std.mem.find(u8, malformed_unknown_completed, "mcp_unknown") != null);
+    try std.testing.expect(std.mem.find(u8, malformed_unknown_completed, "unknown_tool") != null);
 
     const historical_memory: ToolCall = .{
         .id = "historical_memory",
@@ -2305,41 +2293,8 @@ test "app agent runtime formats active completed denied and MCP tool actions" {
     const historical_memory_completed = try app.describeToolActionCompleted(app.agent(), arena, historical_memory);
     try std.testing.expect(std.mem.find(u8, historical_memory_completed, "memory") != null);
 
-    const mcp_call: ToolCall = .{ .id = "mcp", .name = "mcp_lookup", .arguments_json = "{}" };
-    const mcp_action = try app.describeToolActionCompleted(app.agent(), arena, mcp_call);
-    try std.testing.expect(std.mem.find(u8, mcp_action, "Completed") != null);
-    try std.testing.expect(std.mem.find(u8, mcp_action, "MCP") == null);
-    try std.testing.expect(std.mem.find(u8, mcp_action, "mcp_lookup") != null);
-
-    const advertised = [_][]const u8{"mcp_lookup"};
-    const advertised_mcp_active = try Runtime(FakeApp).describeToolAction(&app, (&app).agent(), arena, mcp_call, null, &advertised, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-    try std.testing.expectEqualStrings(
-        "● Running MCP\x1b[0m \x1b[38;5;245mmcp_lookup\x1b[0m",
-        advertised_mcp_active,
-    );
-    const advertised_mcp_action = try Runtime(FakeApp).describeToolActionCompleted(&app, (&app).agent(), arena, mcp_call, null, &advertised, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-    try std.testing.expectEqualStrings(
-        "● Ran MCP\x1b[0m \x1b[38;5;245mmcp_lookup\x1b[0m",
-        advertised_mcp_action,
-    );
-    app.mcp_has_tool_calls = 0;
-    const advertised_mcp_denied = try Runtime(FakeApp).describeToolActionDenied(&app, (&app).agent(), arena, mcp_call, null, "Denied", &advertised, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-    try std.testing.expectEqualStrings(
-        "● Denied\x1b[0m \x1b[38;5;245mmcp_lookup\x1b[0m",
-        advertised_mcp_denied,
-    );
-    try std.testing.expectEqual(@as(usize, 0), app.mcp_has_tool_calls);
-
-    app.mcp_name = "mcp_other";
-    app.mcp_has_tool_calls = 0;
-    const unavailable_mcp_action = try Runtime(FakeApp).describeToolActionCompleted(&app, (&app).agent(), arena, mcp_call, null, &advertised, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-    try std.testing.expect(std.mem.find(u8, unavailable_mcp_action, "MCP") == null);
-    try std.testing.expectEqual(@as(usize, 1), app.mcp_has_tool_calls);
-
-    app.mcp_has_tool_calls = 0;
     const builtin_advertised = [_][]const u8{"shell"};
     _ = try Runtime(FakeApp).describeToolActionCompleted(&app, (&app).agent(), arena, run_call, null, &builtin_advertised, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-    try std.testing.expectEqual(@as(usize, 0), app.mcp_has_tool_calls);
 }
 
 test "app agent runtime formats registered tool labels from context registry" {
@@ -2638,42 +2593,12 @@ test "app agent runtime appends static and transient context through configured 
     try Runtime(FakeApp).appendStaticContextMessage(&app, (&app).agent(), arena, &messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
     try Runtime(FakeApp).appendTransientRuntimeContextMessage(&app, (&app).agent(), arena, &messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
 
-    try std.testing.expectEqual(@as(usize, 3), messages.items.len);
+    try std.testing.expectEqual(@as(usize, 2), messages.items.len);
     try std.testing.expectEqual(types.ChatRole.system, messages.items[0].role);
     try std.testing.expectEqualStrings("provider static:project context", messages.items[0].content.?);
     try std.testing.expectEqualStrings("provider transient:/tmp/workspace:auto", messages.items[1].content.?);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?, "<mcp_servers>") != null);
 }
 
-test "app agent runtime keeps the MCP catalog out of the cached stable prefix (ISSUE-64)" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc);
-    defer app.deinit();
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    app.permission_engine.mode = .auto;
-
-    // The stable prefix ends at a cache breakpoint; the MCP catalog must not
-    // sit inside it, or a mid-session availability change re-bills history.
-    var static_messages: std.ArrayList(ChatMessage) = .empty;
-    defer static_messages.deinit(arena);
-    try Runtime(FakeApp).appendStaticContextMessage(&app, (&app).agent(), arena, &static_messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-    for (static_messages.items) |message| {
-        try std.testing.expect(std.mem.find(u8, message.content orelse "", "<mcp_servers>") == null);
-    }
-
-    // The catalog rides the transient overlay, after the breakpoint.
-    var transient_messages: std.ArrayList(ChatMessage) = .empty;
-    defer transient_messages.deinit(arena);
-    try Runtime(FakeApp).appendTransientRuntimeContextMessage(&app, (&app).agent(), arena, &transient_messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-    var found_catalog = false;
-    for (transient_messages.items) |message| {
-        if (std.mem.find(u8, message.content orelse "", "<mcp_servers>") != null) found_catalog = true;
-    }
-    try std.testing.expect(found_catalog);
-}
 test "app agent runtime prefers active queued project context snapshot" {
     const alloc = std.testing.allocator;
     var app = try FakeApp.init(alloc);
@@ -2695,26 +2620,6 @@ test "app agent runtime prefers active queued project context snapshot" {
     try std.testing.expectEqualStrings("provider static:queued project context", messages.items[0].content.?);
     const tool_context = testToolContext(&app);
     try std.testing.expectEqualStrings("test.default_context", tool_context.context_registry.defaultProvider().id);
-}
-
-test "app agent runtime shows MCP availability changes to the model" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc);
-    defer app.deinit();
-    app.mcp_change_notice = "MCP server availability changed since earlier in this session:\n  linear: authentication_required -> ready (74 tools)\n";
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var messages: std.ArrayList(ChatMessage) = .empty;
-    defer messages.deinit(arena);
-
-    try Runtime(FakeApp).appendTransientRuntimeContextMessage(&app, (&app).agent(), arena, &messages, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
-
-    try std.testing.expectEqual(@as(usize, 3), messages.items.len);
-    try std.testing.expect(std.mem.find(u8, messages.items[1].content.?, "<mcp_servers>") != null);
-    try std.testing.expectEqual(types.ChatRole.system, messages.items[2].role);
-    try std.testing.expect(std.mem.find(u8, messages.items[2].content.?, "linear: authentication_required -> ready (74 tools)") != null);
 }
 
 fn makeQueuedPrompt(alloc: Allocator) !worker_runtime.QueuedPrompt {
