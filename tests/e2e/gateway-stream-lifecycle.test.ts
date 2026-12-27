@@ -122,7 +122,7 @@ test("the user talks to the parent while its subagent works, and a stop ends the
   let tui: TmuxSession | undefined;
   try {
     tui = await TmuxSession.create({
-      cmd: JSON.stringify(FX_BIN), cwd: root.workspace, isolated: true, remainOnExit: true,
+      cmd: `${FX_BIN} --profile main`, cwd: root.workspace, isolated: true, remainOnExit: true,
       stderrPath: join(root.root, "stderr.log"),
       env: {
         PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root.home,
@@ -776,7 +776,7 @@ describe("gateway stream lifecycle", () => {
     const stderrPath = join(root.root, "stderr.log");
     let tui: TmuxSession | null = null;
     try {
-      tui = await TmuxSession.create({ cwd: root.workspace, env: fixtureEnv(root, gateway, join(root.root, "trace.log")), stderrPath, width: 100, height: 36 });
+      tui = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: root.workspace, env: fixtureEnv(root, gateway, join(root.root, "trace.log")), stderrPath, width: 100, height: 36 });
       await tui.waitForComposer(15_000);
       await tui.sendText("Use $status-first and $status-second.");
       await tui.waitForPane((pane) => pane.includes("STATUS_FIRST_COMPLETE") && hasEmptyComposer(pane), 15_000);
@@ -833,7 +833,7 @@ describe("gateway stream lifecycle", () => {
     const stderrPath = join(root.root, "stderr.log");
     let tui: TmuxSession | null = null;
     try {
-      tui = await TmuxSession.create({ cwd: root.workspace, env: fixtureEnv(root, gateway, join(root.root, "trace.log")), stderrPath });
+      tui = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: root.workspace, env: fixtureEnv(root, gateway, join(root.root, "trace.log")), stderrPath });
       await tui.waitForComposer(15_000);
       await tui.sendText("Please use $cancel-workflow for this task.");
       const deadline = Date.now() + 10_000;
@@ -970,13 +970,14 @@ describe("gateway stream lifecycle", () => {
       const request = gatewayRequest(gateway.requests[0]!.body);
       const oracleRequest = parseGatewayRequest(gateway.requests[0]!.body);
       expect(promptText(gateway.requests[0]!.body)).toContain(submitted);
-      expect(serializedToolNames(oracleRequest)).toEqual(
-        AUTO_EXA_WITHOUT_DURABLE_TOOLS_SERIALIZED_TOOL_NAMES,
-      );
-      expect(request.tools).toHaveLength(15);
+      // The codemode wave adds codemode after exa_search to the ask surface.
+      const surface = [...AUTO_EXA_WITHOUT_DURABLE_TOOLS_SERIALIZED_TOOL_NAMES];
+      surface.splice(surface.indexOf("exa_search") + 1, 0, "codemode");
+      expect(serializedToolNames(oracleRequest)).toEqual(surface);
+      expect(request.tools).toHaveLength(14);
       expect(findUnavailableCapabilityReferences(oracleRequest)).toEqual([]);
       expect(customProviderGuidanceState(oracleRequest)).toEqual({
-        providerToolIndices: [12],
+        providerToolIndices: [10],
         guidanceMessageIndices: [1],
       });
       expect(request.prompt[0]?.role).toBe("system");
@@ -1014,7 +1015,7 @@ describe("gateway stream lifecycle", () => {
     let session: TmuxSession | null = null;
     try {
       session = await TmuxSession.create({
-        cmd: FX_BIN, cwd: root.workspace, isolated: true, remainOnExit: true, width: 100, height: 30, stderrPath: stderr,
+        cmd: `${FX_BIN} --profile main`, cwd: root.workspace, isolated: true, remainOnExit: true, width: 100, height: 30, stderrPath: stderr,
         env: { ...fixtureEnv(root, gateway, trace), FX_PERMISSION_MODE: "auto", FX_DISABLE_KEYCHAIN: "1", FX_SOUND: "0", FX_AUTO_UPGRADE: "0" },
       });
       await session.waitForStableComposer(15_000);
@@ -1406,9 +1407,11 @@ describe("gateway stream lifecycle", () => {
   }, 30_000);
 
 
-  test("fx ask projects explicit permission mode on initial and continuing requests", async () => {
-    for (const mode of ["ask", "auto"] as const) {
-      const root = createFixtureRoot(`permission-mode-${mode}`);
+  test("fx ask accepts retired permission flags and always projects full access", async () => {
+    // The permission wave removed mode selection; --auto and a configured
+    // permission_mode stay accepted compatibility shells with no effect.
+    for (const legacy of ["ask", "auto"] as const) {
+      const root = createFixtureRoot(`permission-mode-${legacy}`);
       const tracePath = join(root.root, "trace.log");
       const probePath = join(root.workspace, "permission-mode-probe.txt");
       writeFileSync(probePath, "permission mode probe\n");
@@ -1417,10 +1420,10 @@ describe("gateway stream lifecycle", () => {
         JSON.stringify({ permission_mode: "ask", sandbox: "none" }),
       );
       const responses = [
-        fakeGatewayToolCall(`permission_mode_${mode}`, "read_file", {
+        fakeGatewayToolCall(`permission_mode_${legacy}`, "read_file", {
           path: probePath,
         }),
-        fakeGatewayFinalText(`PERMISSION_MODE_${mode.toUpperCase()}_COMPLETE`),
+        fakeGatewayFinalText(`PERMISSION_MODE_${legacy.toUpperCase()}_COMPLETE`),
       ];
       const gateway = startGateway(() =>
         responses.shift() ?? new Response("unexpected request", { status: 500 })
@@ -1431,7 +1434,7 @@ describe("gateway stream lifecycle", () => {
           [
             "ask",
             "--json",
-            ...(mode === "auto" ? ["--auto"] : []),
+            ...(legacy === "auto" ? ["--auto"] : []),
             "--no-save",
             "Read the permission mode probe.",
           ],
@@ -1446,7 +1449,7 @@ describe("gateway stream lifecycle", () => {
         expect(result.stderr).toBe(`Reading ${probePath}\n`);
         expect(gateway.requests).toHaveLength(2);
         for (const request of gateway.requests) {
-          expectPermissionModeContext(request.body, mode);
+          expectPermissionModeContext(request.body, "yolo");
           expect(JSON.parse(request.body).providerOptions.gateway.caching).toBe("auto");
           expect(request.body).not.toContain("cacheControl");
           const captured = parseGatewayRequest(request.body);
@@ -1757,6 +1760,7 @@ describe("gateway stream lifecycle", () => {
       let tui: TmuxSession | null = null;
       try {
         tui = await TmuxSession.create({
+          cmd: `${FX_BIN} --profile main`,
           cwd: root.workspace,
           env: {
             ...fixtureEnv(root, gateway, tracePath),
@@ -1930,6 +1934,7 @@ describe("gateway stream lifecycle", () => {
       let tui: TmuxSession | null = null;
       try {
         tui = await TmuxSession.create({
+          cmd: `${FX_BIN} --profile main`,
           cwd: root.workspace,
           env: fixtureEnv(root, gateway, tracePath),
           width: 120,
@@ -2015,6 +2020,7 @@ describe("gateway stream lifecycle", () => {
       let tui: TmuxSession | null = null;
       try {
         tui = await TmuxSession.create({
+          cmd: `${FX_BIN} --profile main`,
           cwd: root.workspace,
           env: fixtureEnv(root, gateway, tracePath),
           width: 123,
@@ -2293,7 +2299,7 @@ describe("gateway stream lifecycle", () => {
     let tui: TmuxSession | null = null;
     try {
       tui = await TmuxSession.create({
-        cmd: binary,
+        cmd: `${binary} --profile main`,
         cwd: root.workspace,
         env: fixtureEnv(root, gateway, join(root.root, "trace.log")),
         stderrPath,
@@ -2320,7 +2326,7 @@ describe("gateway stream lifecycle", () => {
       rmSync(skillDirectory, { recursive: true, force: true });
       const resumeStderr = join(root.root, "resume-stderr.log");
       tui = await TmuxSession.create({
-        cmd: `${binary} --resume last`,
+        cmd: `${binary} --profile main --resume last`,
         cwd: root.workspace,
         env: fixtureEnv(root, gateway, join(root.root, "resume-trace.log")),
         stderrPath: resumeStderr,
@@ -2432,7 +2438,7 @@ describe("gateway stream lifecycle", () => {
         let tui: TmuxSession | null = null;
         try {
           tui = await TmuxSession.create({
-            cmd: binary,
+            cmd: `${binary} --profile main`,
             cwd: root.workspace,
             isolated: true,
             remainOnExit: true,
@@ -3422,6 +3428,13 @@ describe("gateway stream lifecycle", () => {
         // A session an older fx saved, its replies rewritten as standalone
         // ones; the resume converts it.
         const seed = { session_id: copyV1Fixture(root.home, "plain")[0]! };
+        // The fast wave removed fast_mode from session metadata; the v1
+        // fixture predates it, so the copy drops the retired key.
+        const metadataPath = join(root.home, ".fx", "sessions", seed.session_id, "session.json");
+        const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+        delete metadata.fast_mode;
+        delete metadata.ultrafast_mode;
+        writeFileSync(metadataPath, JSON.stringify(metadata));
         const path = join(root.home, ".fx", "sessions", seed.session_id, "events.jsonl");
         const events = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
         const user = events.find((event) => event.event.user);
@@ -3467,7 +3480,7 @@ describe("gateway stream lifecycle", () => {
         if (tmuxAvailable()) {
           const stderrPath = join(root.root, "tui-stderr.log");
           const tui = await TmuxSession.create({
-            cmd: `${FX_BIN} --resume last`,
+            cmd: `${FX_BIN} --profile main --resume last`,
             cwd: root.workspace,
             env: fixtureEnv(root, gateway, join(root.root, "tui-trace.log")),
             stderrPath,
@@ -4322,6 +4335,7 @@ describe("gateway stream lifecycle", () => {
     let tui: TmuxSession | null = null;
     try {
       tui = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace, width: 110, height: 40, stderrPath,
         env: { ...fixtureEnv(root, gateway, tracePath), PATH: `${clipboardBin}:${process.env.PATH}`, TMPDIR: root.root, FX_PERMISSION_MODE: "yolo", FX_RECORD: tapePath, FX_TRACE_SCOPES: "agent,sse,tool,permission,ui_activity" },
       });
@@ -6055,7 +6069,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
     const env = { ...fixtureEnv(root, gateway, tracePath), FX_AUTO_UPGRADE: "0", FX_SOUND: "0", FX_TRACE_SCOPES: "agent,session,context_compaction" };
     let tui: TmuxSession | null = null;
     try {
-      tui = await TmuxSession.create({ cwd: root.workspace, env, stderrPath, isolated: true });
+      tui = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: root.workspace, env, stderrPath, isolated: true });
       await tui.waitForComposer(15_000);
       await tui.sendText("Read sentinel.txt six times, then finish.");
       const automatic = await tui.waitForPane((text) => hasEmptyComposer(text) && (text.includes("REPLAY_TURN_DONE") || text.includes("request failed:")), 30_000);
@@ -6170,7 +6184,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
         let tui: TmuxSession | null = null;
         try {
           const env = { ...fixtureEnv(root, gateway, tracePath), FX_AUTO_UPGRADE: "0", FX_TRACE_SCOPES: "agent,tool,session,context_compaction" };
-          tui = await TmuxSession.create({ cwd: root.workspace, env, stderrPath });
+          tui = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: root.workspace, env, stderrPath });
           await tui.waitForComposer(15000);
           await tui.sendText("Run and retrieve the fixture output, then read the small follow-up file.");
           const pane = await tui.waitForPane((text) => hasEmptyComposer(text) && (text.includes("RETRIEVAL_TURN_COMPLETE") || text.includes("request failed:")), 30000);
@@ -6268,6 +6282,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
       let tui: TmuxSession | null = null;
       try {
         tui = await TmuxSession.create({
+          cmd: `${FX_BIN} --profile main`,
           cwd: root.workspace,
           env: {
             ...fixtureEnv(root, gateway, tracePath),
@@ -6298,7 +6313,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
 
         const compactionStderrPath = join(root.root, "compaction-stderr.log");
         tui = await TmuxSession.create({
-          cmd: `${FX_BIN} --resume ${sessionId}`,
+          cmd: `${FX_BIN} --profile main --resume ${sessionId}`,
           cwd: root.workspace,
           env: fixtureEnv(root, gateway, tracePath),
           stderrPath: compactionStderrPath,
@@ -6425,7 +6440,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
 
         const resumedStderrPath = join(root.root, "resumed-stderr.log");
         tui = await TmuxSession.create({
-          cmd: `${FX_BIN} --resume ${sessionId}`,
+          cmd: `${FX_BIN} --profile main --resume ${sessionId}`,
           cwd: root.workspace,
           env: fixtureEnv(root, gateway, tracePath),
           stderrPath: resumedStderrPath,
@@ -6541,7 +6556,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
           return fakeGatewayToolCall("cancelled-history-child", "subagent", {
             request: { action: "message", agent: "waiter", message: "Wait for further input without tools." },
           });
-        }, { models: [{ id: MODEL, type: "language", tags: ["tool-use"], context_window: 128000 }] });
+        }, { models: [{ id: MODEL, type: "language", tags: ["tool-use"], context_window: 128000, max_tokens: 8192 }] });
         const env = {
           ...fixtureEnv(root, gateway, tracePath),
           FX_PERMISSION_MODE: "full-access",
@@ -6550,7 +6565,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
         };
         let tui: TmuxSession | null = null;
         try {
-          tui = await TmuxSession.create({ cwd: root.workspace, env, stderrPath, remainOnExit: true });
+          tui = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: root.workspace, env, stderrPath, remainOnExit: true });
           await tui.waitForComposer(15000);
           await tui.sendText("Run the requested subagent.");
           // The parent's call, the held child, and the parent's wait.
@@ -6586,7 +6601,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
           await tui.waitForPane(() => paneExitMatches(tui!.paneStatus(), 0), 15000);
           expect(readFileSync(stderrPath, "utf8")).toBe("");
           await tui.kill();
-          tui = await TmuxSession.create({ cmd: `${FX_BIN} --resume ${sessionId}`, cwd: root.workspace, env, stderrPath, remainOnExit: true });
+          tui = await TmuxSession.create({ cmd: `${FX_BIN} --profile main --resume ${sessionId}`, cwd: root.workspace, env, stderrPath, remainOnExit: true });
           await tui.waitForPane((text) => hasEmptyComposer(text) && text.includes("WAITER_REPORT_NOTED"), 15000);
           expect(restartReport).toMatch(/\\"outcome\\":\\"cancelled\\"/);
           await tui.sendText("Continue without repeating cancelled work.");
@@ -6638,6 +6653,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
       let tui: TmuxSession | null = null;
       try {
         tui = await TmuxSession.create({
+          cmd: `${FX_BIN} --profile main`,
           cwd: root.workspace,
           env: {
             ...fixtureEnv(root, gateway, tracePath),
@@ -6791,6 +6807,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
       let tui: TmuxSession | null = null;
       try {
         tui = await TmuxSession.create({
+          cmd: `${FX_BIN} --profile main`,
           cwd: root.workspace,
           env: {
             ...fixtureEnv(root, gateway, tracePath),
@@ -7301,7 +7318,12 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
       expect(connections).toBe(7);
       expect(requests).toBe(6);
       expect(socketFailure).toBeUndefined();
-      expect(trace).toContain("event=receive_head_error");
+      // Where the reset lands depends on the platform's socket timing:
+      // macOS usually fails the send (WriteFailed), Linux the response head.
+      expect(
+        trace.includes("event=receive_head_error") ||
+          trace.includes("event=request_send_error"),
+      ).toBe(true);
       expect(trace).toContain(" attempt=6 saw_content=");
       expect(trace).toContain("recovery=retry_request");
     } finally {
@@ -7527,72 +7549,6 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
       rmSync(root.root, { recursive: true, force: true });
     }
   }, 30_000);
-
-  test("subagent search recovers when its target disappears during approval", async () => {
-    const root = createFixtureRoot("subagent-search-recheck");
-    const trace = join(root.root, "trace.log"), stderr = join(root.root, "stderr.log");
-    const target = join(root.workspace, "search-target");
-    mkdirSync(target);
-    writeFileSync(join(target, "match.txt"), "APPROVAL_SEARCH\n");
-    writeFileSync(join(root.workspace, "notes.txt"), "AFTER_APPROVAL\n");
-    writeFileSync(join(root.home, ".fx/settings.json"), JSON.stringify({ permission: { grep_files: "ask" } }));
-    let childRequests = 0;
-    const gateway = startDynamicFakeGateway((body) => {
-      // The child's report starts main's next turn.
-      if (latestUserIsReport(body)) {
-        expect(body).toContain("CHILD_RECOVERED");
-        return fakeGatewayFinalText("APPROVAL_RECOVERY_COMPLETE");
-      }
-      if (hasCurrentToolResult(body, "approval-child")) {
-        expect(JSON.parse(toolResultOutput(body, "approval-child")).ok).toBe(true);
-        return fakeGatewayFinalText("APPROVAL_SEARCH_SENT");
-      }
-      // An interactive subagent is offered the subagent tool too, so its
-      // requests tell apart by main's prompt, which they never carry.
-      if (!body.includes("Delegate the prepared search.")) {
-        childRequests++;
-        if (hasCurrentToolResult(body, "after-approval")) {
-          expect(toolResultOutput(body, "after-approval")).toContain("AFTER_APPROVAL");
-          return fakeGatewayFinalText("CHILD_RECOVERED");
-        }
-        if (hasCurrentToolResult(body, "approval-search")) {
-          expect(toolResultOutput(body, "approval-search")).toContain("Path not found: search-target");
-          return fakeGatewayToolCall("after-approval", "read_file", { path: "notes.txt" });
-        }
-        return fakeGatewayToolCall("approval-search", "grep_files", { pattern: "APPROVAL_SEARCH", path: "search-target" });
-      }
-      return fakeGatewayToolCall("approval-child", "subagent", { request: { action: "message", agent: "searcher", message: "Search the fixture, then read notes.txt." } });
-    }, { classifierDecision: "clear" });
-    let session: TmuxSession | null = null;
-    try {
-      session = await TmuxSession.create({
-        cmd: FX_BIN, cwd: root.workspace, isolated: true, remainOnExit: true, width: 120, height: 38, stderrPath: stderr,
-        env: { ...fixtureEnv(root, gateway, trace), FX_PERMISSION_MODE: "auto", FX_DISABLE_KEYCHAIN: "1", FX_SOUND: "0", FX_AUTO_UPGRADE: "0",
-          FX_TRACE_SCOPES: "agent,tool,permission,subagent" },
-      });
-      await session.waitForStableComposer(15_000);
-      await session.sendText("Delegate the prepared search.");
-      await session.waitForPane(pane => pane.includes("APPROVAL_SEARCH") && pane.includes("esc cancel"), 15_000);
-      expect(existsSync(join(target, "match.txt"))).toBe(true);
-      renameSync(target, join(root.workspace, "moved-target"));
-      await session.sendKeys("Enter");
-      await session.waitForText("APPROVAL_RECOVERY_COMPLETE", 15_000);
-      await session.waitForStableComposer(15_000);
-      expect(childRequests).toBe(3);
-      const lines = readFileSync(trace, "utf8").split("\n").filter(line => line.includes("call_id=approval-search "));
-      expect(lines.some(line => line.includes("event=permission_decision") && line.includes("decision=once"))).toBe(true);
-      expect(lines.some(line => line.includes("event=execution_start"))).toBe(false);
-      expect(readFileSync(join(root.workspace, "moved-target/match.txt"), "utf8")).toBe("APPROVAL_SEARCH\n");
-      await session.sendText("/quit");
-      await session.waitForPane(() => session!.paneStatus().dead, 10_000);
-      expect(session.paneStatus().status).toBe(0);
-      expect(readFileSync(stderr, "utf8")).toBe("");
-    } finally {
-      await session?.kill();
-      gateway.stop();
-      rmSync(root.root, { recursive: true, force: true });
-    }
-  }, 60_000);
 
   test("ask fake Gateway exercises named subagents, each message answered by its report", async () => {
     const root = createFixtureRoot("subagent-managed-flow");
@@ -8944,7 +8900,7 @@ printf '%s' ${JSON.stringify(trailingMarker)} > ${JSON.stringify(effectPath)}
     let tui: TmuxSession | undefined;
     try {
       tui = await TmuxSession.create({
-        cmd: JSON.stringify(FX_BIN), cwd: root.workspace, isolated: true, remainOnExit: true, stderrPath,
+        cmd: `${FX_BIN} --profile main`, cwd: root.workspace, isolated: true, remainOnExit: true, stderrPath,
         env: {
           PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root.home,
           AI_GATEWAY_API_KEY: "fake-empty-report-key", FX_DISABLE_KEYCHAIN: "1", FX_E2E_DISABLE_DOTENV: "1",
