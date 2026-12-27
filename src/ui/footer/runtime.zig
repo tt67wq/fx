@@ -1,17 +1,12 @@
 const interaction_state = @import("interaction_state.zig");
 const input_presentation = @import("input_presentation.zig");
 const question_ui = @import("question_ui.zig");
-const approval_ui = @import("approval_ui.zig");
 const footer_paint_plan = @import("paint_plan.zig");
 const render_input = @import("render_input.zig");
 const surface_frame = @import("surface_frame.zig");
 
 pub const approval_once_label = interaction_state.approval_once_label;
 pub const approval_deny_label = interaction_state.approval_deny_label;
-
-pub const FileApprovalScreenRowKind = approval_ui.FileApprovalScreenRowKind;
-pub const composeFileApprovalScreenRow = approval_ui.composeFileApprovalScreenRow;
-pub const fileApprovalAffirmativeReady = approval_ui.fileApprovalAffirmativeReady;
 
 pub const ApprovalScreenCommit = interaction_state.ApprovalScreenCommit;
 pub const ApprovalScreenState = interaction_state.ApprovalScreenState;

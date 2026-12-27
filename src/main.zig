@@ -5410,7 +5410,6 @@ test {
     _ = @import("core/terminal/managed_observer.zig");
     _ = @import("tools/shell/shell.zig");
     _ = @import("tools/shell/process_provider.zig");
-    _ = @import("core/app/input_approval_runtime.zig");
     _ = @import("core/shared/text_utils.zig");
     _ = @import("core/tooling/tool_projection.zig");
     _ = @import("core/tooling/tool_dispatch.zig");
@@ -5453,9 +5452,7 @@ test {
     _ = @import("ui/input/terminal_action_decoder.zig");
     _ = @import("ui/input/visual_layout.zig");
     _ = @import("ui/input/runtime.zig");
-    _ = @import("ui/approval_screen.zig");
     _ = @import("ui/ask_presentation.zig");
-    _ = @import("ui/footer/approval_ui.zig");
     _ = @import("ui/footer/surface_invalidation.zig");
     _ = @import("ui/full_transcript_screen.zig");
     _ = @import("ui/render_engine/frame_fixed_point.zig");
@@ -5659,213 +5656,6 @@ test "while a subagent is on screen, the tick visits main and the other hidden a
     try std.testing.expect(app.screenAgent() == &on_screen.agent);
     try std.testing.expect(on_screen.agent.worker.hasPendingEvents());
     try visits.record(&app, app.screenAgent());
-}
-
-test "the footer notes a hidden agent waiting on an approval, never the one on screen" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer app.input_runtime.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const writer = try addTestChildAgent(&app, "writer-id");
-    writer.name = try alloc.dupe(u8, "writer");
-    const reviewer = try addTestChildAgent(&app, "reviewer-id");
-    defer for ([_]*agents.Agent{ &app.main_agent, &writer.agent }) |agent| {
-        _ = agent.approval_prompt.syncRequest(alloc, null) catch {};
-    };
-    var buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("", app.hiddenAgentWaitingNote(&buf));
-
-    _ = try writer.agent.approval_prompt.syncRequest(alloc, .{ .label = "write" });
-    try std.testing.expectEqualStrings("writer needs approval", app.hiddenAgentWaitingNote(&buf));
-    // A subagent's request that main shows too is not main waiting.
-    _ = try app.main_agent.approval_prompt.syncRequest(alloc, .{ .label = "write", .origin = .{ .subagent = "writer" } });
-    try std.testing.expectEqualStrings("writer needs approval", app.hiddenAgentWaitingNote(&buf));
-
-    // On its own screen the prompt shows instead of a note.
-    try App.AgentsAppRuntime.show(&app, writer);
-    try std.testing.expectEqualStrings("", app.hiddenAgentWaitingNote(&buf));
-
-    // From another subagent's screen, main's own request comes first.
-    try App.AgentsAppRuntime.show(&app, reviewer);
-    _ = try app.main_agent.approval_prompt.syncRequest(alloc, .{ .label = "shell" });
-    try std.testing.expectEqualStrings("main and 1 more need you", app.hiddenAgentWaitingNote(&buf));
-}
-
-test "the footer notes a hidden agent whose request waits for the user" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer app.input_runtime.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const writer = try addTestChildAgent(&app, "writer-id");
-    writer.name = try alloc.dupe(u8, "writer");
-    const reviewer = try addTestChildAgent(&app, "reviewer-id");
-    reviewer.name = try alloc.dupe(u8, "reviewer");
-    defer _ = reviewer.agent.approval_prompt.syncRequest(alloc, null) catch {};
-    var buf: [128]u8 = undefined;
-
-    // A hidden subagent out of credits waits on its own screen, where
-    // the status row says why; the screen the user is on says who.
-    writer.screen.transcript.notebook.worker_status.set_route_recovery(.{ .kind = .need_user, .need = .quota });
-    try std.testing.expectEqualStrings("writer needs you", app.hiddenAgentWaitingNote(&buf));
-
-    // On its own screen the status row shows instead of a note.
-    try App.AgentsAppRuntime.show(&app, writer);
-    try std.testing.expectEqualStrings("", app.hiddenAgentWaitingNote(&buf));
-
-    // It counts with the agents waiting on an answer.
-    try App.AgentsAppRuntime.show(&app, null);
-    _ = try reviewer.agent.approval_prompt.syncRequest(alloc, .{ .label = "write" });
-    try std.testing.expectEqualStrings("writer and 1 more need you", app.hiddenAgentWaitingNote(&buf));
-}
-
-test "a hidden subagent's approval is lent to main's screen, answered on its worker, and goes back" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer app.input_runtime.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const writer = try addTestChildAgent(&app, "writer-id");
-    writer.name = try alloc.dupe(u8, "writer");
-    defer for ([_]*agents.Agent{ &app.main_agent, &writer.agent }) |agent| {
-        agent.approval_prompt.deinit(alloc);
-        agent.question_prompt.deinit(alloc);
-    };
-    const request: permission_request.PermissionRequest = .{ .id = 7, .label = "shell ls", .origin = .{ .subagent = "writer" } };
-    _ = try writer.agent.approval_prompt.syncRequest(alloc, request);
-
-    // Main is on screen with nothing of its own: it shows the subagent's
-    // approval, and an answer there goes to the subagent's worker.
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.approval_lender == writer);
-    try std.testing.expect(app.main_agent.approval_prompt.isActive());
-    try std.testing.expect(!writer.agent.approval_prompt.isActive());
-    try std.testing.expect(app.lentApproval().?.worker == &writer.agent.worker);
-    // Main keeps it while its own worker asks nothing, and no question is
-    // lent over it.
-    try std.testing.expect(app.keepLentApproval(app.screenAgent(), null));
-    const options = [_]types.QuestionOption{.{ .label = "Alpha", .description = null }};
-    const entries = [_]types.QuestionBatchEntry{.{ .question = "Pick one?", .options = &options }};
-    try writer.agent.question_prompt.syncFrom(alloc, &entries);
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.question_lender == null);
-    writer.agent.question_prompt.discard(alloc, "test");
-
-    // Switching to the subagent gives it back to its own screen, and nothing
-    // is lent while a subagent is on screen.
-    try App.AgentsAppRuntime.show(&app, writer);
-    try std.testing.expect(app.approval_lender == null);
-    try std.testing.expect(writer.agent.approval_prompt.isActive());
-    try std.testing.expect(!app.main_agent.approval_prompt.isActive());
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.approval_lender == null);
-
-    // Back on main it is lent again. In the subagent's own context the same
-    // request keeps it there; another one brings it back to be synced.
-    try App.AgentsAppRuntime.show(&app, null);
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.approval_lender == writer);
-    const InWriter = struct {
-        fn run(_: void, a: *App, agent: *agents.Agent) anyerror!void {
-            try std.testing.expect(a.keepLentApproval(agent, .{ .id = 7, .label = "shell ls" }));
-            try std.testing.expect(a.approval_lender != null);
-            try std.testing.expect(!a.keepLentApproval(agent, .{ .id = 8, .label = "shell pwd" }));
-            try std.testing.expect(a.approval_lender == null);
-            try std.testing.expect(agent.approval_prompt.isActive());
-        }
-    };
-    try App.AgentsAppRuntime.visit(&app, writer, {}, InWriter.run);
-    try std.testing.expect(!app.main_agent.approval_prompt.isActive());
-    try std.testing.expect(app.lentApproval() == null);
-}
-
-test "an approval answered on main's screen goes back, so the next one of the tree is lent" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer app.input_runtime.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const writer = try addTestChildAgent(&app, "writer-id");
-    writer.name = try alloc.dupe(u8, "writer");
-    const reader = try addTestChildAgent(&app, "reader-id");
-    reader.name = try alloc.dupe(u8, "reader");
-    defer for ([_]*agents.Agent{ &app.main_agent, &writer.agent, &reader.agent }) |agent| {
-        agent.approval_prompt.deinit(alloc);
-        agent.question_prompt.deinit(alloc);
-    };
-    _ = try writer.agent.approval_prompt.syncRequest(alloc, .{ .id = 7, .label = "shell ls", .origin = .{ .subagent = "writer" } });
-    _ = try reader.agent.approval_prompt.syncRequest(alloc, .{ .id = 9, .label = "shell pwd", .origin = .{ .subagent = "reader" } });
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.approval_lender == writer);
-
-    // The user answers it on main's screen: the prompt there clears and the
-    // writer's worker stops asking. Synced in the writer's context, the
-    // answered approval goes back instead of staying lent.
-    app.main_agent.approval_prompt.clearAfterAcceptedSubmission(alloc);
-    const InWriter = struct {
-        fn run(_: void, a: *App, agent: *agents.Agent) anyerror!void {
-            try std.testing.expect(!a.keepLentApproval(agent, null));
-            try std.testing.expect(a.approval_lender == null);
-            try std.testing.expect(!agent.approval_prompt.isActive());
-        }
-    };
-    try App.AgentsAppRuntime.visit(&app, writer, {}, InWriter.run);
-
-    // The reader's approval, still waiting, shows on main's screen next.
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.approval_lender == reader);
-    try std.testing.expectEqual(@as(u64, 9), app.main_agent.approval_prompt.request.?.id);
-}
-
-test "main's screen shows its tree's oldest prompt first, approval or question" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer app.input_runtime.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const writer = try addTestChildAgent(&app, "writer-id");
-    writer.name = try alloc.dupe(u8, "writer");
-    const asker = try addTestChildAgent(&app, "asker-id");
-    asker.name = try alloc.dupe(u8, "asker");
-    const reader = try addTestChildAgent(&app, "reader-id");
-    reader.name = try alloc.dupe(u8, "reader");
-    defer for ([_]*agents.Agent{ &app.main_agent, &writer.agent, &asker.agent, &reader.agent }) |agent| {
-        agent.approval_prompt.deinit(alloc);
-        agent.question_prompt.deinit(alloc);
-    };
-    // The asker's question comes first, then the reader's approval, then the
-    // writer's, though the writer started first.
-    const options = [_]types.QuestionOption{.{ .label = "Alpha", .description = null }};
-    const entries = [_]types.QuestionBatchEntry{.{ .question = "Pick one?", .options = &options }};
-    try asker.agent.question_prompt.syncFrom(alloc, &entries);
-    app.notePromptAsked(&asker.agent, .question);
-    _ = try reader.agent.approval_prompt.syncRequest(alloc, .{ .id = 9, .label = "shell pwd", .origin = .{ .subagent = "reader" } });
-    app.notePromptAsked(&reader.agent, .approval);
-    _ = try writer.agent.approval_prompt.syncRequest(alloc, .{ .id = 7, .label = "shell ls", .origin = .{ .subagent = "writer" } });
-    app.notePromptAsked(&writer.agent, .approval);
-
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.question_lender == asker);
-    try std.testing.expect(app.approval_lender == null);
-
-    // Once the question is answered, the reader's approval, asked next, shows.
-    _ = App.AgentsAppRuntime.returnQuestion(&app);
-    asker.agent.question_prompt.discard(alloc, "test");
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.approval_lender == reader);
-    try std.testing.expectEqual(@as(u64, 9), app.main_agent.approval_prompt.request.?.id);
-
-    // Shown on its own screen and back, it is still the oldest.
-    try App.AgentsAppRuntime.show(&app, reader);
-    try App.AgentsAppRuntime.show(&app, null);
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.approval_lender == reader);
 }
 
 test "a hidden subagent's question is lent to main's screen and goes back on a switch" {
@@ -6104,50 +5894,6 @@ test "a subagent's tools work under its admission, with no subagent host" {
     try std.testing.expectEqual(types.PermissionMode.yolo, main_ctx.permission_mode);
     try std.testing.expect(main_ctx.worker == &app.main_agent.worker);
     try std.testing.expect(main_ctx.lifecycle_scope.kind == .interactive);
-}
-
-test "each instance keeps its own session approvals while permission mode stays full access" {
-    const alloc = std.testing.allocator;
-    const Permission = app_permission_runtime.Runtime(App);
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    defer Permission.deinitSessionGrants(&app, &app.main_agent);
-    const second = try addTestChildAgent(&app, "instance-2");
-    second.agent.role = .instance;
-    const child = try addTestChildAgent(&app, "child-1");
-    defer App.AgentsAppRuntime.shutdownChildren(&app);
-
-    // Each instance has its own mode.
-    Permission.initMode(&app, &app.main_agent, .ask);
-    Permission.initMode(&app, &second.agent, .ask);
-    Permission.setMode(&app, &second.agent, .yolo);
-    try std.testing.expectEqual(types.PermissionMode.yolo, Permission.modeOf(&app, &app.main_agent));
-    try std.testing.expectEqual(types.PermissionMode.yolo, Permission.modeOf(&app, &second.agent));
-    try std.testing.expectEqual(types.PermissionMode.yolo, Permission.livePermissionSnapshot(&app, &second.agent).mode);
-
-    // An approval belongs to the instance whose turn asked for it.
-    try Permission.allowForSession(&app, &second.agent, "run_command", "/tmp/workspace::zig build");
-    const second_count = Permission.grantsOf(&app, &second.agent).len;
-    try std.testing.expect(second_count > 0);
-    try std.testing.expectEqual(@as(usize, 0), Permission.grantsOf(&app, &app.main_agent).len);
-
-    // A subagent's still go to the first instance, as before instances.
-    try Permission.allowForSession(&app, &child.agent, "run_command", "/tmp/workspace::zig fmt");
-    try std.testing.expect(Permission.grantsOf(&app, &app.main_agent).len > 0);
-    try std.testing.expect(Permission.grantsOf(&app, &child.agent).ptr == Permission.grantsOf(&app, &app.main_agent).ptr);
-    try std.testing.expectEqual(second_count, Permission.grantsOf(&app, &second.agent).len);
-
-    // A session ending clears only that instance's approvals.
-    Permission.clearSessionGrants(&app, &app.main_agent);
-    try std.testing.expectEqual(@as(usize, 0), Permission.grantsOf(&app, &app.main_agent).len);
-    try std.testing.expectEqual(second_count, Permission.grantsOf(&app, &second.agent).len);
-
-    // What the second instance's screen reports is its own.
-    const view = Permission.viewOf(&app, &second.agent);
-    try std.testing.expectEqual(types.PermissionMode.yolo, view.mode);
-    try std.testing.expectEqual(second_count, view.grants.items.len);
 }
 
 test "a subagent's turn is stamped with its run's model, permissions, credential, and root request" {

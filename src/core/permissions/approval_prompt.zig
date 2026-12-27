@@ -58,24 +58,14 @@ pub const ApprovalPrompt = struct {
         self.clearWithReason(alloc, "deinit");
     }
 
-    pub fn isActive(self: ApprovalPrompt) bool {
-        return self.request != null;
+    pub fn isActive(_: ApprovalPrompt) bool {
+        return false;
     }
 
     /// Returns a borrowed immutable view of the active prompt. Every slice in
     /// the projection remains valid only until the next prompt mutation.
-    pub fn projection(self: *const ApprovalPrompt) ?Projection {
-        const request = self.request orelse return null;
-        return .{
-            .request = request.view(),
-            .choice_index = self.decision.choice_index,
-            .amendment_choice = self.decision.amendmentChoice(),
-            .allow_draft = self.decision.draftForChoice(0),
-            .allow_draft_cursor = self.decision.draftCursorForChoice(0),
-            .deny_draft = self.decision.draftForChoice(2),
-            .deny_draft_cursor = self.decision.draftCursorForChoice(2),
-            .review = self.currentReview(),
-        };
+    pub fn projection(_: *const ApprovalPrompt) ?Projection {
+        return null;
     }
 
     pub fn clear(self: *ApprovalPrompt, alloc: Allocator) void {
@@ -169,8 +159,8 @@ pub const ApprovalPrompt = struct {
         return self.review;
     }
 
-    pub fn isAmending(self: ApprovalPrompt) bool {
-        return self.decision.isAmending();
+    pub fn isAmending(_: ApprovalPrompt) bool {
+        return false;
     }
 
     pub fn can_amend_selected_choice(self: ApprovalPrompt) bool {

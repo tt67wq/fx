@@ -1382,67 +1382,6 @@ test "active hard-newline footer renders normally at height nine" {
     try expectActiveInputSurvivesResize("a\nb", 9, 1);
 }
 
-test "active file approval resize preserves request selection and priority projection" {
-    const alloc = std.testing.allocator;
-    var h = try Harness.init(alloc, 96, 24, 4);
-    defer h.deinit();
-
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-    const preview_lines = [_]diff_mod.PreviewLine{
-        .{ .op = .deletion, .old_line = 2, .text = "before" },
-        .{ .op = .addition, .new_line = 2, .text = "after" },
-    };
-    try std.testing.expect(try approval.syncRequest(alloc, .{
-        .label = "edit_file note.txt",
-        .file = .{
-            .kind = .edit,
-            .intent = .mutation,
-            .preview = .{
-                .path = "note.txt",
-                .lines = &preview_lines,
-                .additions = 1,
-                .deletions = 1,
-                .truncated = false,
-            },
-            .scope = .workspace_files,
-        },
-    }));
-    approval.decision.choice_index = 2;
-    const request_ptr = approval.request.?.label.ptr;
-
-    try h.shell.initViewport(&h.metrics, 4);
-    h.shell.owned_top_row = 1;
-
-    for ([_]u16{ 8, 9, 11, 8 }) |height| {
-        try h.vt.resize(80, height);
-        try shell_runtime.applyResizeWithLayout(
-            &h.shell,
-            &h.metrics,
-            layoutFor(80, height, 4),
-            true,
-        );
-        h.frame_redraw = true;
-        try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-        try h.flush();
-
-        try std.testing.expect(approval.isActive());
-        try std.testing.expectEqual(request_ptr, approval.request.?.label.ptr);
-        try std.testing.expectEqual(@as(u8, 2), approval.decision.choice_index);
-        try expectCommittedFooterContains(&h, "note.txt");
-        try expectCommittedFooterContains(&h, "- before");
-        try expectCommittedFooterContains(&h, "+ after");
-        try expectCommittedFooterContains(&h, "1  Apply once");
-        try expectCommittedFooterContains(
-            &h,
-            "2  Apply + allow workspace file access for this session",
-        );
-        try expectCommittedFooterContains(&h, "❯ 3  Don't apply");
-    }
-}
-
 test "double trailing newline renders one blank row before footer" {
     var h = try Harness.init(std.testing.allocator, 80, 22, 4);
     defer h.deinit();
@@ -4387,76 +4326,6 @@ test "bottom assistant line ending mid-row keeps one blank row before footer" {
     try expectAtLeastOneBlankRowBetween(&h, final_row, footer_row);
 }
 
-test "approval banner keeps one blank row after bottom assistant line" {
-    var h = try Harness.init(std.testing.allocator, 80, 30, 4);
-    defer h.deinit();
-
-    var input = InputRuntime{};
-    defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
-
-    try h.shell.initViewport(&h.metrics, 1);
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(h.alloc);
-    var i: usize = 0;
-    while (i < 14) : (i += 1) {
-        const line = try h.alloc.print("filler line {d}\n", .{i});
-        defer h.alloc.free(line);
-        try body.appendSlice(h.alloc, line);
-    }
-    try body.appendSlice(h.alloc, "final assistant tail");
-    _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, body.items);
-    _ = try approval.syncRequest(h.alloc, .{ .label = "read_file" });
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    const final_row = try findRowContaining(&h, "final assistant tail");
-    const footer_row = try findFirstDividerRowAfter(&h, final_row);
-    try expectAtLeastOneBlankRowBetween(&h, final_row, footer_row);
-    try expectGridContains(&h, "Would you like to allow this action?");
-}
-
-test "approval banner frames prompt after completed tool status" {
-    var h = try Harness.init(std.testing.allocator, 80, 24, 4);
-    defer h.deinit();
-
-    var input = InputRuntime{};
-    defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
-
-    try h.shell.initViewport(&h.metrics, 1);
-    var body: std.ArrayList(u8) = .empty;
-    defer body.deinit(h.alloc);
-    var i: usize = 0;
-    while (i < 10) : (i += 1) {
-        const line = try h.alloc.print("filler line {d}\n", .{i});
-        defer h.alloc.free(line);
-        try body.appendSlice(h.alloc, line);
-    }
-    _ = try h.shell.appendRawTranscriptEntryClassified(h.alloc, body.items, .subagent_status);
-    _ = try appendCompletedToolStatus(&h, "Listed project");
-    _ = try approval.syncRequest(h.alloc, .{ .label = "read_file" });
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    const status_row = try findRowContaining(&h, "Listed project");
-    const top_divider_row = try findFirstDividerRowAfter(&h, status_row);
-    const header_row = try findRowContaining(&h, "Permission needed · Choose one");
-    const question_row = try findRowContaining(&h, "Would you like to allow this action?");
-    const reason_row = try findRowContaining(&h, "Reason:");
-    try expectExactlyOneBlankRowBetween(&h, status_row, top_divider_row);
-    try std.testing.expectEqual(top_divider_row + 1, header_row);
-    try std.testing.expectEqual(top_divider_row + 2, question_row);
-    try std.testing.expectEqual(question_row + 1, reason_row);
-    try expectGridContains(&h, "1. Yes");
-    try expectGridContains(&h, "2. Yes, and don't ask again");
-    try expectGridContains(&h, "3. No");
-}
-
 test "welcome logo stays pinned while middle transcript rows overflow" {
     var h = try Harness.init(std.testing.allocator, 96, 43, 4);
     defer h.deinit();
@@ -6321,7 +6190,7 @@ test "slash main page renders header categories selection range and contextual c
     try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
     try h.flush();
 
-    try expectGridContains(&h, "Commands 40 · type to filter");
+    try expectGridContains(&h, "Commands 39 · type to filter");
     try expectGridContains(&h, "1–6");
     try expectGridContains(&h, "/help");
     try expectGridContains(&h, "General");
@@ -6334,15 +6203,15 @@ test "slash main page renders header categories selection range and contextual c
     try expectGridContains(&h, "2–7");
 
     input.inputResetState().clearCurrent(alloc);
-    try input.edit_state.input.appendSlice(alloc, "/permissions ");
+    try input.edit_state.input.appendSlice(alloc, "/statusline ");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
     try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
     try h.flush();
 
-    try expectGridContains(&h, "ask");
+    try expectGridContains(&h, "context");
     try expectGridContains(&h, "test-model");
-    try expectGridNotContains(&h, "Commands 40");
+    try expectGridNotContains(&h, "Commands 39 · type");
     try expectGridNotContains(&h, "↑↓ navigate");
 }
 
@@ -6543,43 +6412,6 @@ test "typed file picker survives one hundred tiny and wide resize oscillations w
     try std.testing.expectEqual(@as(usize, 3), ctx.file_completion_window_start);
 }
 
-test "approval footer growth preserves raw status row over stale footer frame" {
-    const alloc = std.testing.allocator;
-    var h = try Harness.init(alloc, 80, 30, 4);
-    defer h.deinit();
-
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
-    var frame_redraw = true;
-
-    try h.shell.initViewport(&h.metrics, 15);
-
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
-    try h.flush();
-
-    const status_row = h.shell.cursor_row;
-    try std.testing.expectEqual(status_row, h.shell.footer_viewport.geometry.top);
-
-    const status_line = "\xe2\x96\xb8 Loading skill next-best-practices";
-    _ = try h.shell.appendRawTranscriptEntry(alloc, status_line ++ "\n");
-    _ = try approval.syncRequest(alloc, .{ .label = "skill next-best-practices" });
-
-    // Footer growth follows transcript paint; its stale clear must preserve the status row.
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
-    try h.flush();
-
-    try expectGridContains(&h, "Would you like to run this skill?");
-    try expectGridContains(&h, "Reason:");
-    try expectGridContains(&h, "1. Yes");
-    try expectGridContains(&h, "2. Yes, and don't ask again");
-    try expectGridContains(&h, "3. No");
-    try expectGridContains(&h, status_line);
-}
-
 const approval_scrollback_transcript =
     "APPROVAL_SCROLLBACK_01\nAPPROVAL_SCROLLBACK_02\nAPPROVAL_SCROLLBACK_03\n" ++
     "APPROVAL_SCROLLBACK_04\nAPPROVAL_SCROLLBACK_05\nAPPROVAL_SCROLLBACK_06\n" ++
@@ -6595,134 +6427,6 @@ const approval_scrollback_transcript =
     "APPROVAL_SCROLLBACK_34\nAPPROVAL_SCROLLBACK_35\nAPPROVAL_SCROLLBACK_36\n" ++
     "APPROVAL_SCROLLBACK_37\nAPPROVAL_SCROLLBACK_38\nAPPROVAL_SCROLLBACK_39\n" ++
     "APPROVAL_SCROLLBACK_40\n";
-
-test "compact command completion keeps restored history footer stable" {
-    const alloc = std.testing.allocator;
-    var h = try Harness.init(alloc, 173, 39, 4);
-    defer h.deinit();
-
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
-    try h.shell.initViewport(&h.metrics, 1);
-    _ = try h.shell.appendRawTranscriptEntry(alloc, text_utils.repeat("history\n", 30));
-    const id = types.ToolLifecycleId{ .turn_id = 1, .call_id = "command" };
-    _ = try h.shell.applyToolLifecycle(alloc, .{ .authoritative_started = .{
-        .id = id,
-        .reconciles_provisional_call_id = null,
-        .tool_name = "run_command",
-        .activity_kind = .command,
-        .arguments_json = "{\"command\":\"sleep 5\"}",
-    } });
-    try std.testing.expect(try approval.syncRequest(alloc, .{
-        .label = "shell.run sleep 5",
-        .command = "sleep 5",
-    }));
-
-    var ctx = defaultFooterContext(&input);
-    ctx.stream.active = true;
-    h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
-    try h.flush();
-    approval.clear(alloc);
-    h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
-    try h.flush();
-
-    const running_row = try findRowContaining(&h, "run_command");
-    const running_thinking_row = try findRowContaining(&h, "Thinking");
-    const running_footer_row = try findFirstDividerRowAfter(&h, running_thinking_row);
-    try std.testing.expect(h.shell.transcriptCommitDiagnostic().visual_offset > 0);
-    try expectExactlyOneBlankRowBetween(&h, running_row, running_thinking_row);
-    try expectExactlyOneBlankRowBetween(&h, running_thinking_row, running_footer_row);
-
-    _ = try h.shell.applyToolLifecyclePreservingNormalBufferAnchor(alloc, .{ .terminal = .{
-        .id = id,
-        .outcome = .{ .kind = .completed, .summary = "Ran sleep 5" },
-        .result = "",
-    } });
-    h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
-    try h.flush();
-
-    const completed_row = try findRowContaining(&h, "Ran sleep 5");
-    const completed_thinking_row = try findRowContaining(&h, "Thinking");
-    const completed_footer_row = try findFirstDividerRowAfter(&h, completed_thinking_row);
-    try std.testing.expectEqual(running_row, completed_row);
-    try std.testing.expectEqual(running_thinking_row, completed_thinking_row);
-    try std.testing.expectEqual(running_footer_row, completed_footer_row);
-    try expectExactlyOneBlankRowBetween(&h, completed_row, completed_thinking_row);
-    try expectExactlyOneBlankRowBetween(&h, completed_thinking_row, completed_footer_row);
-}
-
-test "inline approval footer reflow replays displaced transcript history" {
-    const alloc = std.testing.allocator;
-    var h = try Harness.init(alloc, 120, 36, 4);
-    defer h.deinit();
-
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
-    try h.shell.initViewport(&h.metrics, 1);
-    _ = try h.shell.appendRawTranscriptEntry(
-        alloc,
-        approval_scrollback_transcript,
-    );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    const transcript_before = try alloc.dupe(u8, h.shell.notebook.transcript.items);
-    defer alloc.free(transcript_before);
-    const idle_footer_top = h.shell.committed_frame_layout.footer_area.top;
-    const idle_footer_extra = h.shell.extra_input_rows;
-    const idle_footer_base_rows = h.shell.footer_reserved_base_rows;
-
-    try std.testing.expect(try approval.syncRequest(alloc, .{
-        .label = "shell.run printf approval-scrollback",
-        .command = "printf approval-scrollback",
-    }));
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    try std.testing.expect(h.shell.committed_frame_layout.footer_area.top < idle_footer_top);
-    try std.testing.expect(
-        h.shell.extra_input_rows != idle_footer_extra or
-            h.shell.footer_reserved_base_rows != idle_footer_base_rows,
-    );
-    try expectGridContains(&h, "Would you like to run the following command?");
-    try std.testing.expectEqualStrings(transcript_before, h.shell.notebook.transcript.items);
-    const footer_history_rows = h.last_frame.planned_scroll_rows;
-    try std.testing.expect(footer_history_rows > 0);
-    try std.testing.expectEqual(footer_history_rows, h.last_frame.committed_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.unplanned_scroll_rows);
-    try std.testing.expect(h.last_frame.document_append_bytes > 0);
-    try std.testing.expectEqual(
-        @as(?u16, footer_history_rows),
-        h.last_frame.document_append_clear_rows,
-    );
-
-    approval.clear(alloc);
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    try std.testing.expectEqualStrings(transcript_before, h.shell.notebook.transcript.items);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.committed_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.unplanned_scroll_rows);
-    try std.testing.expectEqual(
-        render_engine.terminal_diff.ShadowCommitState.committed,
-        h.last_frame.shadow_state,
-    );
-    try std.testing.expectEqual(idle_footer_extra, h.shell.extra_input_rows);
-    try std.testing.expectEqual(idle_footer_base_rows, h.shell.footer_reserved_base_rows);
-    try expectGridNotContains(&h, "Would you like to run the following command?");
-}
 
 test "footer reflow rebases a same-height transcript rewrite without history scroll" {
     const alloc = std.testing.allocator;
@@ -6830,104 +6534,6 @@ test "footer reflow replays an unchanged displaced prefix across a later rewrite
     try std.testing.expect(facts.geometry_rebase);
     try std.testing.expect(facts.semantic_rows > 0);
     try std.testing.expect(facts.planned_rows > 0);
-}
-
-test "inline approval footer reflow preserves concurrent transcript progress" {
-    const alloc = std.testing.allocator;
-    var h = try Harness.init(alloc, 80, 20, 4);
-    defer h.deinit();
-
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
-    try h.shell.initViewport(&h.metrics, 1);
-    _ = try h.shell.streamAssistantChunk(
-        alloc,
-        &h.metrics,
-        approval_scrollback_transcript,
-    );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    const idle_footer_top = h.shell.committed_frame_layout.footer_area.top;
-    const append_one = "APPROVAL_MIXED_APPEND_01";
-    const append_two = "APPROVAL_MIXED_APPEND_02";
-    try std.testing.expect(try approval.syncRequest(alloc, .{
-        .label = "shell.run printf approval-mixed",
-        .command = "printf approval-mixed",
-    }));
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    try std.testing.expect(h.shell.committed_frame_layout.footer_area.top < idle_footer_top);
-    const footer_history_rows =
-        idle_footer_top - h.shell.committed_frame_layout.footer_area.top;
-    try std.testing.expectEqual(footer_history_rows, h.last_frame.planned_scroll_rows);
-    try std.testing.expectEqual(footer_history_rows, h.last_frame.committed_scroll_rows);
-    try std.testing.expect(h.last_frame.document_append_bytes > 0);
-    try std.testing.expectEqual(
-        @as(?u16, footer_history_rows),
-        h.last_frame.document_append_clear_rows,
-    );
-    _ = try h.shell.streamAssistantChunk(
-        alloc,
-        &h.metrics,
-        append_one ++ "\n" ++ append_two ++ "\n",
-    );
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    // Complete streamed rows are final even while the producer remains open,
-    // so they enter history instead of sliding the viewport by repaint.
-    try std.testing.expectEqual(@as(u16, 2), h.last_frame.planned_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 2), h.last_frame.committed_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.unplanned_scroll_rows);
-    try std.testing.expect(h.last_frame.document_append_bytes > 0);
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(u8, h.shell.notebook.transcript.items, append_one),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(u8, h.shell.notebook.transcript.items, append_two),
-    );
-    try std.testing.expectEqual(@as(usize, 1), try countGridOccurrences(&h, append_one));
-    try std.testing.expectEqual(@as(usize, 1), try countGridOccurrences(&h, append_two));
-
-    // Closing the producer has no completed-row debt left to settle.
-    h.shell.notebook.transcript_release = h.shell.notebook.transcript_release.with_assistant_tail_writable(false);
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.unplanned_scroll_rows);
-    try std.testing.expectEqual(@as(usize, 1), try countGridOccurrences(&h, append_one));
-    try std.testing.expectEqual(@as(usize, 1), try countGridOccurrences(&h, append_two));
-
-    approval.clear(alloc);
-    h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try h.flush();
-
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.committed_scroll_rows);
-    try std.testing.expectEqual(@as(u16, 0), h.last_frame.unplanned_scroll_rows);
-    try std.testing.expectEqual(
-        render_engine.terminal_diff.ShadowCommitState.committed,
-        h.last_frame.shadow_state,
-    );
-    try std.testing.expect(h.last_frame.transcript_history_floor_respected);
-    try std.testing.expect(h.shell.committed_frame_layout.footer_area.top < idle_footer_top);
-    try std.testing.expectEqual(
-        h.shell.last_visible_transcript_last_row + 2,
-        h.shell.committed_frame_layout.footer_area.top,
-    );
-    try std.testing.expectEqual(@as(usize, 1), try countGridOccurrences(&h, append_one));
-    try std.testing.expectEqual(@as(usize, 1), try countGridOccurrences(&h, append_two));
 }
 
 test "slash picker release keeps concurrent transcript progress single-painted" {

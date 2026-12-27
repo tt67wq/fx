@@ -51,7 +51,6 @@ const auto_upgrade = @import("../upgrade/auto_upgrade.zig");
 const upgrade_helpers = @import("../upgrade/upgrade_helpers.zig");
 const test_ui_input = @import("../../ui/input/runtime.zig");
 const visual_layout = @import("../../ui/input/visual_layout.zig");
-const approval_ui = @import("../../ui/footer/approval_ui.zig");
 const interaction_state = @import("../../ui/footer/interaction_state.zig");
 const approval_prompt = @import("../permissions/approval_prompt.zig");
 const picker_presentation = @import("../../ui/footer/picker_presentation.zig");
@@ -71,7 +70,6 @@ const input_completion_runtime = @import("input_completion_runtime.zig");
 const provider_picker_runtime = @import("provider_picker_runtime.zig");
 const input_paste_runtime = @import("input_paste_runtime.zig");
 const input_submit_runtime = @import("input_submit_runtime.zig");
-const input_approval_runtime = @import("input_approval_runtime.zig");
 const input_question_runtime = @import("input_question_runtime.zig");
 const input_full_transcript_runtime = @import("input_full_transcript_runtime.zig");
 const input_selection_runtime = @import("input_selection_runtime.zig");
@@ -177,7 +175,6 @@ pub fn Runtime(comptime App: type) type {
         const provider_picker_rt = provider_picker_runtime.Runtime(App);
         const paste_rt = input_paste_runtime.PasteEditRuntime(App);
         const submit_rt = input_submit_runtime.SubmitRuntime(App);
-        const approval_rt = input_approval_runtime.ApprovalRuntime(App);
         const question_rt = input_question_runtime.QuestionRuntime(App);
         const interrupt_rt = input_interrupt_runtime.InterruptRuntime(App);
         const full_transcript_rt = input_full_transcript_runtime.Runtime(App);
@@ -194,9 +191,7 @@ pub fn Runtime(comptime App: type) type {
         const routePlainVertical = completion_rt.routePlainVertical;
         const routeVisiblePickerMove = completion_rt.routeVisiblePickerMove;
         const navigateModelPicker = completion_rt.navigateModelPicker;
-        const cancelApprovalOperation = approval_rt.cancelApprovalOperation;
 
-        const routeApprovalEscapeAction = approval_rt.routeApprovalEscapeAction;
         const routeQuestionEscapeAction = question_rt.routeQuestionEscapeAction;
         const submitQuestionBatch = question_rt.submitQuestionBatch;
         pub const rerenderQuestionBlock = question_rt.rerenderQuestionBlock;
@@ -936,7 +931,7 @@ pub fn Runtime(comptime App: type) type {
             app: *App,
             decoded: input_action.Action,
             composer_shortcut: ?input_action.ShortcutAction,
-            approval_focused_edit: ?approval_decision.DraftAction,
+            _: ?approval_decision.DraftAction,
             question_action: ?question_prompt.Action,
             was_cancel_pending: bool,
             max_input_len: usize,
@@ -1004,16 +999,6 @@ pub fn Runtime(comptime App: type) type {
                     agents.screenAgentOf(app),
                     resolved,
                     question_action,
-                );
-                return .done;
-            }
-
-            if (agents.screenAgentOf(app).approval_prompt.isActive()) {
-                try approval_rt.routeApprovalEscapeAction(
-                    app,
-                    agents.screenAgentOf(app),
-                    resolved,
-                    approval_focused_edit,
                 );
                 return .done;
             }
@@ -1221,18 +1206,6 @@ pub fn Runtime(comptime App: type) type {
                         );
                     }
                     return true;
-                }
-                if (raw.approval_action) |action| {
-                    switch (try approval_rt.handlePermissionActionBounded(
-                        app,
-                        agent,
-                        action,
-                        max_input_len,
-                    )) {
-                        .consumed => app.input_runtime.input_limit_rejection = input_limit_rejection.clear(),
-                        .ignored => {},
-                        .limit_exceeded => try input_limit_feedback.report(App, app, .approval_amendment, 1),
-                    }
                 }
                 return true;
             }
@@ -2863,12 +2836,6 @@ pub fn Runtime(comptime App: type) type {
                     try question_rt.cancelQuestionPrompt(app, agent);
                     return;
                 }
-                if (agent.approval_prompt.isActive()) {
-                    try approval_rt.cancelApprovalOperation(app, agent);
-                    _ = disarmEscapeClear(app);
-                    _ = disarmEscapeInterrupt(app, "approval_prompt");
-                    return;
-                }
                 if (cancelCompactCommandMenu(app) or (try cancelMcpHostMenu(app)) or cancelSettingsMenu(app) or cancelHelpMenu(app) or cancelModelMenu(app) or cancelSkillsMenu(app) or cancelSessionMenu(app, agent) or cancelForkMenu(app, agent) or cancelEffortMenu(app)) {
                     _ = disarmEscapeClear(app);
                     _ = disarmEscapeInterrupt(app, "menu");
@@ -2919,10 +2886,6 @@ pub fn Runtime(comptime App: type) type {
                 return;
             }
 
-            if (agent.approval_prompt.isActive()) {
-                _ = disarmEscapeClear(app);
-                return;
-            }
             if (cancelCompactCommandMenu(app) or (try cancelMcpHostMenu(app)) or cancelSettingsMenu(app) or cancelHelpMenu(app) or cancelModelMenu(app) or cancelSkillsMenu(app) or cancelSessionMenu(app, agent) or cancelForkMenu(app, agent) or cancelEffortMenu(app)) {
                 _ = disarmEscapeClear(app);
                 app.shell.render_requests.request(.footer);
@@ -6136,170 +6099,6 @@ test "app_input_runtime Enter consumes an empty session catalog result" {
     try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
 }
 
-test "app_input_runtime approval escape arrows move choices directly" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    app.agent().approval_prompt.decision.choice_index = 1;
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .history_up, null);
-    try std.testing.expectEqual(@as(u8, 0), app.agent().approval_prompt.decision.choice_index);
-    try std.testing.expectEqual(@as(usize, 0), app.approval_screen.document_scroll_rows);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-
-    app.shell.render_requests.clearReason(.modal);
-    app.agent().approval_prompt.decision.choice_index = 1;
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .cursor_left, null);
-    try std.testing.expectEqual(@as(u8, 0), app.agent().approval_prompt.decision.choice_index);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-
-    app.shell.render_requests.clearReason(.modal);
-    app.agent().approval_prompt.decision.choice_index = 1;
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .history_down, null);
-    try std.testing.expectEqual(@as(u8, 2), app.agent().approval_prompt.decision.choice_index);
-    try std.testing.expectEqual(@as(usize, 0), app.approval_screen.document_scroll_rows);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-
-    app.shell.render_requests.clearReason(.modal);
-    app.agent().approval_prompt.decision.choice_index = 1;
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .cursor_right, null);
-    try std.testing.expectEqual(@as(u8, 2), app.agent().approval_prompt.decision.choice_index);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-}
-
-test "app_input_runtime approval amendment arrows edit the selected draft" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-        .label = "shell.run npm test",
-    }));
-    try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-    try Runtime(RoutingFakeApp).handleByte(&app, 'a', 4096, 100);
-    try Runtime(RoutingFakeApp).handleByte(&app, 'b', 4096, 100);
-    try Runtime(RoutingFakeApp).handleByte(&app, 'c', 4096, 100);
-
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .cursor_left, null);
-    try std.testing.expectEqual(@as(usize, 3), app.agent().approval_prompt.draftCursorForChoice(0));
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .cursor_left, .cursor_left);
-    try std.testing.expectEqual(@as(u8, 0), app.agent().approval_prompt.decision.choice_index);
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try std.testing.expectEqual(@as(usize, 2), app.agent().approval_prompt.draftCursorForChoice(0));
-}
-
-test "app_input_runtime routes approval amendment home end delete and word movement" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-        .label = "shell.run npm test",
-    }));
-    try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-    for ("alpha beta") |byte| try Runtime(RoutingFakeApp).handleByte(&app, byte, 4096, 100);
-
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .home, .cursor_home);
-    try std.testing.expectEqual(@as(usize, 0), app.agent().approval_prompt.draftCursorForChoice(0));
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .word_right, .cursor_word_right);
-    try std.testing.expectEqual(@as(usize, "alpha".len), app.agent().approval_prompt.draftCursorForChoice(0));
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .delete_next, .delete_next);
-    try std.testing.expectEqualStrings("alphabeta", app.agent().approval_prompt.decision.selectedDraft());
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(&app, (&app).agent(), .end, .cursor_end);
-    try std.testing.expectEqual(app.agent().approval_prompt.decision.selectedDraft().len, app.agent().approval_prompt.draftCursorForChoice(0));
-}
-
-test "app_input_runtime routes focused editor aliases into approval amendment only" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try app.input_runtime.edit_state.input.appendSlice(alloc, "hidden composer");
-    app.input_runtime.edit_state.cursor = app.input_runtime.edit_state.input.items.len;
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-        .label = "shell.run npm test",
-    }));
-
-    try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-    try feedRoutingBytes(&app, "alpha beta gamma");
-
-    try Runtime(RoutingFakeApp).handleByte(&app, 1, 4096, 100);
-    try std.testing.expectEqual(@as(usize, 0), app.agent().approval_prompt.draftCursorForChoice(0));
-    try Runtime(RoutingFakeApp).handleByte(&app, 5, 4096, 100);
-    try std.testing.expectEqual(app.agent().approval_prompt.decision.selectedDraft().len, app.agent().approval_prompt.draftCursorForChoice(0));
-    try Runtime(RoutingFakeApp).handleByte(&app, 2, 4096, 100);
-    try std.testing.expectEqual(app.agent().approval_prompt.decision.selectedDraft().len - 1, app.agent().approval_prompt.draftCursorForChoice(0));
-    try Runtime(RoutingFakeApp).handleByte(&app, 6, 4096, 100);
-    try std.testing.expectEqual(app.agent().approval_prompt.decision.selectedDraft().len, app.agent().approval_prompt.draftCursorForChoice(0));
-
-    try Runtime(RoutingFakeApp).handleByte(&app, 23, 4096, 100);
-    try std.testing.expectEqualStrings("alpha beta ", app.agent().approval_prompt.decision.selectedDraft());
-    try Runtime(RoutingFakeApp).handleByte(&app, 21, 4096, 100);
-    try std.testing.expectEqualStrings("", app.agent().approval_prompt.decision.selectedDraft());
-
-    try feedRoutingBytes(&app, "alpha beta");
-    try Runtime(RoutingFakeApp).handleByte(&app, 1, 4096, 100);
-    try feedRoutingBytes(&app, "\x1bd");
-    try std.testing.expectEqualStrings("beta", app.agent().approval_prompt.decision.selectedDraft());
-    try Runtime(RoutingFakeApp).handleByte(&app, 5, 4096, 100);
-    try feedRoutingBytes(&app, "\x1b\x7f");
-    try std.testing.expectEqualStrings("", app.agent().approval_prompt.decision.selectedDraft());
-
-    try feedRoutingBytes(&app, "left right");
-    try Runtime(RoutingFakeApp).handleByte(&app, 1, 4096, 100);
-    try Runtime(RoutingFakeApp).handleByte(&app, 6, 4096, 100);
-    try Runtime(RoutingFakeApp).handleByte(&app, 11, 4096, 100);
-    try std.testing.expectEqualStrings("l", app.agent().approval_prompt.decision.selectedDraft());
-    try std.testing.expectEqualStrings("hidden composer", app.input_runtime.edit_state.input.items);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-}
-
-test "app_input_runtime approval wheel scrolls only a committed overflowing file document" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(
-        alloc,
-        routingFileApprovalRequest(41),
-    ));
-
-    app.approval_screen.recordScreenCommit(41, .{
-        .request_id = 41,
-        .rows = 24,
-        .cols = 80,
-        .file_identity_visible = true,
-        .all_decision_controls_visible = true,
-        .changed_or_notice_visible = true,
-        .document_scrollable = true,
-    });
-    app.approval_screen.document_scroll_rows = 3;
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(
-        &app,
-        (&app).agent(),
-        .{ .mouse_wheel = .up },
-        null,
-    );
-    try std.testing.expectEqual(@as(usize, 6), app.approval_screen.document_scroll_rows);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-
-    app.shell.render_requests.clearReason(.modal);
-    app.approval_screen.recordScreenCommit(41, .{
-        .request_id = 41,
-        .rows = 24,
-        .cols = 80,
-        .file_identity_visible = true,
-        .all_decision_controls_visible = true,
-        .changed_or_notice_visible = true,
-        .document_scrollable = false,
-    });
-    try Runtime(RoutingFakeApp).routeApprovalEscapeAction(
-        &app,
-        (&app).agent(),
-        .{ .mouse_wheel = .down },
-        null,
-    );
-    try std.testing.expectEqual(@as(usize, 6), app.approval_screen.document_scroll_rows);
-    try std.testing.expect(!app.shell.render_requests.hasReason(.modal));
-}
-
 test "app_input_runtime submits raw model command when picker has no selection" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -7775,98 +7574,6 @@ test "app_input_runtime question modal ignores non-modal text" {
     try std.testing.expectEqual(@as(usize, 0), app.agent().worker.submitted_question_count);
 }
 
-test "app_input_runtime approval modal ignores non-modal text" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    try feedRoutingBytes(&app, "queue approval sentinel text");
-
-    try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
-    try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-}
-
-test "app_input_runtime modal controls win before ordinary modal input" {
-    const alloc = std.testing.allocator;
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        const opts = [_]types.QuestionOption{
-            .{ .label = "Alpha", .description = null },
-            .{ .label = "Beta", .description = null },
-        };
-        const entries = [_]types.QuestionBatchEntry{
-            .{ .question = "Continue?", .options = &opts },
-        };
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-
-        try Runtime(RoutingFakeApp).handleByte(&app, '2', 4096, 100);
-
-        try std.testing.expectEqual(@as(usize, 1), app.agent().worker.submitted_question_count);
-        try std.testing.expectEqualStrings(
-            "Beta",
-            app.agent().worker.submitted_question_answer[0..app.agent().worker.submitted_question_answer_len],
-        );
-        try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-            .label = "shell.run npm test",
-            .amendment_allowed = true,
-        }));
-
-        try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-        try Runtime(RoutingFakeApp).handleByte(&app, 'x', 4096, 100);
-
-        try std.testing.expect(app.agent().approval_prompt.isAmending());
-        try std.testing.expectEqualStrings("x", app.agent().approval_prompt.decision.selectedDraft());
-        try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
-        try std.testing.expect(app.agent().worker.submitted_permission == null);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-        try Runtime(RoutingFakeApp).handleByte(&app, '3', 4096, 100);
-
-        try std.testing.expectEqual(ToolPermissionDecision.deny, app.agent().worker.submitted_permission.?);
-        try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
-    }
-}
-
-test "app_input_runtime raw CSI-u digits stay isolated from approval selection" {
-    const alloc = std.testing.allocator;
-    const sequences = [_][]const u8{
-        "\x1b[49;5u",
-        "\x1b[\x1b[49;5u",
-    };
-
-    for (sequences) |sequence| {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-        app.agent().approval_prompt.decision.choice_index = 2;
-
-        try feedRoutingBytes(&app, sequence);
-        try std.testing.expectEqual(@as(u8, 2), app.agent().approval_prompt.decision.choice_index);
-        try std.testing.expect(app.agent().worker.submitted_permission == null);
-
-        try feedRoutingBytes(&app, "\t");
-        try std.testing.expectEqual(@as(u8, 2), app.agent().approval_prompt.decision.choice_index);
-        try std.testing.expect(app.agent().approval_prompt.isAmending());
-        try std.testing.expect(app.agent().worker.submitted_permission == null);
-    }
-}
-
 test "app_input_runtime raw CSI-u digits stay isolated from question selection" {
     const alloc = std.testing.allocator;
     const sequences = [_][]const u8{
@@ -7919,96 +7626,6 @@ test "app_input_runtime raw CSI-u digits stay isolated from question freeform te
 
     try feedRoutingBytes(&app, "x\r");
     try std.testing.expectEqualStrings("x", app.agent().worker.submitted_question_answer[0..app.agent().worker.submitted_question_answer_len]);
-}
-
-test "app_input_runtime decoded kitty Escape follows the raw Escape policy" {
-    const alloc = std.testing.allocator;
-    const question_sequences = [_][]const u8{ "\x1b[27u", "\x1b[27;1u" };
-    const opts = [_]types.QuestionOption{
-        .{ .label = "Alpha", .description = null },
-    };
-    const entries = [_]types.QuestionBatchEntry{
-        .{ .question = "Continue?", .options = &opts },
-    };
-
-    for (question_sequences) |sequence| {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-
-        try feedRoutingBytes(&app, sequence);
-
-        try std.testing.expect(app.agent().worker.question_cancelled);
-        try std.testing.expect(!app.agent().question_prompt.isActive());
-        try std.testing.expect(!app.agent().stream.active);
-        try std.testing.expect(app.agent().worker.cancel_requested);
-        try std.testing.expect(app.agent().worker.cancel_requested_when_question_cancelled);
-        try std.testing.expectEqual(transcript_runtime.RawEntryClass.question_resolution, app.last_replaceable_class);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-        app.terminal_input_runtime.terminal_action_decoder.stage = 1;
-        app.terminal_input_runtime.terminal_action_decoder.cancel_pending = true;
-        app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-
-        try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-
-        try std.testing.expect(app.agent().worker.question_cancelled);
-        try std.testing.expect(!app.agent().question_prompt.isActive());
-        try std.testing.expect(!app.agent().stream.active);
-        try std.testing.expect(app.agent().worker.cancel_requested);
-        try std.testing.expect(app.agent().worker.cancel_requested_when_question_cancelled);
-        try std.testing.expectEqual(transcript_runtime.RawEntryClass.question_resolution, app.last_replaceable_class);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-        try feedRoutingBytes(&app, "\x1b[27u");
-
-        try std.testing.expect(app.agent().worker.cancel_requested);
-        try std.testing.expect(!app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().stream.active);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-
-        try feedRoutingBytes(&app, "\x1b[27u");
-
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-        try std.testing.expect(app.agent().stream.active);
-        try std.testing.expect(app.input_runtime.gestures.escapeInterruptArmed());
-
-        try feedRoutingBytes(&app, "\x1b[27u");
-
-        try std.testing.expect(app.agent().worker.cancel_requested);
-        try std.testing.expect(!app.agent().stream.active);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try app.input_runtime.edit_state.input.appendSlice(alloc, "draft");
-
-        try feedRoutingBytes(&app, "\x1b[27u");
-        try std.testing.expectEqualStrings("draft", app.input_runtime.edit_state.input.items);
-        try std.testing.expect(app.input_runtime.gestures.escapeClearArmed());
-
-        try feedRoutingBytes(&app, "\x1b[27u");
-        try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-        try std.testing.expect(!app.input_runtime.gestures.escapeClearArmed());
-    }
 }
 
 test "pending full transcript open cancels after complete escape input" {
@@ -8136,43 +7753,6 @@ test "app_input_runtime idle terminal ingress stays fast with a maximum composer
     ).raw.toMilliseconds();
 
     try std.testing.expect(elapsed_ms < max_elapsed_ms);
-}
-
-test "app_input_runtime remapped ctrl+c reaches prompt cancellation" {
-    const alloc = std.testing.allocator;
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-        try feedRoutingBytes(&app, "\x1b[99;5u");
-
-        try std.testing.expectEqual(ToolPermissionDecision.deny, app.agent().worker.submitted_permission.?);
-        try std.testing.expect(!app.agent().approval_prompt.isActive());
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-        const opts = [_]types.QuestionOption{
-            .{ .label = "Alpha", .description = null },
-        };
-        const entries = [_]types.QuestionBatchEntry{
-            .{ .question = "Continue?", .options = &opts },
-        };
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-
-        try feedRoutingBytes(&app, "\x1b[99;5u");
-
-        try std.testing.expect(app.agent().worker.question_cancelled);
-        try std.testing.expect(!app.agent().question_prompt.isActive());
-        try std.testing.expect(!app.agent().stream.active);
-        try std.testing.expect(app.agent().worker.cancel_requested);
-        try std.testing.expect(app.agent().worker.cancel_requested_when_question_cancelled);
-        try std.testing.expectEqual(transcript_runtime.RawEntryClass.question_resolution, app.last_replaceable_class);
-    }
 }
 
 test "app_input_runtime ctrl+g invokes upgrade shortcut without composer mutation" {
@@ -8348,27 +7928,6 @@ test "app_input_runtime ctrl+g is denied while stream or modal owns state" {
         try std.testing.expectEqual(@as(usize, 1), app.upgrade_denied_count);
         try std.testing.expect(app.agent().question_prompt.isActive());
     }
-}
-
-test "app_input_runtime ctrl+c drops an active approval amendment" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-        .label = "shell.run npm test",
-    }));
-
-    try feedRoutingBytes(&app, "\tsummarize the result");
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try std.testing.expectEqualStrings(
-        "summarize the result",
-        app.agent().approval_prompt.decision.selectedDraft(),
-    );
-
-    try feedRoutingBytes(&app, "\x1b[99;5u");
-
-    try std.testing.expectEqual(ToolPermissionDecision.deny, app.agent().worker.submitted_permission.?);
-    try std.testing.expectEqual(@as(usize, 0), app.agent().worker.submitted_permission_feedback_len);
 }
 
 test "app_input_runtime ctrl+c clears an image-only draft" {
@@ -8904,22 +8463,6 @@ test "app_input_runtime ctrl+p model catalog keeps history navigation position" 
     try std.testing.expectEqualStrings("draft", app.input_runtime.edit_state.input.items);
 }
 
-test "app_input_runtime ctrl+p leaves the draft alone when a decision owns input" {
-    const alloc = std.testing.allocator;
-    for ([_]RoutingDecisionKind{ .question, .approval }) |kind| {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try app.input_runtime.textReplacementState().replace(alloc, "undisturbed");
-        try activateRoutingDecision(&app, kind);
-
-        try feedRoutingBytes(&app, "\x10");
-
-        try std.testing.expect(!app.model_cache.menu.active);
-        try std.testing.expectEqualStrings("undisturbed", app.input_runtime.edit_state.input.items);
-        try std.testing.expect(app.input_runtime.model_picker_draft == null);
-    }
-}
-
 test "app_input_runtime ctrl+c while the picker borrows the composer keeps the stashed draft and its image" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -9258,43 +8801,6 @@ test "app_input_runtime ctrl+j and ctrl+k preserve editor fallback behind full t
     }
 }
 
-test "app_input_runtime modal-only controls do not reach the composer" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct {
-        kind: RoutingDecisionKind,
-        bytes: []const u8,
-    }{
-        .{ .kind = .question, .bytes = "\x0b" },
-        .{ .kind = .question, .bytes = "\x1b[107;5u" },
-        .{ .kind = .approval, .bytes = "\x0b" },
-        .{ .kind = .approval, .bytes = "\x1b[107;5u" },
-    };
-
-    for ([_]bool{ false, true }) |stacked_subagent| {
-        for (cases) |case| {
-            var app = try RoutingFakeApp.init(alloc);
-            defer app.deinit();
-            try activateRoutingDecision(&app, case.kind);
-            app.subagents.active = stacked_subagent;
-            try openRoutingAuthPicker(&app);
-            try app.input_runtime.textReplacementState().replace(alloc, "ab");
-            app.input_runtime.edit_state.cursor = 1;
-
-            try feedRoutingBytes(&app, case.bytes);
-
-            try std.testing.expectEqualStrings("ab", app.input_runtime.edit_state.input.items);
-            try std.testing.expectEqual(@as(usize, 1), app.auth.pickerView().selectedIndex());
-            try std.testing.expect(app.auth.pickerView().active);
-            try std.testing.expect(app.agent().question_prompt.isActive() or app.agent().approval_prompt.isActive());
-            try std.testing.expectEqual(@as(usize, 0), app.agent().worker.submitted_question_count);
-            try std.testing.expect(app.agent().worker.submitted_permission == null);
-            try std.testing.expectEqual(@as(usize, 0), app.subagents.handled_keys);
-
-            try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
-        }
-    }
-}
-
 const RoutingDraftKind = enum {
     text,
     paste,
@@ -9433,36 +8939,6 @@ test "app_input_runtime ctrl+l leaves the session catalog open" {
     }
 }
 
-test "app_input_runtime decision prompts consume raw and kitty ctrl+l" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct {
-        kind: RoutingDecisionKind,
-        bytes: []const u8,
-    }{
-        .{ .kind = .question, .bytes = "\x0c" },
-        .{ .kind = .question, .bytes = "\x1b[108;5u" },
-        .{ .kind = .approval, .bytes = "\x0c" },
-        .{ .kind = .approval, .bytes = "\x1b[108;5u" },
-    };
-
-    for ([_]bool{ false, true }) |stacked_subagent| {
-        for (cases) |case| {
-            var app = try RoutingFakeApp.init(alloc);
-            defer app.deinit();
-            try activateRoutingDecision(&app, case.kind);
-            app.subagents.active = stacked_subagent;
-            try app.input_runtime.textReplacementState().replace(alloc, "draft");
-
-            try feedRoutingBytes(&app, case.bytes);
-
-            try std.testing.expect(app.last_command == null);
-            try std.testing.expectEqualStrings("draft", app.input_runtime.edit_state.input.items);
-            try std.testing.expect(app.agent().question_prompt.isActive() or app.agent().approval_prompt.isActive());
-            try std.testing.expectEqual(@as(usize, 0), app.subagents.handled_keys);
-        }
-    }
-}
-
 test "app_input_runtime active multiline history moves vertically before advancing" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -9584,44 +9060,6 @@ test "app_input_runtime backslash enter is consumed by an active command skills 
     try std.testing.expect(app.skills.menu.active);
 }
 
-test "app_input_runtime decision prompt owns and discards bracketed paste" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "decision-paste.log" });
-    defer alloc.free(trace_path);
-
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "input");
-
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    const payload = "typing\t\r\n" ++ "\x03" ++ "\x1b[99;5u" ++ "\x1b[A" ++ "\x1b[200~";
-    try feedRoutingBytes(&app, "\x1b[200~");
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
-    try feedRoutingBytes(&app, payload);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.paste.buffer.items.len);
-
-    try feedRoutingBytes(&app, "\x1b[201~");
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    debug_trace.shutdown();
-
-    const trace = try readTraceFileForTest(alloc, trace_path);
-    defer alloc.free(trace);
-    const needle = try alloc.print("decision prompt paste dropped bytes={d} reason=decision_prompt_active", .{payload.len});
-    defer alloc.free(needle);
-    try std.testing.expect(std.mem.find(u8, trace, needle) != null);
-}
-
 test "app_input_runtime rejects same-epoch paste suffix without submitting it" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -9654,119 +9092,6 @@ test "app_input_runtime keeps a paste but not a same-epoch enter after it" {
     try std.testing.expectEqualStrings("priornew", app.input_runtime.edit_state.input.items);
     try std.testing.expectEqual(@as(usize, 0), app.submitted_prompt_count);
     try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
-}
-
-test "app_input_runtime approval amendment accepts bracketed paste" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    try feedRoutingBytes(&app, "\t");
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-
-    const payload = "pasted amendment marker " ++
-        "\\x1b[200~" ++
-        "\x1b[200~" ++
-        "\x1b[201;1~" ++
-        "\t\r\x03";
-    try feedRoutingBytes(&app, "\x1b[200~");
-    try std.testing.expectEqual(paste_framing.Owner.approval_amendment, app.input_runtime.paste.owner);
-    try feedRoutingBytes(&app, payload);
-
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    try std.testing.expectEqualStrings("", app.agent().approval_prompt.decision.selectedDraft());
-
-    try feedRoutingBytes(&app, "\x1b[201~");
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    try std.testing.expectEqualStrings(
-        "pasted amendment marker \\x1b[200~[200~[201;1~  ",
-        app.agent().approval_prompt.decision.selectedDraft(),
-    );
-}
-
-test "app_input_runtime approval amendment rejects oversized paste visibly" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-        .label = "shell.run npm test",
-    }));
-    try Runtime(RoutingFakeApp).handleByte(&app, '\t', 2, 100);
-
-    try feedRoutingBytesWithLimit(&app, "\x1b[200~abc\x1b[201~", 2);
-
-    try std.testing.expectEqualStrings("", app.agent().approval_prompt.decision.selectedDraft());
-    try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
-    try std.testing.expectEqualStrings("input", app.notice_topic.items);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-}
-
-test "app_input_runtime keeps composer and decision input limits independent" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    const limits = paste_framing.InputLimits{
-        .composer_bytes = 4,
-        .decision_bytes = 2,
-    };
-
-    for ("abcd") |byte| {
-        try Runtime(RoutingFakeApp).handleTerminalByteWithLimits(
-            &app,
-            byte,
-            limits,
-            100,
-        );
-    }
-    try std.testing.expectEqualStrings("abcd", app.input_runtime.edit_state.input.items);
-
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(
-        alloc,
-        .{ .label = "shell.run npm test" },
-    ));
-    try Runtime(RoutingFakeApp).handleTerminalByteWithLimits(&app, '\t', limits, 100);
-    for ("xyz") |byte| {
-        try Runtime(RoutingFakeApp).handleTerminalByteWithLimits(
-            &app,
-            byte,
-            limits,
-            100,
-        );
-    }
-
-    try std.testing.expectEqualStrings("xy", app.agent().approval_prompt.decision.selectedDraft());
-    try std.testing.expectEqualStrings("abcd", app.input_runtime.edit_state.input.items);
-}
-
-test "app_input_runtime approval amendment paste finalization resets state after allocation failure" {
-    const alloc = testing_allocator.no_resize;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    try feedRoutingBytes(&app, "\t");
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try app.input_runtime.paste.buffer.ensureTotalCapacity(alloc, 1);
-    try feedRoutingBytes(&app, "\x1b[200~");
-
-    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
-    app.alloc = failing.allocator();
-    try std.testing.expectError(
-        error.OutOfMemory,
-        feedRoutingBytes(&app, "x\x1b[201~"),
-    );
-
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.paste.buffer.items.len);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
 }
 
 test "app_input_runtime paste start drops pending gesture arms before capture" {
@@ -9806,50 +9131,6 @@ test "app_input_runtime paste start without pending gestures skips footer redraw
     try std.testing.expect(!app.shell.render_requests.hasReason(.footer));
 
     try feedRoutingBytes(&app, "\x1b[201~");
-}
-
-test "app_input_runtime zero-content decision paste logs once" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "zero-decision-paste.log" });
-    defer alloc.free(trace_path);
-
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "input");
-
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    try feedRoutingBytes(&app, "\x1b[200~\x1b[201~");
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    debug_trace.shutdown();
-
-    const trace = try readTraceFileForTest(alloc, trace_path);
-    defer alloc.free(trace);
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, trace, "decision prompt paste dropped bytes=0 reason=decision_prompt_active"));
-}
-
-test "app_input_runtime decision paste start clears pending ctrl-c and esc gestures" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    armCtrlCExitForTest(&app.input_runtime, io_mod.milliTimestamp());
-    armEscapeClearForTest(&app.input_runtime, io_mod.milliTimestamp());
-    app.shell.render_requests.clearReason(.footer);
-
-    try feedRoutingBytes(&app, "\x1b[200~");
-
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
-    try std.testing.expect(!app.input_runtime.gestures.ctrlCExitArmed());
-    try std.testing.expect(!app.input_runtime.gestures.escapeClearArmed());
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
 }
 
 test "app_input_runtime question prompt owns and discards bracketed paste" {
@@ -9907,63 +9188,6 @@ test "app_input_runtime question freeform accepts bracketed paste atomically" {
     try std.testing.expectEqualStrings("first\nsecond value", app.agent().question_prompt.entries.items[0].freeform_buffer.items);
     try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
     try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-}
-
-test "app_input_runtime keeps a modal paste but never runs its same-epoch suffix" {
-    const alloc = std.testing.allocator;
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-            .label = "shell.run npm test",
-        }));
-
-        try feedRoutingBytes(&app, "\x1b[200~\x1b[201~1\r");
-
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(app.agent().worker.submitted_permission == null);
-        try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-            .label = "shell.run npm test",
-        }));
-        try feedRoutingBytes(&app, "\tkeep");
-
-        try feedRoutingBytes(&app, "\x1b[200~new\x1b[201~\r");
-
-        try std.testing.expectEqualStrings("keepnew", app.agent().approval_prompt.decision.selectedDraft());
-        try std.testing.expect(app.agent().worker.submitted_permission == null);
-        try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        const opts = [_]types.QuestionOption{
-            .{ .label = "Alpha", .description = null },
-            .{ .label = "Other", .description = null },
-        };
-        const entries = [_]types.QuestionBatchEntry{
-            .{ .question = "Continue?", .options = &opts },
-        };
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-        app.agent().question_prompt.moveChoice(-1);
-        try feedRoutingBytes(&app, "keep");
-
-        try feedRoutingBytes(&app, "\x1b[200~new\x1b[201~\r");
-
-        try std.testing.expectEqualStrings(
-            "keepnew",
-            app.agent().question_prompt.entries.items[0].freeform_buffer.items,
-        );
-        try std.testing.expect(app.agent().question_prompt.isActive());
-        try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
-    }
 }
 
 test "app_input_runtime question freeform rejects paste beyond input limit" {
@@ -10054,44 +9278,6 @@ test "app_input_runtime reports one notice for a continuous composer limit rejec
     try std.testing.expectEqual(@as(usize, 2), app.notice_write_count);
 }
 
-test "app_input_runtime bounds typed question and approval drafts with visible feedback" {
-    const alloc = std.testing.allocator;
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        const opts = [_]types.QuestionOption{
-            .{ .label = "Alpha", .description = null },
-        };
-        const entries = [_]types.QuestionBatchEntry{
-            .{ .question = "Continue?", .options = &opts },
-        };
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-        app.agent().question_prompt.moveChoice(-1);
-
-        try feedRoutingBytesWithLimit(&app, "abcc", 2);
-
-        try std.testing.expectEqualStrings("ab", app.agent().question_prompt.entries.items[0].freeform_buffer.items);
-        try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
-        try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-            .label = "shell.run npm test",
-        }));
-        try Runtime(RoutingFakeApp).handleByte(&app, '\t', 2, 100);
-
-        try feedRoutingBytesWithLimit(&app, "abcc", 2);
-
-        try std.testing.expectEqualStrings("ab", app.agent().approval_prompt.decision.selectedDraft());
-        try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
-        try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-    }
-}
-
 test "app_input_runtime rejects yank and file completion before owner mutation" {
     const alloc = std.testing.allocator;
 
@@ -10123,126 +9309,6 @@ test "app_input_runtime rejects yank and file completion before owner mutation" 
         try std.testing.expect(app.input_runtime.picker.activeFilePickerQuery(&app.input_runtime.edit_state) != null);
         try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
     }
-}
-
-test "app_input_runtime routes typed utf8 scalars to modal editors" {
-    const alloc = std.testing.allocator;
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        const opts = [_]types.QuestionOption{
-            .{ .label = "Alpha", .description = null },
-            .{ .label = "Other", .description = null },
-        };
-        const entries = [_]types.QuestionBatchEntry{
-            .{ .question = "Continue?", .options = &opts },
-        };
-        try app.agent().question_prompt.syncFrom(alloc, &entries);
-        app.agent().question_prompt.entries.items[0].choice_index =
-            @intCast(app.agent().question_prompt.entries.items[0].options.items.len - 1);
-
-        try feedRoutingBytes(&app, "🙂");
-
-        try std.testing.expectEqualStrings("🙂", app.agent().question_prompt.entries.items[0].freeform_buffer.items);
-        try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-        try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-
-        try feedRoutingBytes(&app, "🙂");
-
-        try std.testing.expectEqualStrings("🙂", app.agent().approval_prompt.decision.selectedDraft());
-        try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-    }
-}
-
-test "app_input_runtime question prompt owns paste over an approval amendment" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    try feedRoutingBytes(&app, "\tkeep");
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try std.testing.expectEqualStrings("keep", app.agent().approval_prompt.decision.selectedDraft());
-
-    const opts = [_]types.QuestionOption{
-        .{ .label = "Alpha", .description = null },
-        .{ .label = "Beta", .description = null },
-    };
-    const entries = [_]types.QuestionBatchEntry{
-        .{ .question = "Continue?", .options = &opts },
-    };
-    try app.agent().question_prompt.syncFrom(alloc, &entries);
-
-    try feedRoutingBytes(&app, "\x1b[200~");
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
-    try feedRoutingBytes(&app, "question paste\x1b[201~");
-
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expect(app.agent().question_prompt.isActive());
-    try std.testing.expectEqual(@as(u8, 0), currentQuestionChoiceForRoutingTest(&app.agent().question_prompt));
-    try std.testing.expectEqualStrings("keep", app.agent().approval_prompt.decision.selectedDraft());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-}
-
-test "app_input_runtime routes input to the innermost active modal" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    const opts = [_]types.QuestionOption{
-        .{ .label = "Alpha", .description = null },
-        .{ .label = "Beta", .description = null },
-    };
-    const entries = [_]types.QuestionBatchEntry{
-        .{ .question = "Continue?", .options = &opts },
-    };
-    try app.agent().question_prompt.syncFrom(alloc, &entries);
-    try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-    try std.testing.expect(app.agent().question_prompt.isActive());
-    try std.testing.expect(!app.agent().approval_prompt.isAmending());
-    try std.testing.expectEqual(@as(usize, 0), app.subagents.handled_keys);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-
-    app.agent().question_prompt.discard(alloc, "test_cleanup");
-    try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try std.testing.expectEqual(@as(usize, 0), app.subagents.handled_keys);
-
-    app.agent().approval_prompt.clear(alloc);
-    try Runtime(RoutingFakeApp).handleByte(&app, 'x', 4096, 100);
-    try std.testing.expectEqualStrings("x", app.input_runtime.edit_state.input.items);
-}
-
-test "app_input_runtime active paste shields prompts from escape timeout cancellation" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    try feedRoutingBytes(&app, "\x1b[200~");
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
-    try Runtime(RoutingFakeApp).handleByte(&app, 0x1b, 4096, 100);
-    try std.testing.expectEqual(@as(usize, 1), app.input_runtime.paste.end_match_len);
-
-    app.terminal_input_runtime.terminal_action_decoder.stage = 1;
-    app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-    app.terminal_input_runtime.terminal_action_decoder.cancel_pending = true;
-    try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
-    try std.testing.expectEqual(@as(usize, 1), app.input_runtime.paste.end_match_len);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expectEqual(@as(u8, 0), app.terminal_input_runtime.terminal_action_decoder.stage);
-    try std.testing.expect(!app.terminal_input_runtime.terminal_action_decoder.cancel_pending);
 }
 
 test "app_input_runtime terminal paste pauses and resumes the resize cursor probe only at exact boundaries" {
@@ -10284,60 +9350,6 @@ test "app_input_runtime terminal paste pauses and resumes the resize cursor prob
     }
 }
 
-test "app_input_runtime false paste starts leave decision prompt controls usable" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    try feedRoutingBytes(&app, "\x1b[0200~");
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-
-    try feedRoutingBytes(&app, "\x1b[200;1~");
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-
-    try Runtime(RoutingFakeApp).handleByte(&app, 0x1b, 4096, 100);
-    try Runtime(RoutingFakeApp).handleByte(&app, '[', 4096, 100);
-    try Runtime(RoutingFakeApp).handleByte(&app, 'C', 4096, 100);
-    try std.testing.expectEqual(@as(u8, 1), app.agent().approval_prompt.decision.choice_index);
-
-    try Runtime(RoutingFakeApp).handleByte(&app, '\r', 4096, 100);
-    try std.testing.expectEqual(ToolPermissionDecision.always, app.agent().worker.submitted_permission.?);
-}
-
-test "app_input_runtime false paste starts preserve stale paste and gestures" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    app.input_runtime.paste.decision_bytes = 7;
-    try app.input_runtime.paste.buffer.appendSlice(alloc, "old");
-    armCtrlCExitForTest(&app.input_runtime, 123);
-    armEscapeClearForTest(&app.input_runtime, 456);
-    app.shell.render_requests.clearReason(.footer);
-
-    try feedRoutingBytes(&app, "\x1b[0200~");
-    try feedRoutingBytes(&app, "\x1b[200;1~");
-
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expectEqual(@as(usize, 7), app.input_runtime.paste.decision_bytes);
-    try std.testing.expectEqualStrings("old", app.input_runtime.paste.buffer.items);
-    try std.testing.expect(app.input_runtime.gestures.ctrlCExitArmed());
-    try std.testing.expectEqual(
-        @as(?i64, 123),
-        app.input_runtime.gestures.ctrlCExitArmedAt(),
-    );
-    try std.testing.expectEqual(
-        @as(?i64, 456),
-        app.input_runtime.gestures.escapeClearArmedAt(),
-    );
-    try std.testing.expect(!app.shell.render_requests.hasReason(.footer));
-}
-
 test "app_input_runtime inline scroll actions do not open the transcript viewer" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -10360,140 +9372,6 @@ test "app_input_runtime inline scroll actions do not open the transcript viewer"
         try std.testing.expect(app.agent().stream.active);
         try std.testing.expect(!app.agent().worker.cancel_requested);
     }
-}
-
-test "app_input_runtime ctrl-o toggles full transcript while arrows preserve detail" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const out_path = "ctrl-o-routing-harness.out";
-    var sink = try tmp.dir.createFile(std.testing.io, out_path, .{ .read = true });
-    var sink_open = true;
-    defer if (sink_open) sink.close(io_mod.getIo());
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.shell.stdout_file = sink;
-
-        app.shell.render_requests.clearReason(.modal);
-        try Runtime(RoutingFakeApp).handleByte(&app, 15, 4096, 100);
-        try std.testing.expect(app.terminal.fullTranscriptScreenActive());
-        try std.testing.expect(!app.terminal.alternate_mouse_tracking_active);
-        try std.testing.expect(app.shell.fullTranscriptActive());
-        try std.testing.expect(app.shell.full_transcript.follow_tail);
-        try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-        try std.testing.expectEqual(
-            transcript_presentation.Depth.full,
-            app.shell.transcriptPresentationDepth(),
-        );
-
-        try feedRoutingBytes(&app, "\x1b[C");
-        try std.testing.expect(app.terminal.fullTranscriptScreenActive());
-        try std.testing.expectEqual(
-            transcript_presentation.Depth.full,
-            app.shell.transcriptPresentationDepth(),
-        );
-
-        try feedRoutingBytes(&app, "\x1b[D");
-        try std.testing.expectEqual(
-            transcript_presentation.Depth.full,
-            app.shell.transcriptPresentationDepth(),
-        );
-
-        try Runtime(RoutingFakeApp).handleByte(&app, 15, 4096, 100);
-        try std.testing.expect(!app.terminal.fullTranscriptScreenActive());
-        try std.testing.expect(!app.terminal.alternate_mouse_tracking_active);
-        try std.testing.expect(!app.shell.fullTranscriptActive());
-
-        try feedRoutingBytes(&app, "\x1b[111;5u");
-        try std.testing.expect(app.terminal.fullTranscriptScreenActive());
-        try std.testing.expect(!app.terminal.alternate_mouse_tracking_active);
-        try std.testing.expect(app.shell.fullTranscriptActive());
-
-        app.shell.render_requests.clearReason(.footer);
-        try Runtime(RoutingFakeApp).handleByte(&app, 'a', 4096, 100);
-        try Runtime(RoutingFakeApp).handleByte(&app, 'b', 4096, 100);
-        try feedRoutingBytes(&app, "\x1b[D");
-        try std.testing.expectEqualStrings("ab", app.input_runtime.edit_state.input.items);
-        try std.testing.expectEqual(@as(usize, 2), app.input_runtime.edit_state.cursor);
-        try std.testing.expectEqual(
-            transcript_presentation.Depth.full,
-            app.shell.transcriptPresentationDepth(),
-        );
-        try feedRoutingBytes(&app, "\x1b[C");
-        try std.testing.expectEqual(@as(usize, 2), app.input_runtime.edit_state.cursor);
-        try std.testing.expectEqual(
-            transcript_presentation.Depth.full,
-            app.shell.transcriptPresentationDepth(),
-        );
-        try std.testing.expect(app.terminal.fullTranscriptScreenActive());
-
-        try Runtime(RoutingFakeApp).handleByte(&app, 24, 4096, 100);
-        try feedRoutingBytes(&app, "\x1b[120;5u");
-        try std.testing.expectEqualStrings("ab", app.input_runtime.edit_state.input.items);
-        try std.testing.expectEqual(@as(usize, 2), app.input_runtime.edit_state.cursor);
-        try std.testing.expectEqual(@as(usize, 0), app.subagents.toggle_view_calls);
-        try std.testing.expect(app.terminal.fullTranscriptScreenActive());
-
-        app.shell.render_requests.clearReason(.modal);
-        app.shell.full_transcript.scroll_rows = 1;
-        app.shell.full_transcript.follow_tail = true;
-        try feedRoutingBytes(&app, "\x1b[5~");
-        try std.testing.expectEqual(@as(u32, 0), app.shell.full_transcript.scroll_rows);
-        try std.testing.expect(!app.shell.full_transcript.follow_tail);
-        try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-
-        app.shell.full_transcript.scroll_rows = std.math.maxInt(u32) - 1;
-        try feedRoutingBytes(&app, "\x1b[6~");
-        try std.testing.expectEqual(std.math.maxInt(u32), app.shell.full_transcript.scroll_rows);
-        try feedRoutingBytes(&app, "\x1b[<64;1;1M");
-        try std.testing.expectEqual(std.math.maxInt(u32) - 3, app.shell.full_transcript.scroll_rows);
-        try feedRoutingBytes(&app, "\x1b[<65;1;1M");
-        try std.testing.expectEqual(std.math.maxInt(u32), app.shell.full_transcript.scroll_rows);
-        try std.testing.expectEqualStrings("ab", app.input_runtime.edit_state.input.items);
-
-        try feedRoutingBytes(&app, "\x1b[99;5u");
-        try std.testing.expect(!app.terminal.fullTranscriptScreenActive());
-        try std.testing.expect(!app.terminal.alternate_mouse_tracking_active);
-        try std.testing.expect(!app.shell.fullTranscriptActive());
-        try std.testing.expectEqualStrings("ab", app.input_runtime.edit_state.input.items);
-        try std.testing.expectEqual(@as(usize, 2), app.input_runtime.edit_state.cursor);
-        try std.testing.expect(!app.input_runtime.gestures.ctrlCExitArmed());
-        try std.testing.expectEqual(@as(usize, 0), app.subagents.toggle_view_calls);
-    }
-
-    {
-        var approval_app = try RoutingFakeApp.init(alloc);
-        defer approval_app.deinit();
-        approval_app.shell.stdout_file = sink;
-        try std.testing.expect(try approval_app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-        try Runtime(RoutingFakeApp).handleByte(&approval_app, 15, 4096, 100);
-        try std.testing.expect(!approval_app.terminal.fullTranscriptScreenActive());
-        try std.testing.expect(!approval_app.shell.fullTranscriptActive());
-
-        activateFullTranscriptForRoutingTest(&approval_app);
-        approval_app.shell.full_transcript.scroll_rows = 10;
-        try feedRoutingBytes(&approval_app, "\x1b[5~");
-        try feedRoutingBytes(&approval_app, "\x1b[<64;1;1M");
-        try std.testing.expectEqual(@as(u32, 10), approval_app.shell.full_transcript.scroll_rows);
-        try std.testing.expect(approval_app.terminal.fullTranscriptScreenActive());
-    }
-
-    sink.close(io_mod.getIo());
-    sink_open = false;
-
-    var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
-    defer read_file.close(io_mod.getIo());
-    const bytes = try io_mod.readFileToEnd(alloc, &read_file, 1024);
-    defer alloc.free(bytes);
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, bytes, "\x1b[?1049h"));
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, bytes, "\x1b[?1049l"));
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, bytes, "\x1b[?1000h"));
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, bytes, "\x1b[?1006h"));
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, bytes, "\x1b[?1000l"));
-    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, bytes, "\x1b[?1006l"));
 }
 
 test "app_input_runtime skills catalog owns ctrl-o without opening another screen" {
@@ -10753,20 +9631,6 @@ test "app_input_runtime raw escape closes full transcript without cancelling act
     try std.testing.expect(app.agent().stream.active);
 }
 
-test "app_input_runtime approval prompt blocks full transcript key interception" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    activateFullTranscriptForRoutingTest(&app);
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    app.shell.full_transcript.scroll_rows = 10;
-
-    try feedRoutingBytes(&app, "\x1b[5~");
-
-    try std.testing.expectEqual(@as(u32, 10), app.shell.full_transcript.scroll_rows);
-    try std.testing.expect(app.terminal.fullTranscriptScreenActive());
-}
-
 test "app_input_runtime full transcript malformed private CSI does not leak digits into composer" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -10812,55 +9676,6 @@ test "app_input_runtime false paste ends cannot finalize stale composer state" {
     try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
 }
 
-test "app_input_runtime new paste traces and clears stale inactive state" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "stale-paste.log" });
-    defer alloc.free(trace_path);
-
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "input");
-
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    app.input_runtime.paste.decision_bytes = 7;
-    try app.input_runtime.paste.buffer.appendSlice(alloc, "old");
-
-    try feedRoutingBytes(&app, "\x1b[200~");
-
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.paste.decision_bytes);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.paste.buffer.items.len);
-    debug_trace.shutdown();
-
-    const trace = try readTraceFileForTest(alloc, trace_path);
-    defer alloc.free(trace);
-    try std.testing.expect(std.mem.find(u8, trace, "decision prompt paste dropped bytes=7 reason=new_paste_stale_state") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "composer paste dropped bytes=3 reason=new_paste_stale_state") != null);
-}
-
-test "app_input_runtime composer paste stays composer owned when prompt appears" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-
-    try feedRoutingBytes(&app, "\x1b[200~");
-    try std.testing.expectEqual(paste_framing.Owner.composer, app.input_runtime.paste.owner);
-    try feedRoutingBytes(&app, "hi");
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    try feedRoutingBytes(&app, "\x1b[201~");
-
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expectEqualStrings("hi", app.input_runtime.edit_state.input.items);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-}
-
 test "app_input_runtime malformed escape bytes stay inert under composer-owned paste" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -10878,39 +9693,6 @@ test "app_input_runtime malformed escape bytes stay inert under composer-owned p
     try feedRoutingBytes(&app, "\x1b[201~");
     try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
     try std.testing.expectEqualStrings("[9999999999999999999q[A", app.input_runtime.edit_state.input.items);
-}
-
-test "app_input_runtime modal disappearance keeps decision-owned paste pinned" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "modal-disappear-paste.log" });
-    defer alloc.free(trace_path);
-
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "input");
-
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-    try feedRoutingBytes(&app, "\x1b[200~");
-    app.agent().approval_prompt.clear(app.alloc);
-    try feedRoutingBytes(&app, "remaining" ++ "\x1b[200~");
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-
-    try feedRoutingBytes(&app, "\x1b[201~");
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    debug_trace.shutdown();
-
-    const trace = try readTraceFileForTest(alloc, trace_path);
-    defer alloc.free(trace);
-    try std.testing.expect(std.mem.find(u8, trace, "decision prompt paste dropped bytes=15 reason=decision_prompt_active") != null);
 }
 
 test "app_input_runtime exact paste start clears pending ctrl-c and esc gestures" {
@@ -11149,25 +9931,6 @@ test "app_input_runtime pending Ctrl-C exits before repeating active cancellatio
     try std.testing.expectEqualStrings("", app.transcript.items);
 }
 
-test "app_input_runtime expired incomplete control sequence preserves approval" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    app.terminal_input_runtime.terminal_action_decoder.stage = 3;
-    app.terminal_input_runtime.terminal_action_decoder.param = 20;
-    app.terminal_input_runtime.terminal_action_decoder.param2 = 2;
-    app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-    app.terminal_input_runtime.terminal_action_decoder.cancel_pending = true;
-
-    try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-
-    try std.testing.expectEqual(paste_framing.Owner.none, app.input_runtime.paste.owner);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(!app.agent().worker.cancel_requested);
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-}
-
 test "app_input_runtime complete unknown control sequence preserves active operation" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -11196,108 +9959,6 @@ test "app_input_runtime refreshes the pending escape deadline on decoder progres
     try std.testing.expectEqual(@as(u8, 2), app.terminal_input_runtime.terminal_action_decoder.stage);
     try std.testing.expect(app.terminal_input_runtime.terminal_action_decoder.started_ms > old_started_ms);
     try std.testing.expect(app.terminal_input_runtime.terminal_action_decoder.cancel_pending);
-}
-
-test "app_input_runtime expired mouse prefixes discard their tails without cancelling approval" {
-    const Case = struct {
-        prefix: []const u8,
-        tail: []const u8,
-    };
-    const cases = [_]Case{
-        .{ .prefix = "\x1b[<64;79", .tail = ";12M" },
-        .{ .prefix = "\x1b[M", .tail = "\x60\x2a\x25" },
-    };
-
-    for (cases) |case| {
-        const alloc = std.testing.allocator;
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-        try feedRoutingBytes(&app, case.prefix);
-        app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-        try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-        try feedRoutingBytes(&app, case.tail);
-        try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-        try std.testing.expectEqual(@as(u8, 0), app.terminal_input_runtime.terminal_action_decoder.stage);
-    }
-}
-
-test "app_input_runtime tail-less expired mouse recovery releases quietly" {
-    const prefixes = [_][]const u8{ "\x1b[<64", "\x1b[M" };
-
-    for (prefixes) |prefix| {
-        const alloc = std.testing.allocator;
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-        try feedRoutingBytes(&app, prefix);
-        app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-        try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-
-        try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-        try std.testing.expectEqual(@as(u8, 0), app.terminal_input_runtime.terminal_action_decoder.stage);
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-    }
-}
-
-test "app_input_runtime fresh Escape restarts expired mouse recovery before cancelling" {
-    const prefixes = [_][]const u8{ "\x1b[<64", "\x1b[M" };
-
-    for (prefixes) |prefix| {
-        const alloc = std.testing.allocator;
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        app.agent().stream.active = true;
-        try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-
-        try feedRoutingBytes(&app, prefix);
-        app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-        try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-
-        try Runtime(RoutingFakeApp).handleByte(&app, 0x1b, 4096, 100);
-        try std.testing.expectEqual(@as(u8, 1), app.terminal_input_runtime.terminal_action_decoder.stage);
-        try std.testing.expect(app.terminal_input_runtime.terminal_action_decoder.cancel_pending);
-        app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-        try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 0);
-        try std.testing.expect(!app.agent().approval_prompt.isActive());
-        try std.testing.expect(app.agent().worker.cancel_requested);
-    }
-}
-
-test "app_input_runtime fresh escape rearms generic decoder before paste start" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{ .label = "shell.run npm test" }));
-    app.terminal_input_runtime.terminal_action_decoder.stage = 3;
-    app.terminal_input_runtime.terminal_action_decoder.param = 20;
-    app.terminal_input_runtime.terminal_action_decoder.param2 = 2;
-    const old_started_ms = io_mod.milliTimestamp() - 1;
-    app.terminal_input_runtime.terminal_action_decoder.started_ms = old_started_ms;
-    app.terminal_input_runtime.terminal_action_decoder.cancel_pending = false;
-    app.agent().stream.active = true;
-
-    try Runtime(RoutingFakeApp).handleByte(&app, 0x1b, 4096, 100);
-    try std.testing.expectEqual(@as(u8, 1), app.terminal_input_runtime.terminal_action_decoder.stage);
-    try std.testing.expect(app.terminal_input_runtime.terminal_action_decoder.started_ms > old_started_ms);
-    try std.testing.expectEqual(app.agent().stream.active, app.terminal_input_runtime.terminal_action_decoder.cancel_pending);
-
-    try feedRoutingBytes(&app, "[200~");
-    try std.testing.expectEqual(paste_framing.Owner.decision_prompt, app.input_runtime.paste.owner);
 }
 
 test "app_input_runtime plain vertical routes visible slash picker while stream is active" {
@@ -11383,28 +10044,6 @@ test "app_input_runtime plain vertical edge history resets preferred column exac
     try std.testing.expectEqual(@as(usize, 0), bottom.input_runtime.edit_state.cursor);
 }
 
-test "approval cancellation uses one worker-owned terminal transition" {
-    const alloc = std.testing.allocator;
-    var app = FakeApprovalCancelApp{ .alloc = alloc };
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(
-        alloc,
-        .{ .label = "shell.run npm test" },
-    ));
-
-    try Runtime(FakeApprovalCancelApp).cancelApprovalOperation(&app, (&app).agent());
-
-    try std.testing.expect(app.agent().worker.cancel_requested);
-    try std.testing.expectEqual(@as(usize, 1), app.agent().worker.order_len);
-    try std.testing.expectEqual(ApprovalCancelEvent.request_cancel, app.agent().worker.order[0]);
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-    try std.testing.expect(!app.agent().stream.active);
-    try std.testing.expect(app.pacer.cleared);
-    try std.testing.expectEqual(@as(usize, 0), app.transcript.items.len);
-    try std.testing.expectEqual(transcript_runtime.RawEntryClass.unknown_raw, app.last_class);
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-}
-
 test "escape on a freeform draft arms then clears before cancelling the batch" {
     const alloc = std.testing.allocator;
     var app = FakeApprovalCancelApp{ .alloc = alloc };
@@ -11448,65 +10087,6 @@ test "escape on a freeform draft arms then clears before cancelling the batch" {
     try Runtime(FakeApprovalCancelApp).flushPendingEscape(&app, (&app).agent(), 0);
 
     try std.testing.expect(!app.agent().question_prompt.isActive());
-}
-
-test "bare escape during approval uses worker-owned cancellation" {
-    const alloc = std.testing.allocator;
-    var app = FakeApprovalCancelApp{ .alloc = alloc };
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(
-        alloc,
-        .{ .label = "shell.run npm test" },
-    ));
-    app.terminal_input_runtime.terminal_action_decoder.stage = 1;
-    app.terminal_input_runtime.terminal_action_decoder.cancel_pending = true;
-    app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-
-    try Runtime(FakeApprovalCancelApp).flushPendingEscape(&app, (&app).agent(), 0);
-
-    try std.testing.expect(app.agent().worker.cancel_requested);
-    try std.testing.expectEqual(ApprovalCancelEvent.request_cancel, app.agent().worker.order[0]);
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-    try std.testing.expect(!app.agent().stream.active);
-}
-
-test "stale approval escape cancels and wakes the worker current request" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(
-        alloc,
-        .{ .id = 41, .label = "stale A" },
-    ));
-    app.agent().worker.active_permission_request_id = 42;
-    app.terminal_input_runtime.terminal_action_decoder.stage = 1;
-    app.terminal_input_runtime.terminal_action_decoder.cancel_pending = true;
-    app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-
-    try Runtime(RoutingFakeApp).flushPendingEscape(
-        &app,
-        (&app).agent(),
-        0,
-    );
-
-    try std.testing.expect(app.agent().worker.cancel_requested);
-    try std.testing.expectEqual(
-        ToolPermissionDecision.deny,
-        app.agent().worker.permission_response.?,
-    );
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-    try std.testing.expectEqual(
-        worker_runtime.PermissionSubmissionResult.no_pending,
-        app.agent().worker.submitPermissionResponse(
-            41,
-            permission_request.OwnedPermissionResponse.init(alloc, .always, null),
-        ),
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.deny,
-        app.agent().worker.permission_response.?,
-    );
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
 }
 
 const routing_file_approval_preview_lines =
@@ -11604,72 +10184,6 @@ const ApprovalOwnershipSubagents = struct {
     }
 };
 
-test "app_input_runtime consumes legacy X10 reports during active file approval" {
-    const alloc = std.testing.allocator;
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try installReadyRoutingFileApproval(&app);
-        app.approval_screen.recordScreenCommit(41, .{
-            .request_id = 41,
-            .rows = 24,
-            .cols = 96,
-            .file_identity_visible = true,
-            .all_decision_controls_visible = true,
-            .changed_or_notice_visible = true,
-            .document_scrollable = true,
-        });
-        app.approval_screen.document_scroll_rows = 3;
-        app.agent().stream.active = true;
-
-        try feedRoutingBytes(&app, "\x1b[M\x60\x2a\x25");
-
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-        try std.testing.expect(app.agent().stream.active);
-        try std.testing.expectEqual(@as(usize, 6), app.approval_screen.document_scroll_rows);
-        try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    }
-
-    {
-        var app = try RoutingFakeApp.init(alloc);
-        defer app.deinit();
-        try installReadyRoutingFileApproval(&app);
-        app.agent().stream.active = true;
-
-        try feedRoutingBytes(&app, "\x1b[M\x1b\x2a\x25");
-
-        try std.testing.expect(app.agent().approval_prompt.isActive());
-        try std.testing.expect(!app.agent().worker.cancel_requested);
-        try std.testing.expect(app.agent().stream.active);
-        try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    }
-}
-
-test "app_input_runtime keeps in-progress SGR mouse reports past bare escape timeout" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-    app.approval_screen.document_scroll_rows = 3;
-    app.agent().stream.active = true;
-
-    try feedRoutingBytes(&app, "\x1b[<65;79;");
-    app.terminal_input_runtime.terminal_action_decoder.started_ms = io_mod.milliTimestamp() - 31;
-
-    try Runtime(RoutingFakeApp).flushPendingEscape(&app, (&app).agent(), 30);
-    try feedRoutingBytes(&app, "12M");
-
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(!app.agent().worker.cancel_requested);
-    try std.testing.expect(app.agent().stream.active);
-    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
-    try std.testing.expectEqual(@as(u8, 0), app.terminal_input_runtime.terminal_action_decoder.stage);
-    try std.testing.expectEqual(@as(u8, 0), app.terminal_input_runtime.terminal_action_decoder.mouse.sgr_bytes);
-    try std.testing.expectEqual(@as(usize, 0), app.approval_screen.document_scroll_rows);
-}
-
 test "primary composer pointer press places the caret without starting a drag selection" {
     const alloc = std.testing.allocator;
     var app = try RoutingFakeApp.init(alloc);
@@ -11699,332 +10213,6 @@ test "primary composer pointer press places the caret without starting a drag se
     try std.testing.expectEqual(@as(usize, 3), app.input_runtime.edit_state.cursor);
     try std.testing.expect(app.input_runtime.edit_state.selection_anchor == null);
     try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-}
-
-test "file approval enter waits for the matching committed modal frame" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-
-    app.shell.render_requests.request(.modal);
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-
-    app.shell.render_requests.clearReason(.modal);
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.once,
-        app.agent().worker.submitted_permission.?,
-    );
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-}
-
-test "file approval digit submits the mapped choice when the modal is ready" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '2',
-        4096,
-        100,
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.always,
-        app.agent().worker.submitted_permission.?,
-    );
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-}
-
-test "file approval keeps the active review when feedback materialization fails" {
-    const alloc = testing_allocator.no_resize;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-
-    _ = try app.agent().approval_prompt.decision.apply(alloc, .tab, true, null);
-    _ = try app.agent().approval_prompt.decision.apply(
-        alloc,
-        .{ .insert_ascii = 's' },
-        true,
-        null,
-    );
-    _ = try app.agent().approval_prompt.decision.apply(
-        alloc,
-        .{ .insert_ascii = 'u' },
-        true,
-        null,
-    );
-    _ = try app.agent().approval_prompt.decision.apply(
-        alloc,
-        .{ .insert_ascii = 'm' },
-        true,
-        null,
-    );
-
-    var failing = std.testing.FailingAllocator.init(alloc, .{ .fail_index = 0 });
-    app.alloc = failing.allocator();
-    defer app.alloc = alloc;
-
-    try std.testing.expectError(
-        error.OutOfMemory,
-        Runtime(RoutingFakeApp).handleByte(
-            &app,
-            '\r',
-            4096,
-            100,
-        ),
-    );
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().approval_prompt.isAmending());
-    try std.testing.expectEqualStrings("sum", app.agent().approval_prompt.decision.selectedDraft());
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expectEqual(@as(usize, 1), app.affirmative_claim_count);
-    try std.testing.expectEqual(@as(usize, 1), app.affirmative_release_count);
-}
-
-test "approval submission transfers feedback to the worker without a local card" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(alloc, .{
-        .label = "shell.run printf done",
-    }));
-    try Runtime(RoutingFakeApp).handleByte(&app, '\t', 4096, 100);
-    for ("summarize the output") |byte| {
-        try Runtime(RoutingFakeApp).handleByte(&app, byte, 4096, 100);
-    }
-
-    try Runtime(RoutingFakeApp).handleByte(&app, '\r', 4096, 100);
-
-    try std.testing.expect(std.mem.find(u8, app.transcript.items, "summarize the output") == null);
-    try std.testing.expectEqualStrings(
-        "summarize the output",
-        app.agent().worker.submitted_permission_feedback[0..app.agent().worker.submitted_permission_feedback_len],
-    );
-}
-
-test "byte-identical replacement waits for commit and rejects stale request input" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-
-    app.agent().worker.active_permission_request_id = 42;
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(
-        alloc,
-        routingFileApprovalRequest(42),
-    ));
-    app.shell.render_requests.request(.modal);
-
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expectEqual(
-        worker_runtime.PermissionSubmissionResult.stale,
-        app.agent().worker.submitPermissionResponse(
-            41,
-            permission_request.OwnedPermissionResponse.init(alloc, .once, null),
-        ),
-    );
-    try std.testing.expect(app.agent().worker.permission_response == null);
-
-    var attempt =
-        (try app.shell.render_requests.beginAttempt()).?;
-    try std.testing.expect(!approval_ui.fileApprovalAffirmativeReady(
-        &app.shell,
-        app.agent().approval_prompt.projection().?,
-    ));
-    attempt.commit(
-        1_000,
-        render_request.animation_interval_ms,
-        false,
-    );
-    app.approval_screen.recordScreenCommit(42, .{
-        .request_id = 42,
-        .rows = app.shell.layout.rows,
-        .cols = app.shell.layout.cols,
-        .file_identity_visible = true,
-        .all_decision_controls_visible = true,
-        .changed_or_notice_visible = true,
-        .document_scrollable = true,
-    });
-
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.once,
-        app.agent().worker.submitted_permission.?,
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.once,
-        app.agent().worker.permission_response.?,
-    );
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-}
-
-test "file approval affirmative enter admits a pending raw resize" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-    app.approval_resize_interlock.noteResizeSignal();
-
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expect(app.shell.render_requests.resize_dirty);
-    try std.testing.expect(app.shell.render_requests.hasReason(.resize));
-}
-
-test "resize signal after readiness blocks affirmative before worker submission" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-    app.inject_resize_before_affirmative_claim = true;
-
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-
-    try std.testing.expect(app.agent().worker.submitted_permission == null);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expectEqual(@as(usize, 1), app.affirmative_claim_count);
-    try std.testing.expectEqual(@as(usize, 0), app.affirmative_release_count);
-    try std.testing.expect(app.approval_resize_interlock.resizePending());
-
-    try std.testing.expect(app.admitPendingApprovalResize());
-    app.shell.render_requests.completeResizeGeometry(false);
-    var attempt = (try app.shell.render_requests.beginAttempt()).?;
-    attempt.commit(
-        1_000,
-        render_request.animation_interval_ms,
-        false,
-    );
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.once,
-        app.agent().worker.submitted_permission.?,
-    );
-    try std.testing.expectEqual(@as(usize, 2), app.affirmative_claim_count);
-    try std.testing.expectEqual(@as(usize, 1), app.affirmative_release_count);
-}
-
-test "affirmative claim preserves resize raised during worker submission" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-    app.agent().worker.resize_signal_on_submit = &app.approval_resize_interlock;
-
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '\r',
-        4096,
-        100,
-    );
-
-    try std.testing.expectEqual(
-        ToolPermissionDecision.once,
-        app.agent().worker.submitted_permission.?,
-    );
-    try std.testing.expectEqual(@as(usize, 1), app.affirmative_claim_count);
-    try std.testing.expectEqual(@as(usize, 1), app.affirmative_release_count);
-    try std.testing.expect(app.approval_resize_interlock.resizePending());
-    try std.testing.expect(app.admitPendingApprovalResize());
-    try std.testing.expect(app.shell.render_requests.hasReason(.resize));
-}
-
-test "file approval denial remains actionable while modal work is pending" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    try installReadyRoutingFileApproval(&app);
-
-    try Runtime(RoutingFakeApp).handleByte(
-        &app,
-        '3',
-        4096,
-        100,
-    );
-    try std.testing.expectEqual(
-        ToolPermissionDecision.deny,
-        app.agent().worker.submitted_permission.?,
-    );
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-}
-
-test "bare escape trace captures approval interrupt context" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(root);
-    const trace_path = try std.Io.Dir.path.join(alloc, &.{ root, "escape-trace.log" });
-    defer alloc.free(trace_path);
-
-    debug_trace.resetForTest();
-    defer debug_trace.resetForTest();
-    try debug_trace.configureForTestWithScopes(alloc, trace_path, "interrupt");
-
-    var app = FakeApprovalCancelApp{ .alloc = alloc };
-    defer app.deinit();
-    try std.testing.expect(try app.agent().approval_prompt.syncRequest(
-        alloc,
-        .{ .label = "shell.run npm test" },
-    ));
-    app.terminal_input_runtime.terminal_action_decoder.stage = 1;
-    app.terminal_input_runtime.terminal_action_decoder.cancel_pending = true;
-    app.terminal_input_runtime.terminal_action_decoder.started_ms = 0;
-
-    try Runtime(FakeApprovalCancelApp).flushPendingEscape(&app, (&app).agent(), 0);
-    debug_trace.shutdown();
-
-    const trace = try readTraceFileForTest(alloc, trace_path);
-    defer alloc.free(trace);
-    try std.testing.expect(std.mem.find(u8, trace, "event=cancel_requested") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "source=input_approval") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "stream_active=true") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "active_streamed_text_response=false") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "pending_tool_call=true") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "approval_prompt=true") != null);
-    try std.testing.expect(std.mem.find(u8, trace, "running_tool=false") != null);
 }
 
 test "question resolution append does not add a second gap after prompt card" {
