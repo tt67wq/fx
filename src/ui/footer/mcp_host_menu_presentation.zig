@@ -5,8 +5,8 @@
 const std = @import("std");
 const profile_paths = @import("../../core/shared/profile_paths.zig");
 const display_width = @import("../../core/shared/display_width.zig");
-const menu = @import("../../core/mcp_host/menu.zig");
-const verbs = @import("../../core/mcp_host/verbs.zig");
+const menu = @import("../../core/shared/mcp_stub.zig").ns_menu;
+const verbs = @import("../../core/shared/mcp_stub.zig").ns_verbs;
 const row_text = @import("row_text.zig");
 const text_utils = @import("../../core/shared/text_utils.zig");
 const ui_render = @import("../render.zig");
@@ -537,7 +537,7 @@ fn question(arena: Allocator, p: Projection, r: menu.Row, c: menu.Choice) ![]con
 
 const testing = std.testing;
 
-const host_runtime = @import("../../core/mcp_host/runtime.zig");
+const host_runtime = @import("../../core/shared/mcp_stub.zig").ns_runtime;
 
 fn testStatus(name: []const u8, state: host_runtime.State) host_runtime.Status {
     return .{ .name = name, .source = .profile, .transport = .http, .state = state };

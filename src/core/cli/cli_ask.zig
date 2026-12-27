@@ -48,12 +48,12 @@ const model_provider = @import("../config/model_provider.zig");
 const builtin_commands = @import("../../builtins/commands.zig");
 const cli_flags = @import("cli_flags.zig");
 const output_contracts = @import("../output/output_contracts.zig");
-const mcp_elicitation_interaction = @import("../mcp/elicitation_interaction.zig");
-const mcp_elicitation = @import("../mcp/elicitation.zig");
-const mcp_access_policy = @import("../mcp/access_policy.zig");
-const mcp_model_catalog = @import("../mcp/model_catalog.zig");
-const mcp_host = @import("../mcp_host/host.zig");
-const mcp_contract = @import("../mcp/mcp_contract.zig");
+const mcp_elicitation_interaction = @import("../shared/mcp_stub.zig").ns_elicitation_interaction;
+const mcp_elicitation = @import("../shared/mcp_stub.zig").ns_elicitation;
+const mcp_access_policy = @import("../shared/mcp_stub.zig").ns_access_policy;
+const mcp_model_catalog = @import("../shared/mcp_stub.zig").ns_model_catalog;
+const mcp_host = @import("../shared/mcp_stub.zig").ns_host;
+const mcp_contract = @import("../shared/mcp_stub.zig").ns_mcp_contract;
 const mode_registry = @import("../modes/mode_registry.zig");
 const prompt_policy = @import("../config/prompt_policy.zig");
 const auto_classifier_context = @import("../shared/root_user_context.zig");
@@ -664,7 +664,7 @@ const AskContext = struct {
     context_enabled: bool = true,
     /// The ask's MCP servers; null when none are configured.
     mcp_host: ?*mcp_host.Host = null,
-    mcp_elicitation_capabilities: @import("../mcp/elicitation.zig").Capabilities = .{},
+    mcp_elicitation_capabilities: @import("../shared/mcp_stub.zig").ns_elicitation.Capabilities = .{},
     failed: bool = false,
     typed_error_code: ?[]const u8 = null,
     auth_failure: ?auth_runtime.FailureSnapshot = null,
@@ -1238,7 +1238,7 @@ fn askElicitationCapabilities(
     output_mode: OutputMode,
     stdin_is_tty: bool,
     stderr_is_tty: bool,
-) @import("../mcp/elicitation.zig").Capabilities {
+) @import("../shared/mcp_stub.zig").ns_elicitation.Capabilities {
     if (!output_mode.isTerminal() or !stdin_is_tty or !stderr_is_tty) return .{};
     return .{ .form = true, .url = true };
 }

@@ -93,7 +93,6 @@ const vercel_model_policy = @import("gateway/vercel_model_policy.zig");
 const model_catalog = @import("core/gateway/model_catalog.zig");
 const agent_stream_provider = @import("core/agent/stream_provider.zig");
 const builtin_hooks = @import("builtins/hooks.zig");
-const builtin_mcp = @import("builtins/mcp.zig");
 const builtin_modes = @import("builtins/modes.zig");
 const builtin_skills = @import("builtins/skills.zig");
 const host = @import("core/hosts/host.zig");
@@ -102,9 +101,9 @@ const native_host = @import("core/hosts/native.zig");
 const debug_trace = @import("core/shared/debug_trace.zig");
 const display_width = @import("core/shared/display_width.zig");
 const file_index_mod = @import("core/workspace/file_index.zig");
-const mcp_host = @import("core/mcp_host/host.zig");
-const mcp_model_catalog = @import("core/mcp/model_catalog.zig");
-const mcp_access_policy = @import("core/mcp/access_policy.zig");
+const mcp_host = @import("core/shared/mcp_stub.zig").ns_host;
+const mcp_model_catalog = @import("core/shared/mcp_stub.zig").ns_model_catalog;
+const mcp_access_policy = @import("core/shared/mcp_stub.zig").ns_access_policy;
 const app_mcp_runtime = @import("core/app/app_mcp_runtime.zig");
 const skill_commands = @import("core/skills/skill_commands.zig");
 const skill_runtime = @import("core/skills/skill_runtime.zig");
@@ -698,7 +697,7 @@ const App = struct {
             default_max_agent_steps,
             handle_sigwinch,
             .{
-                .load_mcp_host = builtin_mcp.loadHost,
+                .load_mcp_host = mcp_host.noLoadHost,
                 .skill_root_policy = builtin_skills.root_policy,
                 .terminal_title = app.terminalTitle(),
             },
@@ -4414,9 +4413,9 @@ fn fullEntryConfig(auth_mode: credentials.AuthMode, codemode_enabled: bool) app_
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
         .tool_set = builtin_tools.gatedToolSet(codemode_enabled),
-        .inspect_mcp_profile_config = builtin_mcp.inspectProfileConfig,
-        .inspect_mcp_local_config = builtin_mcp.inspectLocalConfig,
-        .load_mcp_host = builtin_mcp.loadHost,
+        .inspect_mcp_profile_config = @import("core/shared/mcp_stub.zig").ns_mcp_contract.noInspectProfile,
+        .inspect_mcp_local_config = @import("core/shared/mcp_stub.zig").ns_health.noInspectLocal,
+        .load_mcp_host = mcp_host.noLoadHost,
     };
 }
 
@@ -4450,9 +4449,9 @@ fn localEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
         .tool_set = builtin_tools.advertisement_set,
-        .inspect_mcp_profile_config = builtin_mcp.inspectProfileConfig,
-        .inspect_mcp_local_config = builtin_mcp.inspectLocalConfig,
-        .load_mcp_host = builtin_mcp.loadHost,
+        .inspect_mcp_profile_config = @import("core/shared/mcp_stub.zig").ns_mcp_contract.noInspectProfile,
+        .inspect_mcp_local_config = @import("core/shared/mcp_stub.zig").ns_health.noInspectLocal,
+        .load_mcp_host = mcp_host.noLoadHost,
     };
 }
 
@@ -4486,9 +4485,9 @@ fn emptyEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
         .tool_set = builtin_tools.advertisement_set,
-        .inspect_mcp_profile_config = builtin_mcp.inspectProfileConfig,
-        .inspect_mcp_local_config = builtin_mcp.inspectLocalConfig,
-        .load_mcp_host = builtin_mcp.loadHost,
+        .inspect_mcp_profile_config = @import("core/shared/mcp_stub.zig").ns_mcp_contract.noInspectProfile,
+        .inspect_mcp_local_config = @import("core/shared/mcp_stub.zig").ns_health.noInspectLocal,
+        .load_mcp_host = mcp_host.noLoadHost,
     };
 }
 
@@ -5230,15 +5229,15 @@ test "semantic code block preserves indentation on wrapped continuation rows" {
 }
 
 test {
-    _ = @import("mcp/mcp.zig");
-    _ = @import("core/mcp_host/runtime.zig");
-    _ = @import("core/mcp_host/wire_tests.zig");
-    _ = @import("core/mcp_host/mcp_call.zig");
-    _ = @import("core/mcp_host/mcp_call_wire.zig");
-    _ = @import("core/mcp_host/mcp_call_bridge.zig");
-    _ = @import("core/mcp_host/mcp_call_client.zig");
-    _ = @import("core/mcp_host/verbs.zig");
-    _ = @import("core/mcp/tool_lookup.zig");
+    _ = @import("core/shared/mcp_stub.zig").ns_mcp;
+    _ = @import("core/shared/mcp_stub.zig").ns_runtime;
+    _ = @import("core/shared/mcp_stub.zig").ns_wire_tests;
+    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call;
+    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call_wire;
+    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call_bridge;
+    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call_client;
+    _ = @import("core/shared/mcp_stub.zig").ns_verbs;
+    _ = @import("core/shared/mcp_stub.zig").ns_tool_lookup;
     _ = @import("core/recovery/recovery.zig");
     _ = @import("core/rule_updates/rule_updates.zig");
     _ = @import("core/rule_updates/sent_rules.zig");
@@ -5247,7 +5246,7 @@ test {
     _ = @import("gateway/chat_completions_protocol.zig");
     _ = @import("gateway/json_depth.zig");
     _ = provider_runtime;
-    _ = @import("core/mcp_host/model.zig");
+    _ = @import("core/shared/mcp_stub.zig").ns_model;
     _ = @import("core/output/activity_status.zig");
     _ = @import("core/agent/agent_runtime.zig");
     _ = @import("core/agent/execution_memory.zig");
@@ -5359,10 +5358,10 @@ test {
     _ = @import("core/execution/command_runner.zig");
     _ = @import("core/permissions/direct_command.zig");
     _ = @import("core/permissions/command_admission.zig");
-    _ = @import("core/mcp/tool_result.zig");
-    _ = @import("core/mcp/tool_search.zig");
-    _ = @import("core/mcp/http_config.zig");
-    _ = @import("core/mcp/elicitation_interaction.zig");
+    _ = @import("core/shared/mcp_stub.zig").ns_tool_result;
+    _ = @import("core/shared/mcp_stub.zig").ns_tool_search;
+    _ = @import("core/shared/mcp_stub.zig").ns_http_config;
+    _ = @import("core/shared/mcp_stub.zig").ns_elicitation_interaction;
     _ = @import("core/config/model_capabilities.zig");
     _ = @import("core/output/output_contracts.zig");
     _ = @import("core/workspace/pathing.zig");
@@ -5419,7 +5418,6 @@ test {
     _ = @import("core/tooling/tool_runtime.zig");
     _ = @import("core/tooling/tool_specs.zig");
     _ = @import("builtins/commands.zig");
-    _ = @import("builtins/mcp.zig");
     _ = @import("builtins/modes.zig");
     _ = @import("builtins/tools.zig");
     _ = @import("tools/agent/ask_user_question.zig");

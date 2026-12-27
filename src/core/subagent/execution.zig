@@ -21,7 +21,7 @@ const session_store = @import("../session/session_store.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const tool_dispatch = @import("../tooling/tool_dispatch.zig");
 const tool_mcp_runtime = @import("../tooling/tool_mcp_runtime.zig");
-const mcp_access = @import("../mcp/access_policy.zig");
+const mcp_access = @import("../shared/mcp_stub.zig").ns_access_policy;
 const types = @import("../shared/types.zig");
 const history_range = @import("../shared/history_range.zig");
 

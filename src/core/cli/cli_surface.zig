@@ -51,11 +51,11 @@ else
     struct {};
 const context_contract = @import("../workspace/context_contract.zig");
 const mode_registry = @import("../modes/mode_registry.zig");
-const mcp_contract = @import("../mcp/mcp_contract.zig");
-const mcp_health = @import("../mcp/health.zig");
-const project_config = @import("../mcp/project_config.zig");
-const mcp_host = @import("../mcp_host/host.zig");
-const mcp_verbs = @import("../mcp_host/verbs.zig");
+const mcp_contract = @import("../shared/mcp_stub.zig").ns_mcp_contract;
+const mcp_health = @import("../shared/mcp_stub.zig").ns_health;
+const project_config = @import("../shared/mcp_stub.zig").ns_project_config;
+const mcp_host = @import("../shared/mcp_stub.zig").ns_host;
+const mcp_verbs = @import("../shared/mcp_stub.zig").ns_verbs;
 const text_utils = @import("../shared/text_utils.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");

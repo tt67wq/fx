@@ -3,9 +3,9 @@ const observation = @import("../agent/runtime/observation.zig");
 const capability_retrieval = @import("capability_retrieval.zig");
 const types = @import("../shared/types.zig");
 const context_limits = @import("../config/context_limits.zig");
-const elicitation = @import("../mcp/elicitation.zig");
-const mcp_contract = @import("../mcp/mcp_contract.zig");
-const access_policy = @import("../mcp/access_policy.zig");
+const elicitation = @import("../shared/mcp_stub.zig").ns_elicitation;
+const mcp_contract = @import("../shared/mcp_stub.zig").ns_mcp_contract;
+const access_policy = @import("../shared/mcp_stub.zig").ns_access_policy;
 
 const Allocator = std.mem.Allocator;
 

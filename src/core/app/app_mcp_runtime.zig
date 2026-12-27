@@ -4,15 +4,15 @@ const builtin = @import("builtin");
 const io_mod = @import("../shared/io.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const host = @import("../hosts/host.zig");
-const mcp_access = @import("../mcp/access_policy.zig");
-const mcp_contract = @import("../mcp/mcp_contract.zig");
-const elicitation = @import("../mcp/elicitation.zig");
-const mcp_model_catalog = @import("../mcp/model_catalog.zig");
-const workspace_config = @import("../mcp/workspace_config.zig");
-const mcp_host = @import("../mcp_host/host.zig");
-const mcp_verbs = @import("../mcp_host/verbs.zig");
-const mcp_menu = @import("../mcp_host/menu.zig");
-const config_file = @import("../mcp_host/config_file.zig");
+const mcp_access = @import("../shared/mcp_stub.zig").ns_access_policy;
+const mcp_contract = @import("../shared/mcp_stub.zig").ns_mcp_contract;
+const elicitation = @import("../shared/mcp_stub.zig").ns_elicitation;
+const mcp_model_catalog = @import("../shared/mcp_stub.zig").ns_model_catalog;
+const workspace_config = @import("../shared/mcp_stub.zig").ns_workspace_config;
+const mcp_host = @import("../shared/mcp_stub.zig").ns_host;
+const mcp_verbs = @import("../shared/mcp_stub.zig").ns_verbs;
+const mcp_menu = @import("../shared/mcp_stub.zig").ns_menu;
+const config_file = @import("../shared/mcp_stub.zig").ns_config_file;
 const config_runtime = @import("../config/config_runtime.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const editor_state = @import("../input/editor_state.zig");
@@ -950,7 +950,7 @@ pub const State = struct {
     pub const MenuTools = struct { load: usize, arena: std.heap.ArenaAllocator, tools: mcp_menu.Tools };
 
     const MenuLoadedAs = struct {
-        state: @import("../mcp_host/runtime.zig").State,
+        state: @import("../shared/mcp_stub.zig").ns_runtime.State,
         needs_login: bool,
         signed_in: bool,
 
@@ -1429,7 +1429,7 @@ test "the config stamp follows the MCP config files and project choices, and not
     try writeTestFile(&tmp, "home/.fx/settings.json", unrelated);
     try std.testing.expectEqual(project, configStamp(alloc, home, root));
 
-    const approved = try alloc.print("{{\"workspaces\":{{\"{s}\":{{\"" ++ @import("../mcp/project_config.zig").enabled_servers_key ++ "\":[\"p\"]}}}}}}", .{root});
+    const approved = try alloc.print("{{\"workspaces\":{{\"{s}\":{{\"" ++ @import("../shared/mcp_stub.zig").ns_project_config.enabled_servers_key ++ "\":[\"p\"]}}}}}}", .{root});
     defer alloc.free(approved);
     try writeTestFile(&tmp, "home/.fx/settings.json", approved);
     // The approval is read, so the change below is the approval's.
