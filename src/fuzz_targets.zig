@@ -15,10 +15,7 @@ test {
     _ = @import("core/images/image_attachments.zig");
     _ = @import("core/images/image_data.zig");
     _ = @import("core/images/image_route.zig");
-    _ = @import("core/shared/mcp_stub.zig").ns_elicitation;
-    _ = @import("core/shared/mcp_stub.zig").ns_tool_search;
     _ = @import("core/output/diff.zig");
-    _ = @import("core/shared/mcp_stub.zig").ns_wire_tests;
     _ = @import("core/session/session_adapter.zig");
     _ = @import("core/profiles/profiles.zig");
     _ = @import("core/session/session_codec.zig");

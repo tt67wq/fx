@@ -62,7 +62,7 @@ fn nameStoredImages(alloc: Allocator, images: []types.ToolImage, values: []const
     if (named < marks) debug_trace.logf("tools", "event=host_tool_images_not_stored marks={d} named={d} reason=name_mismatch", .{ marks, named });
 }
 
-/// Replaces binary fields in a caller-owned parsed MCP block with delivery notes.
+/// Replaces binary fields in a caller-owned parsed tool block with delivery notes.
 /// Images themselves travel through the typed result, never JSON text.
 pub fn projectMediaForText(alloc: std.mem.Allocator, content: *std.json.Value) std.mem.Allocator.Error!void {
     if (content.* == .array) {

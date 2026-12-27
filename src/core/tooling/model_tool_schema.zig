@@ -116,7 +116,7 @@ pub fn builtinFunctionSchemaJsonAlloc(alloc: std.mem.Allocator, schema: Function
     return try out.toOwnedSlice();
 }
 
-/// Envelope for a dynamic (MCP) tool whose input schema is already rendered
+/// Envelope for a dynamic tool whose input schema is already rendered
 /// JSON. Caller owns the returned slice.
 pub fn dynamicFunctionSchemaJsonAlloc(
     alloc: std.mem.Allocator,
@@ -514,14 +514,14 @@ test "builtinFunctionSchemaJsonAlloc serializes every supported property shape" 
 test "dynamicFunctionSchemaJsonAlloc wraps rendered input schema in the flattened envelope" {
     const alloc = std.testing.allocator;
     const description = text_utils.repeat("d", description_max_bytes + 1) ++ "tail";
-    const json = try dynamicFunctionSchemaJsonAlloc(alloc, "mcp_fs_read", description, "{\"type\":\"object\",\"properties\":{}}");
+    const json = try dynamicFunctionSchemaJsonAlloc(alloc, "dynamic_fs_read", description, "{\"type\":\"object\",\"properties\":{}}");
     defer alloc.free(json);
 
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, json, .{});
     defer parsed.deinit();
 
     try std.testing.expectEqualStrings("function", parsed.value.object.get("type").?.string);
-    try std.testing.expectEqualStrings("mcp_fs_read", parsed.value.object.get("name").?.string);
+    try std.testing.expectEqualStrings("dynamic_fs_read", parsed.value.object.get("name").?.string);
     try std.testing.expectEqualStrings(description, parsed.value.object.get("description").?.string);
     try std.testing.expect(parsed.value.object.get("inputSchema").?.object.get("properties") != null);
     try std.testing.expect(parsed.value.object.get("function") == null);

@@ -1751,13 +1751,13 @@ test "top-level help renders flags as compact aligned rows" {
 test "command help lists subcommands under Commands, nested words with their parent" {
     const specs = [_]TopLevelSpec{.{
         .kind = .setup,
-        .token = "mcp",
-        .usage = "mcp <command> ...",
-        .summary = "Manage MCP servers",
+        .token = "demo",
+        .usage = "demo <command> ...",
+        .summary = "Manage demo state",
         .subcommands = &.{
-            .{ .usage = "list", .description = "List servers" },
+            .{ .usage = "list", .description = "List entries" },
             .{ .usage = "trust", .description = "", .subcommands = &.{
-                .{ .usage = "approve NAME", .description = "Approve a server" },
+                .{ .usage = "approve NAME", .description = "Approve an entry" },
                 .{ .usage = "reset", .description = "Forget approvals" },
             } },
         },
@@ -1767,7 +1767,7 @@ test "command help lists subcommands under Commands, nested words with their par
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.find(u8, text,
         \\Commands:
-        \\  list                List servers
+        \\  list                List entries
         \\  trust approve NAME  Approve a server
         \\  trust reset         Forget approvals
         \\

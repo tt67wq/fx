@@ -60,7 +60,6 @@ const types = @import("../shared/types.zig");
 const history_range = @import("../shared/history_range.zig");
 const permissions = @import("../permissions/permissions.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
-const operation_control = @import("../shared/mcp_stub.zig").ns_operation_control;
 const shell_runtime = @import("../../ui/shell_runtime.zig");
 const transcript_runtime = @import("../../ui/transcript/runtime.zig");
 const resume_projection = @import("../../ui/transcript/resume_projection.zig");
@@ -711,7 +710,7 @@ pub fn Runtime(comptime App: type) type {
                 .{ .request = background_policy },
             );
             if (previous_policy == null) {
-                const now = operation_control.monotonicMillis(io_mod.getIo());
+                const now = @as(u64, @intCast(io_mod.milliTimestamp()));
                 agent.session_persistence.pending_live_session_wait = if (processing) .{ .worker = now } else .{ .geometry = now };
             }
             if (previous_policy) |previous| {
@@ -818,7 +817,7 @@ pub fn Runtime(comptime App: type) type {
         pub fn settlePendingLiveSessionTransition(app: *App, agent: *AppAgent) !void {
             if (agent.session_persistence.pending_live_session_policy == null) return;
             const processing = agent.worker.isProcessing();
-            const now = operation_control.monotonicMillis(io_mod.getIo());
+            const now = @as(u64, @intCast(io_mod.milliTimestamp()));
             var wait = agent.session_persistence.pending_live_session_wait orelse if (processing) LiveSessionWait{ .worker = now } else LiveSessionWait{ .geometry = now };
             if (wait == .worker and !processing) wait = .{ .geometry = now };
             agent.session_persistence.pending_live_session_wait = wait;
@@ -1224,7 +1223,7 @@ pub fn Runtime(comptime App: type) type {
                 debug_trace.logf("recovery", "event=resume_check_failed err={s}", .{@errorName(err)});
                 return;
             }) orelse return;
-            const now_ms = io_mod.milliTimestamp();
+            const now_ms = @as(u64, @intCast(io_mod.milliTimestamp()));
             const stale = resumeIsStale(now_ms, found.saved_ms);
             agent.session_persistence.pending_request_resume = .{ .record = found.record, .stale = stale };
             debug_trace.logf("recovery", "event=resume_pending record={} stale={} saved_ms={d} now_ms={d}", .{ found.record != null, stale, found.saved_ms, now_ms });
@@ -4792,7 +4791,7 @@ test "session transition retires queued and running compaction only after worker
         const retired = app.agent().worker.compactionActivitySnapshot();
         try std.testing.expectEqual(old.operation.?.id, retired.operation.?.id);
         try std.testing.expect(retired.operation.?.dismissed);
-        try std.testing.expect(!retired.operation.?.visible(io_mod.milliTimestamp()));
+        try std.testing.expect(!retired.operation.?.visible(@as(u64, @intCast(io_mod.milliTimestamp()))));
         try std.testing.expect(retired.revision > terminal.revision);
         try std.testing.expect(app.agent().worker.isCancelRequested());
         Runtime(App).retireLiveSessionCompaction((&app).agent());
@@ -4849,7 +4848,7 @@ test "session transition retirement preserves a newer compaction snapshot race" 
     const current = app.agent().worker.runtime.compactionActivitySnapshot();
     try std.testing.expect(current.operation.?.id != old);
     try std.testing.expect(!current.operation.?.dismissed);
-    try std.testing.expect(current.operation.?.visible(io_mod.milliTimestamp()));
+    try std.testing.expect(current.operation.?.visible(@as(u64, @intCast(io_mod.milliTimestamp()))));
     try std.testing.expectEqual(compaction_activity.Outcome.failed, current.operation.?.phase.terminal.outcome);
 }
 
@@ -9371,10 +9370,10 @@ test "persistence shutdown cancels an active picker task before joining" {
     task.thread = try std.Thread.spawn(.{}, waitForPickerCancellation, .{task});
     app.agent().session_persistence.session_picker_load.task = task;
 
-    const started_ms = io_mod.milliTimestamp();
+    const started_ms = @as(u64, @intCast(io_mod.milliTimestamp()));
     Runtime(TestApp).requestPersistenceShutdown((&app).agent());
     app.agent().session_persistence.session_picker_load.deinit();
-    try std.testing.expect(io_mod.milliTimestamp() - started_ms < 500);
+    try std.testing.expect(@as(u64, @intCast(io_mod.milliTimestamp())) - started_ms < 500);
 }
 
 fn createHeldSessionPickerTask(
@@ -9401,8 +9400,8 @@ fn waitForPickerCancellation(task: *SessionPickerLoad.Task) void {
 }
 
 fn waitForSessionPickerLoad(app: *TestApp) !void {
-    const deadline_ms = io_mod.milliTimestamp() + 5_000;
-    while (io_mod.milliTimestamp() < deadline_ms) {
+    const deadline_ms = @as(u64, @intCast(io_mod.milliTimestamp())) + 5_000;
+    while (@as(u64, @intCast(io_mod.milliTimestamp())) < deadline_ms) {
         try Runtime(TestApp).pollSessionPicker(app, app.agent());
         const picker = &app.agent().session_persistence.session_picker;
         if (!picker.isLoading() and !picker.loading_more) return;
@@ -9412,8 +9411,8 @@ fn waitForSessionPickerLoad(app: *TestApp) !void {
 }
 
 fn waitForSessionPickerPrewarm(app: *TestApp) !void {
-    const deadline_ms = io_mod.milliTimestamp() + 5_000;
-    while (io_mod.milliTimestamp() < deadline_ms) {
+    const deadline_ms = @as(u64, @intCast(io_mod.milliTimestamp())) + 5_000;
+    while (@as(u64, @intCast(io_mod.milliTimestamp())) < deadline_ms) {
         try Runtime(TestApp).pollSessionPicker(app, app.agent());
         const loader = &app.agent().session_persistence.session_picker_load;
         if (loader.task == null and loader.pending == null) return;

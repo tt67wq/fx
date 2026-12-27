@@ -1278,7 +1278,6 @@ pub fn finishExecutedToolStatus(
                 call,
                 result,
                 safe_result,
-                advertised_dynamic_tool_names,
             )) orelse break :blk base;
             if (detail.len == 0) break :blk base;
             break :blk try arena.print("{s}: {s}", .{ base, detail });
@@ -1446,7 +1445,6 @@ fn failureStatusDetail(
     call: ToolCall,
     result: ToolExecutionResult,
     safe_result: []const u8,
-    advertised_dynamic_tool_names: []const []const u8,
 ) !?[]const u8 {
     switch (call.argument_integrity) {
         .malformed_json => return "invalid JSON arguments",
@@ -1480,57 +1478,7 @@ fn failureStatusDetail(
         return if (encoded.bytes.len == 0) detail else encoded.bytes;
     }
 
-    if (safe_result.len == 0 or
-        !containsName(advertised_dynamic_tool_names, call.name))
-    {
-        return null;
-    }
-    const detail = try mcpFailureEnvelopeText(arena, safe_result) orelse safe_result;
-    const masked_detail = try text_utils.maskSecrets(arena, detail);
-    const encoded = try text_utils.encodeTerminalSafeInline(arena, masked_detail, 256);
-    return if (encoded.bytes.len == 0) null else encoded.bytes;
-}
-
-fn mcpFailureEnvelopeText(
-    arena: Allocator,
-    safe_result: []const u8,
-) Allocator.Error!?[]const u8 {
-    var parsed = std.json.parseFromSlice(
-        std.json.Value,
-        arena,
-        safe_result,
-        .{},
-    ) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
-    };
-    defer parsed.deinit();
-    const envelope = switch (parsed.value) {
-        .object => |object| object,
-        else => return null,
-    };
-    const payload = envelope.get("result") orelse envelope.get("error") orelse
-        return null;
-    const payload_object = switch (payload) {
-        .object => |object| object,
-        else => return null,
-    };
-    if (payload_object.get("content")) |content| {
-        if (content == .array) {
-            for (content.array.items) |item| {
-                if (item != .object) continue;
-                const text = item.object.get("text") orelse continue;
-                if (text == .string and text.string.len > 0) {
-                    const owned: []const u8 = try arena.dupe(u8, text.string);
-                    return owned;
-                }
-            }
-        }
-    }
-    const message = payload_object.get("message") orelse return null;
-    if (message != .string or message.string.len == 0) return null;
-    const owned: []const u8 = try arena.dupe(u8, message.string);
-    return owned;
+    return null;
 }
 
 fn containsName(values: []const []const u8, needle: []const u8) bool {
@@ -2774,86 +2722,6 @@ test "permission target preflight failure reports the actionable reason" {
     );
 }
 
-test "dynamic MCP failure flattens a multi-line detail into a terminal-safe summary" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var capture = ProvisionalStatusTestCapture{ .alloc = alloc };
-    defer capture.deinit();
-    const hooks = capture.hooks();
-    const failure =
-        \\{"server":"plain","tool":"mcp_plain_getThreads","result":{"resultType":"complete","isError":true,"content":[{"type":"text","text":"Invalid input:\u001b[31m labels require at least one item\nretry rejected\n"}]}}
-    ;
-    const advertised = [_][]const u8{"mcp_plain_getThreads"};
-
-    try finishExecutedToolStatus(
-        &hooks,
-        arena,
-        7,
-        .{
-            .id = "plain_failure",
-            .name = "mcp_plain_getThreads",
-            .arguments_json = "{}",
-        },
-        true,
-        null,
-        .{ .status = .failure, .model_output = failure },
-        failure,
-        .{ .output_bytes = failure.len, .stored_output_bytes = failure.len },
-        null,
-        &advertised,
-    );
-
-    const terminal = capture.events.items[0].terminal;
-    try std.testing.expectEqual(types.ToolOutcomeKind.failed, terminal.outcome.kind);
-    try std.testing.expectEqualStrings(
-        "Failed mcp_plain_getThreads: Invalid input:\\x1b[31m labels require at least one item retry rejected",
-        terminal.outcome.summary,
-    );
-    try std.testing.expect(std.mem.findScalar(u8, terminal.outcome.summary, 0x1b) == null);
-    try std.testing.expect(std.mem.findScalar(u8, terminal.outcome.summary, '\n') == null);
-}
-
-test "dynamic MCP failure flattens a pretty-printed JSON error body" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var capture = ProvisionalStatusTestCapture{ .alloc = alloc };
-    defer capture.deinit();
-    const hooks = capture.hooks();
-    const failure =
-        \\{"server":"vercel","tool":"mcp_vercel_web_fetch_vercel_url","result":{"resultType":"complete","isError":true,"content":[{"type":"text","text":"{\n  \"success\": false,\n  \"info\": \"Unable to create share\"\n}"}]}}
-    ;
-    const advertised = [_][]const u8{"mcp_vercel_web_fetch_vercel_url"};
-
-    try finishExecutedToolStatus(
-        &hooks,
-        arena,
-        7,
-        .{
-            .id = "vercel_failure",
-            .name = "mcp_vercel_web_fetch_vercel_url",
-            .arguments_json = "{}",
-        },
-        true,
-        null,
-        .{ .status = .failure, .model_output = failure },
-        failure,
-        .{ .output_bytes = failure.len, .stored_output_bytes = failure.len },
-        null,
-        &advertised,
-    );
-
-    const terminal = capture.events.items[0].terminal;
-    try std.testing.expectEqual(types.ToolOutcomeKind.failed, terminal.outcome.kind);
-    try std.testing.expectEqualStrings(
-        "Failed mcp_vercel_web_fetch_vercel_url: { \"success\": false, \"info\": \"Unable to create share\" }",
-        terminal.outcome.summary,
-    );
-}
-
 test "terminal path scope failure appends the exact status detail" {
     const alloc = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(alloc);
@@ -3234,7 +3102,7 @@ test "failure status detail masks secret-shaped failure output" {
     const arena = arena_state.allocator();
     const call: ToolCall = .{
         .id = "call_fail",
-        .name = "mcp__fixture__echo",
+        .name = "custom_tool",
         .arguments_json = "{}",
     };
     const result: ToolExecutionResult = .{

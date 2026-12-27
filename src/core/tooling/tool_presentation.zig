@@ -28,7 +28,6 @@ pub const ToolActionInput = struct {
     call: ToolCall,
     workspace_root: []const u8 = "",
     display_target: ?[]const u8 = null,
-    is_available_dynamic_mcp_tool: bool = false,
 };
 
 pub const SubagentActionState = union(enum) {
@@ -365,14 +364,6 @@ pub fn formatRunCommandPermissionLabel(
     );
     const suffix = try commandApprovalLabelSuffix(scratch, "shell", command);
     return alloc.print("shell.run {s}{s}", .{ encoded.bytes, suffix });
-}
-
-pub fn isAdvertisedDynamicMcpName(registry: tool_dispatch.Registry, name: []const u8, advertised: []const []const u8) bool {
-    if (registry.lookup(name) != null) return false;
-    for (advertised) |advertised_name| {
-        if (std.mem.eql(u8, advertised_name, name)) return true;
-    }
-    return false;
 }
 
 /// Returns a borrowed static label when the call is a captured command.
@@ -717,10 +708,6 @@ fn formatTerminalDisplayTarget(
     return encoded.bytes;
 }
 
-/// The action label of an MCP tool's row while it runs, and once it ran.
-pub const mcp_running_label = "Running MCP";
-pub const mcp_ran_label = "Ran MCP";
-
 /// A tool row's status line: a bold label, then the value in tool text.
 pub fn formatToolActionValue(alloc: Allocator, label: []const u8, value: []const u8) Allocator.Error![]u8 {
     return alloc.print("● {s}\x1b[0m {s}{s}\x1b[0m", .{ label, shared_theme.current().tool_stdout_style, value });
@@ -771,7 +758,6 @@ pub fn formatPlainAction(alloc: Allocator, input: ToolActionInput) ![]const u8 {
             };
             return alloc.print("Searching {s}", .{try formatWebSearchActionDetail(scratch, args)});
         }
-        if (input.is_available_dynamic_mcp_tool) return alloc.print("MCP: {s}", .{call.name});
         return alloc.print("Working: {s}", .{call.name});
     };
     const args = tool_args.parseToolArgsObject(scratch, call.arguments_json) catch {
@@ -1126,27 +1112,6 @@ test "codemode plain action shows the script activity detail" {
     defer alloc.free(action);
     try std.testing.expect(std.mem.startsWith(u8, action, "Running script "));
     try std.testing.expect(std.mem.indexOf(u8, action, "zig build test") != null);
-}
-
-test "tool presentation formats dynamic MCP availability distinctly" {
-    const alloc = std.testing.allocator;
-    const call: ToolCall = .{
-        .id = "dynamic",
-        .name = "mcp_lookup",
-        .arguments_json = "{}",
-    };
-
-    const available = try formatPlainAction(alloc, .{
-        .tool_registry = test_tool_registry,
-        .call = call,
-        .is_available_dynamic_mcp_tool = true,
-    });
-    defer alloc.free(available);
-    try std.testing.expectEqualStrings("MCP: mcp_lookup", available);
-
-    const unavailable = try formatPlainAction(alloc, .{ .tool_registry = test_tool_registry, .call = call });
-    defer alloc.free(unavailable);
-    try std.testing.expectEqualStrings("Working: mcp_lookup", unavailable);
 }
 
 test "tool presentation reads labels from the supplied registry" {
@@ -1771,14 +1736,13 @@ test "read_tool_result rows use the resolved source and the request kind" {
     try std.testing.expectEqualStrings("Reading more output from zig build test", named);
 }
 
-test "saved output sources name commands, paths, URLs, and MCP tools" {
+test "saved output sources name commands, paths, and URLs" {
     const alloc = std.testing.allocator;
     const registry = test_builtin_tools.advertisement_set.registry;
     const cases = [_]struct { call: ToolCall, expected: ?[]const u8 }{
         .{ .call = .{ .id = "run", .name = "shell", .arguments_json = "{\"action\":\"run\",\"command\":\"zig build test\"}" }, .expected = "zig build test" },
         .{ .call = .{ .id = "file", .name = "read_file", .arguments_json = "{\"path\":\"src/\\u001b[2Jmain.zig\"}" }, .expected = "src/\\x1b[2Jmain.zig" },
         .{ .call = .{ .id = "fetch", .name = "web_fetch", .arguments_json = "{\"url\":\"https://fx.sh/docs\"}" }, .expected = "https://fx.sh/docs" },
-        .{ .call = .{ .id = "mcp", .name = "mcp_linear_list_issues", .arguments_json = "{}" }, .expected = "mcp_linear_list_issues" },
         .{ .call = .{ .id = "grep", .name = "grep_files", .arguments_json = "{\"pattern\":\"needle\"}" }, .expected = null },
         .{ .call = .{ .id = "bad", .name = "read_file", .arguments_json = "not json" }, .expected = null },
     };

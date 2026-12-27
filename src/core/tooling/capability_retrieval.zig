@@ -18,19 +18,10 @@ const rare_short_token_catalog_divisor: usize = 32;
 pub const Kind = enum {
     all,
     skill,
-    mcp,
-
-    pub fn includes(self: Kind, domain: Domain) bool {
-        return self == .all or switch (domain) {
-            .skill => self == .skill,
-            .mcp => self == .mcp,
-        };
-    }
 };
 
 pub const Domain = enum {
     skill,
-    mcp,
 };
 
 pub const RelevancePolicy = enum {
@@ -41,42 +32,24 @@ pub const RelevancePolicy = enum {
 pub const Request = struct {
     query: *const lexical_relevance.PreparedQuery,
     kind: Kind = .all,
-    server: ?[]const u8 = null,
     limit: usize = default_limit,
     cursor: ?[]const u8 = null,
     relevance_policy: RelevancePolicy = .compatible,
 
     pub fn validate(self: Request) ValidationError!void {
         if (self.limit == 0 or self.limit > max_limit) return error.InvalidLimit;
-        if (self.server) |server| {
-            if (server.len == 0) return error.InvalidServer;
-            if (self.kind == .skill) return error.ServerRequiresMcp;
-        }
-        if (self.query.raw.len == 0 and self.server == null) {
-            return error.QueryOrServerRequired;
-        }
+        if (self.query.raw.len == 0) return error.QueryRequired;
         if (self.cursor) |cursor| {
             if (cursor.len == 0 or cursor.len > max_cursor_bytes) {
                 return error.InvalidCursor;
             }
-            if (self.kind == .all and self.server == null) {
-                return error.CursorRequiresDomain;
-            }
         }
-    }
-
-    pub fn includes(self: Request, domain: Domain) bool {
-        if (self.server != null and domain == .skill) return false;
-        return self.kind.includes(domain);
     }
 };
 
 pub const ValidationError = error{
-    QueryOrServerRequired,
+    QueryRequired,
     InvalidLimit,
-    InvalidServer,
-    ServerRequiresMcp,
-    CursorRequiresDomain,
     InvalidCursor,
 };
 
@@ -200,7 +173,6 @@ pub fn retrieve(
                 document_frequencies[token_index],
                 documents.len,
                 request.relevance_policy,
-                request.server != null,
             )) {
                 secondary_hits += 1;
             }
@@ -330,7 +302,6 @@ fn secondaryTokenProvidesEvidence(
     document_frequency: usize,
     document_count: usize,
     relevance_policy: RelevancePolicy,
-    server_scoped: bool,
 ) bool {
     if (token.len < min_secondary_evidence_token_bytes) {
         return document_frequency <= document_count / rare_short_token_catalog_divisor;
@@ -451,7 +422,6 @@ fn requestHash(request: Request, domain: Domain) u64 {
     updateHashField(&hash, request.query.raw);
     hash.update(&.{@backingInt(domain)});
     hash.update(&.{@backingInt(request.relevance_policy)});
-    if (request.server) |server| updateHashField(&hash, server);
     return hash.final();
 }
 
@@ -471,7 +441,7 @@ fn renderCursor(
     return alloc.print(
         "c1:{c}:{x}:{x}:{d}",
         .{
-            if (domain == .skill) @as(u8, 's') else @as(u8, 'm'),
+            @as(u8, 's'),
             fingerprint,
             request_hash,
             offset,
@@ -492,7 +462,6 @@ fn parseCursor(raw: []const u8) error{InvalidCursor}!Cursor {
     }
     const domain: Domain = switch (domain_raw[0]) {
         's' => .skill,
-        'm' => .mcp,
         else => return error.InvalidCursor,
     };
     return .{
@@ -511,14 +480,9 @@ test "request validation rejects invalid source and cursor states" {
     const empty = try lexical_relevance.prepare("");
 
     try (Request{ .query = &query }).validate();
-    try (Request{ .query = &empty, .kind = .mcp, .server = "datadog" }).validate();
     try std.testing.expectError(
-        error.QueryOrServerRequired,
+        error.QueryRequired,
         (Request{ .query = &empty }).validate(),
-    );
-    try std.testing.expectError(
-        error.ServerRequiresMcp,
-        (Request{ .query = &query, .kind = .skill, .server = "datadog" }).validate(),
     );
     try std.testing.expectError(
         error.InvalidLimit,
@@ -527,10 +491,6 @@ test "request validation rejects invalid source and cursor states" {
     try std.testing.expectError(
         error.InvalidCursor,
         (Request{ .query = &query, .cursor = "" }).validate(),
-    );
-    try std.testing.expectError(
-        error.CursorRequiresDomain,
-        (Request{ .query = &query, .cursor = "c1:s:1:1:1" }).validate(),
     );
 }
 
@@ -559,7 +519,7 @@ test "corpus relevance prefers identities and rejects one weak generic hit" {
     var page = try retrieve(
         std.testing.allocator,
         .{ .query = &query },
-        .mcp,
+        .skill,
         &documents,
     );
     defer page.deinit(std.testing.allocator);
@@ -605,33 +565,6 @@ test "relevance rejects isolated generic primary and short secondary evidence" {
         try std.testing.expectEqual(@as(usize, 0), page.total_matches);
         try std.testing.expectEqual(@as(usize, 0), page.matches.len);
     }
-}
-
-test "exact server identity bypasses the two-hit relevance floor" {
-    const query = try lexical_relevance.prepare("datadog");
-    const documents = [_]Document{
-        .{
-            .identities = .{ "mcp_context7_query-docs", "" },
-            .stable_key = "mcp:context7:query-docs",
-            .primary = .{ "context7", "query-docs", "", "" },
-        },
-        .{
-            .identities = .{ "mcp_datadog_list-monitors", "" },
-            .stable_key = "mcp:datadog:list-monitors",
-            .primary = .{ "datadog", "list-monitors", "", "" },
-        },
-    };
-    var page = try retrieve(
-        std.testing.allocator,
-        .{ .query = &query, .kind = .mcp },
-        .mcp,
-        &documents,
-    );
-    defer page.deinit(std.testing.allocator);
-
-    try std.testing.expectEqual(@as(usize, 1), page.total_matches);
-    try std.testing.expectEqual(@as(usize, 1), page.matches.len);
-    try std.testing.expectEqual(@as(usize, 1), page.matches[0].document_index);
 }
 
 test "rare short technical terms remain secondary evidence" {
@@ -680,8 +613,8 @@ test "intent relevance rejects corpus-wide procedural description terms" {
     };
     var page = try retrieve(
         std.testing.allocator,
-        .{ .query = &query, .kind = .mcp, .relevance_policy = .intent },
-        .mcp,
+        .{ .query = &query, .kind = .skill, .relevance_policy = .intent },
+        .skill,
         &documents,
     );
     defer page.deinit(std.testing.allocator);
@@ -713,12 +646,10 @@ test "inventory cursor partitions twenty eight tools without gaps" {
             alloc,
             .{
                 .query = &query,
-                .kind = .mcp,
-                .server = "datadog",
                 .limit = 5,
                 .cursor = cursor,
             },
-            .mcp,
+            .skill,
             &documents,
         );
         defer page.deinit(alloc);
@@ -756,8 +687,8 @@ test "cursor is bound to request and catalog fingerprint" {
     };
     var first = try retrieve(
         alloc,
-        .{ .query = &query, .kind = .mcp, .server = "datadog", .limit = 1 },
-        .mcp,
+        .{ .query = &query, .limit = 1 },
+        .skill,
         &documents,
     );
     defer first.deinit(alloc);
@@ -770,12 +701,10 @@ test "cursor is bound to request and catalog fingerprint" {
             alloc,
             .{
                 .query = &changed_query,
-                .kind = .mcp,
-                .server = "datadog",
                 .limit = 1,
                 .cursor = cursor,
             },
-            .mcp,
+            .skill,
             &documents,
         ),
     );
@@ -788,12 +717,10 @@ test "cursor is bound to request and catalog fingerprint" {
             alloc,
             .{
                 .query = &query,
-                .kind = .mcp,
-                .server = "datadog",
                 .limit = 1,
                 .cursor = cursor,
             },
-            .mcp,
+            .skill,
             &changed_documents,
         ),
     );
@@ -814,8 +741,8 @@ test "large catalog retrieval remains bounded to the requested page" {
     }
     var page = try retrieve(
         alloc,
-        .{ .query = &query, .kind = .mcp, .server = "datadog", .limit = max_limit },
-        .mcp,
+        .{ .query = &query, .limit = max_limit },
+        .skill,
         documents,
     );
     defer page.deinit(alloc);
@@ -846,8 +773,8 @@ test "retrieval releases every allocation failure" {
             };
             var page = try retrieve(
                 alloc,
-                .{ .query = &query, .kind = .mcp, .server = "datadog", .limit = 1 },
-                .mcp,
+                .{ .query = &query, .limit = 1 },
+                .skill,
                 &documents,
             );
             defer page.deinit(alloc);

@@ -7,9 +7,8 @@ const provider = @import("../stream_provider.zig");
 
 pub const ModelPurpose = enum { agent, compaction, vision, title, permission_review, auxiliary };
 pub const TurnOutcome = enum { completed, interrupted, failed, paused, yielded, cancelled, fenced };
-pub const WaitKind = enum { approval, question, mcp_form, mcp_url };
+pub const WaitKind = enum { approval, question };
 pub const WaitOutcome = enum { accepted, denied, cancelled, failed, timed_out };
-pub const McpStatus = enum { success, failure, cancelled, input_required, unavailable, unknown };
 pub const WaitRequest = struct {
     kind: WaitKind,
     call_id: ?[]const u8 = null,
@@ -19,7 +18,6 @@ pub const WaitRequest = struct {
     questions: []const types.QuestionBatchEntry = &.{},
     server_name: ?[]const u8 = null,
 };
-pub const McpIdentity = struct { call_id: ?[]const u8, server: []const u8, tool: []const u8, transport: ?[]const u8 };
 
 pub const Event = union(enum) {
     turn_start: struct { input: []const u8, resumed: bool },
@@ -50,9 +48,6 @@ pub const Event = union(enum) {
     permission_end: struct { call: types.ToolCall, decision: ?types.ToolPermissionDecision = null, error_name: ?[]const u8 = null },
     wait_start: struct { id: usize, request: WaitRequest },
     wait_end: struct { id: usize, outcome: WaitOutcome, answers: []const []const u8 = &.{}, error_name: ?[]const u8 = null },
-    mcp_start: struct { id: usize, identity: McpIdentity },
-    mcp_request: struct { id: usize, request_id: u64, kind: enum { jsonrpc, engine } = .jsonrpc },
-    mcp_end: struct { id: usize, status: McpStatus, error_name: ?[]const u8 = null },
     delegation: struct {
         call_id: []const u8,
         child_id: []const u8,
@@ -122,12 +117,6 @@ pub const Observer = struct {
         self.sink.emit_fn(self.sink.context, wait.step, .{ .wait_start = .{ .id = wait.id, .request = request } });
         return wait;
     }
-
-    pub fn beginMcp(self: *Observer, identity: McpIdentity) McpCall {
-        const call = McpCall{ .observer = self, .id = self.next_operation.fetchAdd(1, .monotonic), .step = self.step_index.load(.acquire) };
-        self.sink.emit_fn(self.sink.context, call.step, .{ .mcp_start = .{ .id = call.id, .identity = identity } });
-        return call;
-    }
 };
 
 pub const Wait = struct {
@@ -136,21 +125,6 @@ pub const Wait = struct {
     step: usize,
     pub fn end(self: Wait, outcome: WaitOutcome, answers: []const []const u8, error_name: ?[]const u8) void {
         self.observer.sink.emit_fn(self.observer.sink.context, self.step, .{ .wait_end = .{ .id = self.id, .outcome = outcome, .answers = answers, .error_name = error_name } });
-    }
-};
-
-pub const McpCall = struct {
-    observer: *Observer,
-    id: usize,
-    step: usize,
-    pub fn request(self: McpCall, request_id: u64) void {
-        self.observer.sink.emit_fn(self.observer.sink.context, self.step, .{ .mcp_request = .{ .id = self.id, .request_id = request_id } });
-    }
-    pub fn engineRequest(self: McpCall, request_id: u64) void {
-        self.observer.sink.emit_fn(self.observer.sink.context, self.step, .{ .mcp_request = .{ .id = self.id, .request_id = request_id, .kind = .engine } });
-    }
-    pub fn end(self: McpCall, status: McpStatus, error_name: ?[]const u8) void {
-        self.observer.sink.emit_fn(self.observer.sink.context, self.step, .{ .mcp_end = .{ .id = self.id, .status = status, .error_name = error_name } });
     }
 };
 

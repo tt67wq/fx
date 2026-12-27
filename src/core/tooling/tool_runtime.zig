@@ -50,7 +50,6 @@ const compactor = @import("../compactor/compactor.zig");
 const file_mutation_execution = @import("file_mutation_execution.zig");
 const model_tool_schema = @import("model_tool_schema.zig");
 const auto_classifier_context = @import("../shared/root_user_context.zig");
-const capability_retrieval = @import("capability_retrieval.zig");
 const lexical_relevance = @import("../shared/lexical_relevance.zig");
 const tool_presentation = @import("tool_presentation.zig");
 const shell_impl = @import("../../tools/shell/shell.zig");
@@ -3365,7 +3364,7 @@ test "removed tool names are not callable" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    for ([_][]const u8{ "skill_search", "mcp_search_tools" }) |name| {
+    for ([_][]const u8{"skill_search"}) |name| {
         const result = try executeToolCall(rt.context(), arena, .{
             .id = "removed-tool",
             .name = name,
