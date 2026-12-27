@@ -1262,6 +1262,10 @@ pub fn applyToolResultMemory(
     prepared.command_output_replay = source_memory.command_output_replay;
     prepared.command_process_presentation = source_memory.command_process_presentation;
     prepared.terminal_action_presentation = source_memory.terminal_action_presentation;
+    // ISSUE-79: the codemode nested-call snapshot rides to the detail view
+    // through the same passthrough; the early return below never touches it.
+    prepared.nested_calls = source_memory.nested_calls;
+    prepared.nested_call_overflow = source_memory.nested_call_overflow;
     const source_covers_full_file =
         source_memory.model_view_covers_full_file orelse return;
     prepared.model_view_covers_full_file =
@@ -1269,6 +1273,27 @@ pub fn applyToolResultMemory(
         !source_memory.truncated and
         source_memory.output_handle == null and
         !prepared.truncated;
+}
+
+test "applyToolResultMemory keeps the codemode nested snapshot on both exits" {
+    const nested = [_]types.NestedCallSnapshot{
+        .{ .name = "read_file", .outcome = .ok, .duration_ms = 9, .arguments_preview = "{\"path\":\"probe.txt\"}" },
+    };
+    // Early-exit branch: no model_view_covers_full_file on the source.
+    var prepared: types.ToolResultMemory = .{ .output_bytes = 10, .stored_output_bytes = 10 };
+    applyToolResultMemory(&prepared, .{ .nested_calls = &nested, .nested_call_overflow = true });
+    try std.testing.expectEqual(@as(usize, 1), prepared.nested_calls.len);
+    try std.testing.expectEqualStrings("read_file", prepared.nested_calls[0].name);
+    try std.testing.expect(prepared.nested_call_overflow);
+    // Full branch: the source declares full-file coverage.
+    var covered: types.ToolResultMemory = .{};
+    applyToolResultMemory(&covered, .{
+        .nested_calls = &nested,
+        .model_view_covers_full_file = true,
+    });
+    try std.testing.expectEqual(@as(usize, 1), covered.nested_calls.len);
+    try std.testing.expect(!covered.nested_call_overflow);
+    try std.testing.expectEqual(@as(?bool, true), covered.model_view_covers_full_file);
 }
 
 /// Finalizes tentative command capture after bounded model output is prepared.

@@ -284,6 +284,10 @@
     "weight": 3
   },
   {
+    "file": "codemode-display.test.ts",
+    "weight": 2
+  },
+  {
     "file": "codemode-engine.test.ts",
     "weight": 2
   },

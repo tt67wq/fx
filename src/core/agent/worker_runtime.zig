@@ -4626,6 +4626,10 @@ fn dupeToolResultMemory(
     else
         null;
     errdefer if (command_output_replay) |replay| types.freeCommandOutputReplay(alloc, replay);
+    // ISSUE-79: the codemode nested-call snapshot must survive the
+    // cross-thread event clone, or the live detail view loses it.
+    const nested_calls = try types.dupeNestedCallSnapshots(alloc, memory.nested_calls);
+    errdefer types.freeNestedCallSnapshots(alloc, nested_calls);
     return .{
         .output_handle = output_handle,
         .preview = preview,
@@ -4636,6 +4640,8 @@ fn dupeToolResultMemory(
         .command_output_replay = command_output_replay,
         .command_process_presentation = memory.command_process_presentation,
         .terminal_action_presentation = memory.terminal_action_presentation,
+        .nested_calls = nested_calls,
+        .nested_call_overflow = memory.nested_call_overflow,
     };
 }
 
@@ -4649,6 +4655,32 @@ fn freeToolResultMemory(
     if (value.command_output_replay) |replay| {
         types.freeCommandOutputReplay(alloc, replay);
     }
+    types.freeNestedCallSnapshots(alloc, value.nested_calls);
+}
+
+test "tool result memory clone keeps the codemode nested snapshot" {
+    const alloc = std.testing.allocator;
+    const nested = [_]types.NestedCallSnapshot{
+        .{ .name = "read_file", .outcome = .ok, .duration_ms = 9, .arguments_preview = "{\"path\":\"probe.txt\"}" },
+        .{ .name = "run_command", .outcome = .failure, .duration_ms = 77, .arguments_preview = "{\"command\":\"exit 3\"}" },
+    };
+    const source: types.ToolResultMemory = .{
+        .nested_calls = &nested,
+        .nested_call_overflow = true,
+    };
+    const cloned = (try dupeToolResultMemory(alloc, source)).?;
+    // The clone owns its bytes: the source pointers must not alias.
+    try std.testing.expect(cloned.nested_calls.ptr != source.nested_calls.ptr);
+    try std.testing.expectEqual(@as(usize, 2), cloned.nested_calls.len);
+    try std.testing.expectEqualStrings("read_file", cloned.nested_calls[0].name);
+    try std.testing.expectEqualStrings("{\"command\":\"exit 3\"}", cloned.nested_calls[1].arguments_preview);
+    try std.testing.expect(cloned.nested_calls[1].outcome == .failure);
+    try std.testing.expectEqual(@as(u64, 77), cloned.nested_calls[1].duration_ms);
+    try std.testing.expect(cloned.nested_call_overflow);
+    freeToolResultMemory(alloc, cloned);
+    // A null memory stays null and frees nothing.
+    try std.testing.expectEqual(@as(?types.ToolResultMemory, null), try dupeToolResultMemory(alloc, null));
+    freeToolResultMemory(alloc, null);
 }
 
 fn makePrompt(alloc: std.mem.Allocator, text: []const u8, model: []const u8) !QueuedPrompt {

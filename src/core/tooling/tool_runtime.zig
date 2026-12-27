@@ -796,6 +796,16 @@ fn executeRegisteredTool(
     // (T-65 review N3). Surface them so the failure streak guard treats each
     // like the direct shell call with the same arguments.
     execution.nested_shell_failures = try extractNestedShellFailures(arena, &codemode_host);
+    // ISSUE-79: the detail view reads the nested exits from the result
+    // memory. Snapshot them here, while the records are still alive; only
+    // a codemode call records any, so every other tool keeps the empty
+    // default. The model-visible text is untouched.
+    if (codemode_host.nested_call_count > 0 or codemode_host.nested_call_overflow) {
+        var memory = execution.tool_result_memory orelse types.ToolResultMemory{};
+        memory.nested_calls = try nestedCallSnapshotsForDisplay(arena, &codemode_host);
+        memory.nested_call_overflow = codemode_host.nested_call_overflow;
+        execution.tool_result_memory = memory;
+    }
     if (dispatch_ctx.cancel_flag) |cancel_flag| {
         if (cancel_flag.load(.seq_cst) and
             tool_dispatch.toolActivityKind(registry, call.name) == .command)
@@ -804,6 +814,47 @@ fn executeRegisteredTool(
         }
     }
     return execution;
+}
+
+/// ISSUE-79: copies the recorded nested exits into UI-facing snapshots on
+/// the execution arena, before deinitRecords frees the records. The
+/// arguments preview is the canonical arguments JSON truncated to
+/// types.max_nested_arguments_preview_bytes on a UTF-8 boundary, with raw
+/// newlines and tabs folded to spaces so one call renders as one line.
+fn nestedCallSnapshotsForDisplay(arena: Allocator, host: *const CodemodeHostState) Allocator.Error![]const types.NestedCallSnapshot {
+    const records = host.nested_calls[0..host.nested_call_count];
+    const snapshots = try arena.alloc(types.NestedCallSnapshot, records.len);
+    for (records, 0..) |record, index| {
+        snapshots[index] = .{
+            .name = record.name,
+            .outcome = switch (record.outcome) {
+                .ok => .ok,
+                .denied => .denied,
+                .failure => .failure,
+                .cancelled => .cancelled,
+            },
+            .duration_ms = record.duration_ms,
+            .arguments_preview = try nestedArgumentsPreview(arena, record.arguments_json),
+        };
+    }
+    return snapshots;
+}
+
+/// The bounded single-line arguments preview. Empty arguments stay empty;
+/// the copy folds control whitespace and never splits a UTF-8 sequence.
+fn nestedArgumentsPreview(arena: Allocator, arguments_json: []const u8) Allocator.Error![]const u8 {
+    if (arguments_json.len == 0) return "";
+    var end = @min(arguments_json.len, types.max_nested_arguments_preview_bytes);
+    while (end > 0 and arguments_json[end - 1] & 0xC0 == 0x80 and
+        !std.unicode.utf8ValidateSlice(arguments_json[0..end]))
+    {
+        end -= 1;
+    }
+    const preview = try arena.dupe(u8, arguments_json[0..end]);
+    for (preview) |*byte| {
+        if (byte.* == '\n' or byte.* == '\r' or byte.* == '\t') byte.* = ' ';
+    }
+    return preview;
 }
 
 /// The most search pages one `list` reads: 2,000 tools.
@@ -2467,6 +2518,124 @@ const TestRuntime = struct {
         };
     }
 };
+
+// ISSUE-79: the detail view reads the nested calls from the result memory,
+// not from the model-visible text. A codemode call must snapshot every
+// recorded exit (name, outcome, duration, bounded single-line arguments
+// preview) before deinitRecords frees the records.
+test "codemode execution snapshots nested calls into the result memory" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var file = try tmp.dir.createFile(io_mod.getIo(), "probe.txt", .{});
+        defer file.close(io_mod.getIo());
+        try file.writeStreamingAll(io_mod.getIo(), "probe contents\n");
+    }
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(workspace);
+
+    var rt = TestRuntime{
+        .tool_registry = test_builtin_tools.gated_registry,
+        .workspace_root = workspace,
+    };
+    defer rt.deinit(alloc);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const script =
+        "local ok = tools.call(\"read_file\", {path = \"probe.txt\"})\n" ++
+        "local bad = tools.call(\"run_command\", {command = \"exit 3\"})\n" ++
+        "return ok.path";
+    var args: std.Io.Writer.Allocating = .init(arena);
+    defer args.deinit();
+    try args.writer.writeAll("{\"script\":");
+    try std.json.Stringify.value(script, .{}, &args.writer);
+    try args.writer.writeByte('}');
+
+    const result = try executeToolCall(rt.context(), arena, .{
+        .id = "cm-snapshot",
+        .name = "codemode",
+        .arguments_json = args.written(),
+    });
+    try std.testing.expectEqual(tool_contracts.ToolExecutionStatus.success, result.status);
+    const memory = result.tool_result_memory orelse return error.TestExpectedEqual;
+    try std.testing.expectEqual(@as(usize, 2), memory.nested_calls.len);
+    try std.testing.expect(!memory.nested_call_overflow);
+    try std.testing.expectEqualStrings("read_file", memory.nested_calls[0].name);
+    try std.testing.expect(memory.nested_calls[0].outcome == .ok);
+    try std.testing.expect(std.mem.find(u8, memory.nested_calls[0].arguments_preview, "probe.txt") != null);
+    try std.testing.expectEqualStrings("run_command", memory.nested_calls[1].name);
+    try std.testing.expect(memory.nested_calls[1].outcome == .failure);
+    try std.testing.expect(std.mem.find(u8, memory.nested_calls[1].arguments_preview, "exit 3") != null);
+}
+
+test "non-codemode execution leaves the nested call snapshot empty" {
+    const alloc = std.testing.allocator;
+    var rt = TestRuntime{};
+    defer rt.deinit(alloc);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const result = try executeToolCall(rt.context(), arena_state.allocator(), .{
+        .id = "plain",
+        .name = "glob_files",
+        .arguments_json = "{\"pattern\":\"*.zig\"}",
+    });
+    if (result.tool_result_memory) |memory| {
+        try std.testing.expectEqual(@as(usize, 0), memory.nested_calls.len);
+        try std.testing.expect(!memory.nested_call_overflow);
+    }
+}
+
+test "nested call snapshot preview is bounded and single-line" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var rt = TestRuntime{};
+    defer rt.deinit(alloc);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = arena,
+    };
+    defer host.deinitRecords();
+    // Build a >120B argument string with an embedded newline escape.
+    var long: std.Io.Writer.Allocating = .init(arena);
+    defer long.deinit();
+    try long.writer.writeAll("{\"command\":\"");
+    for (0..200) |_| try long.writer.writeByte('x');
+    try long.writer.writeAll("\nsecond line\"}");
+    host.recordNestedCall("run_command", .ok, 7, long.written(), null, null);
+    host.recordNestedCall("read_file", .ok, 1, "", null, null);
+    for (0..40) |_| host.recordNestedCall("glob_files", .ok, 0, null, null, null);
+
+    const snapshots = try nestedCallSnapshotsForDisplay(arena, &host);
+    try std.testing.expectEqual(@as(usize, max_nested_call_records), snapshots.len);
+    try std.testing.expect(snapshots[0].arguments_preview.len <= types.max_nested_arguments_preview_bytes);
+    try std.testing.expect(std.mem.findScalar(u8, snapshots[0].arguments_preview, '\n') == null);
+    try std.testing.expectEqualStrings("", snapshots[1].arguments_preview);
+}
+
+test "nested call snapshot carries the overflow flag" {
+    const alloc = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var rt = TestRuntime{};
+    defer rt.deinit(alloc);
+    var host = CodemodeHostState{
+        .runtime = rt.context(),
+        .script_call = .{ .id = "cm", .name = "codemode", .arguments_json = "{}" },
+        .record_allocator = arena,
+    };
+    defer host.deinitRecords();
+    for (0..40) |_| host.recordNestedCall("glob_files", .ok, 0, null, null, null);
+    try std.testing.expect(host.nested_call_overflow);
+    const snapshots = try nestedCallSnapshotsForDisplay(arena, &host);
+    try std.testing.expectEqual(@as(usize, max_nested_call_records), snapshots.len);
+}
 
 test "codemode nested call summary records exits and overflow" {
     var rt = TestRuntime{};

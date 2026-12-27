@@ -7011,6 +7011,79 @@ test "visual epoch reset reanchors at row one and preserves viewport reservation
     try std.testing.expectEqual(min_rows, h.shell.min_visible_viewport_rows);
 }
 
+// ISSUE-79: the codemode detail's new sections reflow through the width
+// matrix without exceeding the projection width on any physical row.
+test "codemode detail sections stay inside every matrix width" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{ .layout = .{
+        .rows = 24,
+        .cols = 80,
+        .content_bottom = 20,
+        .divider_top_row = 21,
+        .input_row = 22,
+        .divider_bottom_row = 23,
+        .hint_row = 24,
+    } };
+    defer runtime.deinit(alloc);
+
+    const id = types.ToolLifecycleId{ .turn_id = 5, .call_id = "codemode-resize" };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = id,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "codemode",
+        .activity_kind = .read,
+        .arguments_json = "{\"script\":\"local result = tools.call(\\\"run_command\\\", {command = \\\"printf a-very-long-token-that-must-wrap-at-narrow-widths\\\"})\\nreturn result\"}",
+    } });
+    const nested = [_]types.NestedCallSnapshot{
+        .{
+            .name = "run_command",
+            .outcome = .ok,
+            .duration_ms = 12,
+            .arguments_preview = "{\"command\":\"printf a-very-long-token-that-must-wrap-at-narrow-widths\"}",
+        },
+        .{ .name = "read_file", .outcome = .failure, .duration_ms = 3, .arguments_preview = "{\"path\":\"missing.txt\"}" },
+    };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = id,
+        .outcome = .{ .kind = .completed, .summary = "Ran script" },
+        .result = "Nested tool calls (not undone):\n- run_command: ok (12ms)\n- read_file: failure (3ms)\n\nOUTPUT_BODY\n",
+        .result_memory = .{ .nested_calls = &nested },
+    } });
+
+    for ([_]u16{ 20, 40, 80, 120 }) |cols| {
+        runtime.layout.cols = cols;
+        var projection = try runtime.buildFullTranscriptProjection(alloc, null);
+        defer projection.deinit(alloc);
+        const full = try full_transcript_screen.renderProjectionViewportSourceInterruptible(
+            alloc,
+            &projection,
+            null,
+            cols,
+            120,
+            0,
+            null,
+        );
+        defer alloc.free(full);
+        try std.testing.expect(std.mem.find(u8, full, "Script completed") != null);
+        // The wall-clock line appears only when at least 1ms elapsed
+        // between the start entry and the terminal commit.
+        const detail = runtime.toolDetailForEntry(runtime.toolActivityRecord(id).?.entry_id).?;
+        if (detail.origin == .live and detail.created_at_ms > 0 and detail.ended_at_ms > detail.created_at_ms) {
+            try std.testing.expect(std.mem.find(u8, full, "Wall time") != null);
+        }
+        try std.testing.expect(std.mem.find(u8, full, "OUTPUT_BODY") != null);
+        try std.testing.expect(std.mem.find(u8, full, "\u{2713}") != null);
+        try std.testing.expect(std.mem.find(u8, full, "\u{2717}") != null);
+        var lines = std.mem.splitScalar(u8, full, '\n');
+        while (lines.next()) |line| {
+            // The metadata timestamp header is a pre-existing full-width
+            // row, not part of the detail sections under test.
+            if (std.mem.find(u8, line, " UTC \u{00b7} ") != null) continue;
+            try std.testing.expect(display_width.visibleWidthIgnoringAnsi(line) <= cols);
+        }
+    }
+}
+
 test "multi-row replaceable line clears every old visual row on replace" {
     const alloc = std.testing.allocator;
     var h = try Harness.init(alloc, 40, 12, 4);

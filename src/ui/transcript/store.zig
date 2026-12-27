@@ -1978,10 +1978,13 @@ pub fn cloneToolDetailForSnapshot(alloc: Allocator, source: ToolDetailRecord) !T
         .call_id = try alloc.dupe(u8, id.call_id),
     } else null;
     errdefer if (lifecycle_id) |id| alloc.free(@constCast(id.call_id));
+    const nested_calls = try types.dupeNestedCallSnapshots(alloc, source.nested_calls);
+    errdefer types.freeNestedCallSnapshots(alloc, nested_calls);
 
     return .{
         .entry_id = source.entry_id,
         .created_at_ms = source.created_at_ms,
+        .ended_at_ms = source.ended_at_ms,
         .tool_name = tool_name,
         .captured_command = source.captured_command,
         .activity_kind = source.activity_kind,
@@ -1999,6 +2002,8 @@ pub fn cloneToolDetailForSnapshot(alloc: Allocator, source: ToolDetailRecord) !T
         .lifecycle_id = lifecycle_id,
         .presentation_group_id = source.presentation_group_id,
         .command_output_entry_id = source.command_output_entry_id,
+        .nested_calls = nested_calls,
+        .nested_call_overflow = source.nested_call_overflow,
     };
 }
 

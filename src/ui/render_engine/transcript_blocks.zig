@@ -57,6 +57,9 @@ pub const ToolDetailRecord = struct {
     // Recorded identities are archival and cannot pin live output.
     origin: enum { live, recorded } = .live,
     created_at_ms: i64 = 0,
+    /// When the live terminal outcome arrived; 0 means unknown (recorded
+    /// details have no reliable end stamp), so no wall clock is shown.
+    ended_at_ms: i64 = 0,
     tool_name: []u8,
     captured_command: bool = false,
     activity_kind: ?types.ToolActivityKind = null,
@@ -73,6 +76,11 @@ pub const ToolDetailRecord = struct {
     lifecycle_id: ?types.ToolLifecycleId = null,
     presentation_group_id: ?types.ToolPresentationGroupId = null,
     command_output_entry_id: ?u32 = null,
+    /// ISSUE-79: the nested calls a codemode script made, owned copies for
+    /// the detail view. Empty for every other tool and for recorded details
+    /// until persistence carries them.
+    nested_calls: []const types.NestedCallSnapshot = &.{},
+    nested_call_overflow: bool = false,
 
     pub fn isCapturedCommand(self: ToolDetailRecord) bool {
         // Hand-built details and restored records may predate the explicit
@@ -92,6 +100,7 @@ pub const ToolDetailRecord = struct {
             types.freeCommandOutputReplay(alloc, replay);
         }
         if (self.lifecycle_id) |id| alloc.free(@constCast(id.call_id));
+        types.freeNestedCallSnapshots(alloc, self.nested_calls);
         self.* = undefined;
     }
 };

@@ -3129,6 +3129,55 @@ test "tool detail result replacement preserves the prior allocation on failure" 
     );
 }
 
+// ISSUE-79: a live codemode terminal carries the nested-call snapshot from
+// the result memory into the detail record and stamps the wall-clock pair.
+test "live codemode terminal fills the nested snapshot and wall clock" {
+    const alloc = std.testing.allocator;
+    var runtime = TranscriptRuntime{ .layout = .{
+        .rows = 24,
+        .cols = 80,
+        .content_bottom = 20,
+        .divider_top_row = 21,
+        .input_row = 22,
+        .divider_bottom_row = 23,
+        .hint_row = 24,
+    } };
+    defer runtime.deinit(alloc);
+
+    const id = types.ToolLifecycleId{ .turn_id = 3, .call_id = "codemode-live" };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .authoritative_started = .{
+        .id = id,
+        .reconciles_provisional_call_id = null,
+        .tool_name = "codemode",
+        .activity_kind = .read,
+        .arguments_json = "{\"script\":\"return 1\"}",
+    } });
+    const nested = [_]types.NestedCallSnapshot{
+        .{ .name = "read_file", .outcome = .ok, .duration_ms = 9, .arguments_preview = "{\"path\":\"probe.txt\"}" },
+    };
+    _ = try runtime.applyToolLifecycle(alloc, .{ .terminal = .{
+        .id = id,
+        .outcome = .{ .kind = .completed, .summary = "Ran script" },
+        .result = "Nested tool calls (not undone):\n- read_file: ok (9ms)\n\n1\n",
+        .result_memory = .{ .nested_calls = &nested },
+    } });
+
+    const entry_id = runtime.toolActivityRecord(id).?.entry_id;
+    const detail = runtime.toolDetailForEntry(entry_id).?;
+    try std.testing.expectEqual(@as(usize, 1), detail.nested_calls.len);
+    try std.testing.expectEqualStrings("read_file", detail.nested_calls[0].name);
+    try std.testing.expectEqualStrings("{\"path\":\"probe.txt\"}", detail.nested_calls[0].arguments_preview);
+    try std.testing.expect(detail.created_at_ms > 0);
+    try std.testing.expect(detail.ended_at_ms >= detail.created_at_ms);
+
+    // The snapshot survives the store's snapshot clone path.
+    const cloned = try transcript_store.cloneToolDetailForSnapshot(alloc, detail.*);
+    var owned = cloned;
+    defer owned.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), owned.nested_calls.len);
+    try std.testing.expectEqualStrings("read_file", owned.nested_calls[0].name);
+}
+
 test "historical tool detail attaches to the exact replayed status entry" {
     const alloc = std.testing.allocator;
     var runtime = TranscriptRuntime{ .layout = .{
@@ -4555,6 +4604,9 @@ const PendingToolDetailTerminal = struct {
     command_process_presentation: ?types.CommandProcessPresentation = null,
     command_output_entry_id: ?u32 = null,
     command_process_entry: ?PendingCommandProcessEntry = null,
+    /// ISSUE-79: owned nested-call snapshot for a codemode terminal.
+    nested_calls: []const types.NestedCallSnapshot = &.{},
+    nested_call_overflow: bool = false,
 
     fn deinit(self: *PendingToolDetailTerminal, alloc: Allocator) void {
         if (self.result) |value| alloc.free(value);
@@ -4563,6 +4615,7 @@ const PendingToolDetailTerminal = struct {
         if (self.command_output_replay) |replay| {
             types.freeCommandOutputReplay(alloc, replay);
         }
+        types.freeNestedCallSnapshots(alloc, self.nested_calls);
         if (self.command_process_entry) |*entry| entry.deinit(alloc);
         self.* = .{};
     }
@@ -6838,6 +6891,10 @@ pub const TranscriptRuntime = struct {
             if (memory.command_output_replay) |replay| {
                 pending.command_output_replay = try types.dupeCommandOutputReplay(alloc, replay);
             }
+            if (memory.nested_calls.len > 0) {
+                pending.nested_calls = try types.dupeNestedCallSnapshots(alloc, memory.nested_calls);
+            }
+            pending.nested_call_overflow = memory.nested_call_overflow;
         }
         pending.command_process_presentation = if (result_memory) |memory|
             memory.command_process_presentation
@@ -6900,8 +6957,28 @@ pub const TranscriptRuntime = struct {
             pending.command_output_replay = null;
         }
         detail.command_process_presentation = pending.command_process_presentation;
+        if (pending.nested_calls.len > 0) {
+            types.freeNestedCallSnapshots(alloc, detail.nested_calls);
+            detail.nested_calls = pending.nested_calls;
+            pending.nested_calls = &.{};
+        }
+        detail.nested_call_overflow = pending.nested_call_overflow;
         if (activity_kind == .command) {
             detail.command_output_entry_id = pending.command_output_entry_id;
+        }
+        // ISSUE-79: the live wall clock spans the tool status entry's
+        // creation to this terminal commit. Recorded details keep 0 and
+        // show no wall time.
+        if (detail.origin == .live) {
+            if (detail.created_at_ms == 0) {
+                for (self.notebook.entries.items) |entry| {
+                    if (entry.id() == entry_id) {
+                        detail.created_at_ms = entry.createdAtMs();
+                        break;
+                    }
+                }
+            }
+            detail.ended_at_ms = io_mod.milliTimestamp();
         }
         self.markTranscriptContentDirtyFrom(entry_id);
     }

@@ -1269,6 +1269,54 @@ test "persisted deferred tool result classifier is exact" {
     try std.testing.expect(isContextDeferredToolResult(result));
 }
 
+/// One nested tool call a codemode script made, as the UI displays it
+/// (ISSUE-79). The outcome members match tool_runtime.NestedCallOutcome;
+/// this copy lives here so ui code never imports the tool runtime.
+pub const NestedCallSnapshot = struct {
+    name: []const u8 = "",
+    outcome: enum { ok, denied, failure, cancelled } = .ok,
+    duration_ms: u64 = 0,
+    /// Single-line arguments summary, at most
+    /// max_nested_arguments_preview_bytes, newlines folded to spaces.
+    arguments_preview: []const u8 = "",
+};
+
+/// The bound on NestedCallSnapshot.arguments_preview (ISSUE-79).
+pub const max_nested_arguments_preview_bytes: usize = 120;
+
+pub fn dupeNestedCallSnapshots(alloc: std.mem.Allocator, snapshots: []const NestedCallSnapshot) ![]NestedCallSnapshot {
+    const copies = try alloc.alloc(NestedCallSnapshot, snapshots.len);
+    var initialized: usize = 0;
+    errdefer {
+        for (copies[0..initialized]) |copy| {
+            alloc.free(copy.name);
+            alloc.free(copy.arguments_preview);
+        }
+        alloc.free(copies);
+    }
+    for (snapshots, 0..) |snapshot, index| {
+        const name = try alloc.dupe(u8, snapshot.name);
+        errdefer alloc.free(name);
+        const preview = try alloc.dupe(u8, snapshot.arguments_preview);
+        copies[index] = .{
+            .name = name,
+            .outcome = snapshot.outcome,
+            .duration_ms = snapshot.duration_ms,
+            .arguments_preview = preview,
+        };
+        initialized += 1;
+    }
+    return copies;
+}
+
+pub fn freeNestedCallSnapshots(alloc: std.mem.Allocator, snapshots: []const NestedCallSnapshot) void {
+    for (snapshots) |snapshot| {
+        alloc.free(snapshot.name);
+        alloc.free(snapshot.arguments_preview);
+    }
+    alloc.free(snapshots);
+}
+
 pub const ToolResultMemory = struct {
     /// Host review feedback is retained for the agent, not security evidence.
     review_feedback: bool = false,
@@ -1284,6 +1332,10 @@ pub const ToolResultMemory = struct {
     command_output_replay: ?CommandOutputReplay = null,
     command_process_presentation: ?CommandProcessPresentation = null,
     terminal_action_presentation: ?TerminalActionPresentation = null,
+    /// ISSUE-79: the nested calls a codemode script made, for the detail
+    /// view. Empty for every other producer.
+    nested_calls: []const NestedCallSnapshot = &.{},
+    nested_call_overflow: bool = false,
 };
 
 pub const ToolExecutionStep = struct {
@@ -1501,6 +1553,8 @@ pub fn dupeToolResultMemory(alloc: std.mem.Allocator, memory: ToolResultMemory) 
     else
         null;
     errdefer if (command_output_replay) |replay| freeCommandOutputReplay(alloc, replay);
+    const nested_calls = try dupeNestedCallSnapshots(alloc, memory.nested_calls);
+    errdefer freeNestedCallSnapshots(alloc, nested_calls);
     return .{
         .review_feedback = memory.review_feedback,
         .tool_images = tool_images,
@@ -1515,6 +1569,8 @@ pub fn dupeToolResultMemory(alloc: std.mem.Allocator, memory: ToolResultMemory) 
         .command_output_replay = command_output_replay,
         .command_process_presentation = memory.command_process_presentation,
         .terminal_action_presentation = memory.terminal_action_presentation,
+        .nested_calls = nested_calls,
+        .nested_call_overflow = memory.nested_call_overflow,
     };
 }
 
@@ -1527,6 +1583,7 @@ pub fn freeToolResultMemory(alloc: std.mem.Allocator, memory: ToolResultMemory) 
     if (memory.preview) |value| alloc.free(value);
     if (memory.committed_file_presentation) |presentation| freeCommittedFilePresentation(alloc, presentation);
     if (memory.command_output_replay) |replay| freeCommandOutputReplay(alloc, replay);
+    freeNestedCallSnapshots(alloc, memory.nested_calls);
 }
 
 test "dupeToolResultMemory copies survive teardown of every source allocation" {
