@@ -26,6 +26,14 @@
 - **墙钟时间**：工具调用本身有计时（transcript 行尾时长），但 codemode 块内没有 `Wall time`/`Script completed` 摘要段；失败体已有 `Last nested output before failure (...ms)`（codemode_tool.zig:137）。
 - **输出截断指引**：capture cap 的 omitted-bytes marker 已有（`text_utils.formatOmittedBytesMarker`），read_tool_result 提示已有，对齐 pi 的 `Cut, N B` 措辞即可（可选）。
 
+## 深勘补充（2026-12-27 conductor 亲核，实施轮直接引用）
+
+- **参数字段已存在，无需扩面**：`NestedCallRecord.arguments_json` 已落地（ISSUE-65 时为 streak 加的，`src/core/tooling/tool_runtime.zig:826`，canonical、record_allocator 持有）。pi 风格 `{args}` 摘要直接截它前 N 字节即可，比原估少一步结构改动。
+- **codemode 详情渲染的准确挂点**：Ctrl+O 全转录的 `appendDetailContent`（`src/ui/full_transcript_screen.zig:6723`）→ `appendFullSemanticArguments`（`:6621`）现在把 arguments_json 逐键打成 `script: <原文>` 纯文本行。codemode 特判在这里加：script 值走 `code_highlight.highlight(..., lua profile, ...)`（tool_group_projection.zig:770 已有同款调用范例）。
+- **嵌套调用行数据来源**：`detail.result` 文本头部已含 `- name: outcome (Nms)` 摘要行（appendNestedCallSummary），但没有参数。两条路线实施轮定：A) UI 解析 result 头部行（零结构改动，但拿不到参数）；B) ToolDetailRecord 加 nested_calls 快照字段（session 持久化面要跟上，resume 才可见）。倾向 B，参数摘要来自 arguments_json 截断。
+- **折叠态一行摘要**（formatCodemodeActivity）保持不动，本 issue 只改展开/Ctrl+O 详情段。
+- 墙钟：detail.created_at_ms 已有；结束时间可从 outcome 事件取，实施轮核对。
+
 ## 拟定拆分（实施轮再细化）
 
 1. **脚本段**：codemode 块展开时渲染完整脚本 + lua 高亮（复用 code_highlight，走 TranscriptBlockKind 代码块路径），折叠态保持现有一行摘要不回归。
