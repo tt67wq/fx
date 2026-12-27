@@ -2341,3 +2341,10 @@ pub const slack_install_spec: TopLevelSpec = .{
         "Refresh runs only when requested; no background service is installed.",
     },
 };
+
+test "permission removal: slash help and completion no longer expose /permissions" {
+    const help_text = try renderSlashHelp(std.testing.allocator, testSlashRegistry());
+    defer std.testing.allocator.free(help_text);
+    try std.testing.expect(std.mem.find(u8, help_text, "/permissions") == null);
+    try std.testing.expect(firstSlashCompletion(testSlashRegistry(), "/permissions") == null);
+}

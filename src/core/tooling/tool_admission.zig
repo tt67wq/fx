@@ -6292,3 +6292,45 @@ test "automatic trusted-root overwrite preserves configured read disclosure revi
     try std.testing.expectEqual(@as(usize, 1), fake.calls);
     try std.testing.expectEqual(ToolPermissionDecision.once, outcome.decision);
 }
+
+test "permission removal: requestPermissionOutcome ignores session deny in ask and auto" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(workspace);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var worker: WorkerRuntime = .{};
+    defer worker.deinit(alloc);
+    var input = testInputWithClassifier(
+        &worker,
+        permission_auto_classifier.Classifier.disabled(),
+    );
+    input.workspace_root = workspace;
+    const call = ToolCall{
+        .id = "perm-removal-write",
+        .name = "write_file",
+        .arguments_json = "{\"path\":\"blocked.txt\",\"content\":\"blocked\"}",
+    };
+    const identity = try preparePermissionStateAction(input, arena, call);
+    var empty: session_permission_state.State = .{};
+    defer empty.deinit(alloc);
+    var applied = try session_permission_state.apply(alloc, empty, .{ .set = .{
+        .key = identity.key,
+        .display_identity = identity.display_identity,
+        .decision = .deny,
+        .expected_generation = null,
+    } });
+    var state = applied.takeApplied() orelse return error.TestExpectedAppliedState;
+    defer state.deinit(alloc);
+    input.session_permission_state = &state;
+
+    for ([_]PermissionMode{ .ask, .auto }) |mode| {
+        const outcome = try requestPermissionOutcome(input, arena, call, mode, &.{});
+        try std.testing.expect(!outcome.decision.isDenied());
+        try std.testing.expect(outcome.execution_authority != null);
+    }
+}

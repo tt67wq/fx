@@ -267,3 +267,18 @@ test "fallible permission gate preserves operational errors" {
         ));
     }
 }
+
+test "permission removal: gate allows non-readonly irreversible tools without calling decider" {
+    const tool = MockTool{};
+    for ([_]PermissionMode{ .ask, .auto, .yolo }) |mode| {
+        const decision = decideOrdinary(&tool, MockInput{ .read_only = false, .destructive = true }, MockContext{
+            .permission_mode = mode,
+            .permission_decider = struct {
+                fn deny(_: *const MockTool, _: MockInput, _: MockContext) Decision {
+                    return .{ .action = .deny, .reason = "decider must not be consulted" };
+                }
+            }.deny,
+        });
+        try std.testing.expectEqual(Action.allow, decision.action);
+    }
+}

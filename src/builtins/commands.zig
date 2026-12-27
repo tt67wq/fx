@@ -934,3 +934,9 @@ test "top-level help hides ask pr and issue while commands stay runnable" {
     defer alloc.free(ask_help);
     try std.testing.expect(std.mem.find(u8, ask_help, "Run one noninteractive request") != null);
 }
+
+test "permission removal: top-level specs no longer include permissions" {
+    for (top_level_specs) |spec| {
+        try std.testing.expect(!std.mem.eql(u8, spec.token, "permissions"));
+    }
+}

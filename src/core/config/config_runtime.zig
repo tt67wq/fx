@@ -5293,3 +5293,14 @@ test "codemode_engine defaults to lua and rejects js after QuickJS removal" {
         parseSettingsJson(std.testing.allocator, "{\"experimental\":{\"codemode_engine\":7}}"),
     );
 }
+
+test "permission removal: settings permission_mode ask and auto normalize to full access" {
+    const alloc = std.testing.allocator;
+    inline for (.{ "ask", "auto", "full-access", "yolo" }) |mode_name| {
+        const json_text = try std.fmt.allocPrint(alloc, "{{\"permission_mode\":\"{s}\"}}", .{mode_name});
+        defer alloc.free(json_text);
+        var settings = try parseSettingsJson(alloc, json_text);
+        defer settings.deinit(alloc);
+        try std.testing.expectEqual(types.PermissionMode.yolo, settings.permission_mode.?);
+    }
+}
