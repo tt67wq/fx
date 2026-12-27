@@ -704,7 +704,7 @@ const App = struct {
         if (launch.modifiers.profile_name != null) try ProfileAppRuntime.applyLaunchMode(&app);
         // The first instance is launched; startup opens the rest once the
         // app has its final address.
-        try app.instances.seed.captureProfile(alloc, initial_profile_name);
+        try app.instances.seed.captureProfile(alloc, initial_profile_name, launch.modifiers.profile_name != null);
         app.instances.launched = 1;
         app.instances.startup_count = launch.modifiers.instances orelse app_instances_runtime.testHookCount();
         try WorkspaceAppRuntime.applyLaunch(

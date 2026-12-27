@@ -111,6 +111,9 @@ fn listsOne(ids: []const []const u8, id: []const u8) bool {
 
 fn movedOn(records: []const Record, pick: Record, id: []const u8) bool {
     for (records) |record| {
+        // A newer record listing the session alone only saves its profile
+        // (an in-app /resume writes one); the session joined no other group.
+        if (record.sessions.len < 2) continue;
         if (newer(record, pick) and lists(record, id)) return true;
     }
     return false;
@@ -414,6 +417,32 @@ fn expectRestore(alloc: Allocator, records: []const Record, resumed: []const u8)
 
 const ids_pool = [_][]const u8{ "a", "b", "c", "d", "e", "f" };
 const groups_pool = [_][]const u8{ "g0", "g1", "g2", "g3", "g4", "g5" };
+
+test "a lone session's newer record does not steal a member from its group" {
+    const alloc = std.testing.allocator;
+    // An in-app /resume in another instance writes a newer record listing
+    // that session alone, for its profile. Resuming a member of the older
+    // group still brings the lone session back: it moved to no other group.
+    const records = [_]Record{
+        .{ .group_id = "group", .updated_ms = 10, .sessions = &.{ "a", "b", "c" }, .profiles = &.{ "main", "main", "main" } },
+        .{ .group_id = "lone", .updated_ms = 20, .sessions = &.{"c"}, .profiles = &.{"main"} },
+    };
+    var restore = (try chooseRestore(alloc, &records, "b")).?;
+    defer restore.deinit(alloc);
+    try std.testing.expectEqualStrings("group", restore.group_id);
+    try std.testing.expectEqual(@as(usize, 2), restore.others.len);
+    try std.testing.expectEqualStrings("a", restore.others[0].id);
+    try std.testing.expectEqualStrings("c", restore.others[1].id);
+    // A newer record that is a group of its own still takes its members.
+    const moved = [_]Record{
+        .{ .group_id = "group", .updated_ms = 10, .sessions = &.{ "a", "b", "c" } },
+        .{ .group_id = "pair", .updated_ms = 20, .sessions = &.{ "c", "d" } },
+    };
+    var narrowed = (try chooseRestore(alloc, &moved, "b")).?;
+    defer narrowed.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), narrowed.others.len);
+    try std.testing.expectEqualStrings("a", narrowed.others[0].id);
+}
 
 test "restoring holds for random sets of records" {
     var prng = std.Random.DefaultPrng.init(0x4057_2ec0);

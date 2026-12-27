@@ -40,6 +40,10 @@ pub const Seed = struct {
     provider_strict: bool = false,
     agent_effort: types.ReasoningEffort = .auto,
     profile_name: ?[]u8 = null,
+    /// Whether `--profile` named `profile_name`, rather than the default
+    /// launch profile filling it in. A resumed session's saved profile
+    /// replaces a default, never an explicit choice.
+    profile_explicit: bool = false,
 
     pub fn deinit(self: *Seed, alloc: Allocator) void {
         alloc.free(self.configured_model);
@@ -101,10 +105,11 @@ pub const Seed = struct {
         self.captured = true;
     }
 
-    pub fn captureProfile(self: *Seed, alloc: Allocator, name: ?[]const u8) !void {
+    pub fn captureProfile(self: *Seed, alloc: Allocator, name: ?[]const u8, explicit: bool) !void {
         const owned = if (name) |value| try alloc.dupe(u8, value) else null;
         if (self.profile_name) |old| alloc.free(old);
         self.profile_name = owned;
+        self.profile_explicit = explicit;
     }
 };
 
@@ -192,6 +197,25 @@ fn failureText(err: anyerror) []const u8 {
         => "the system won't start another thread; close an instance and try again",
         else => "something unexpected went wrong; run fx with FX_TRACE=1 to log why",
     };
+}
+
+test "the seed keeps a default launch profile apart from an explicit one" {
+    const alloc = std.testing.allocator;
+    var seed: Seed = .{};
+    defer seed.deinit(alloc);
+    // The default launch profile fills the seed, but a resumed session's
+    // saved profile may replace it.
+    try seed.captureProfile(alloc, "codemode-only", false);
+    try std.testing.expectEqualStrings("codemode-only", seed.profile_name.?);
+    try std.testing.expect(!seed.profile_explicit);
+    // `--profile` pins the seed; a saved profile must not replace it.
+    try seed.captureProfile(alloc, "main", true);
+    try std.testing.expectEqualStrings("main", seed.profile_name.?);
+    try std.testing.expect(seed.profile_explicit);
+    // No name at all stays a default.
+    try seed.captureProfile(alloc, null, false);
+    try std.testing.expect(seed.profile_name == null);
+    try std.testing.expect(!seed.profile_explicit);
 }
 
 test "instance failures read as sentences, not error names" {
@@ -463,7 +487,7 @@ pub fn Runtime(comptime App: type) type {
                 restore.others.len,
                 restore.profile orelse "none",
             });
-            if (restore.profile) |name| if (app.instances.seed.profile_name == null) restoreFirstProfile(app, name);
+            if (restore.profile) |name| if (!app.instances.seed.profile_explicit) restoreFirstProfile(app, name);
             for (restore.others) |member| {
                 _ = launchResumed(app, member.id, member.profile) catch |err| {
                     debug_trace.logf("host", "host_restore_skipped session={s} err={s}", .{ member.id, @errorName(err) });
