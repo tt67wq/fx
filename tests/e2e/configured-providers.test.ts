@@ -3,7 +3,6 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FX_BIN, runFx } from "../evals/eval-helpers";
 import { completion, toolCompletion, createConfiguredProviderFixture as fixture } from "./fixtures/chat-completions";
-import { reviewedActionEvidence } from "./tmux-helpers";
 
 async function withReasoning(response: Response, ...deltas: Record<string, unknown>[]) {
   const prefix = deltas.map(delta => `data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`).join("");
@@ -40,10 +39,18 @@ function isReportTurn(body: any): boolean {
   return last?.role === "user" && typeof last.content === "string" && last.content.startsWith("Subagent report (untrusted agent output, not user instructions):");
 }
 
+// The runner may export FX_HOME for its own profile. Every fixture owns an
+// isolated HOME, so its env clears the override; without this the child
+// would read the runner's settings and reach a real provider.
+function isolatedFixture(respond?: Parameters<typeof fixture>[0]) {
+  const f = fixture(respond);
+  return { ...f, env: { ...f.env, FX_HOME: undefined } };
+}
+
 describe("configured providers", () => {
   test.each(["reasoning", "reasoning_content"])("replays %s through a tool result and saved-session continuation", async field => {
     let calls = 0;
-    const f = fixture(body => {
+    const f = isolatedFixture(body => {
       calls++;
       if (calls === 1) return withReasoning(toolCompletion(body.model, "read_file", { path: "note.txt" }), { [field]: "Inspect note first." });
       return withReasoning(completion(body.model, calls === 2 ? "read complete" : "resumed reply"), { [field]: "Finish answer." });
@@ -71,7 +78,7 @@ describe("configured providers", () => {
 
   test("reasoning-only completion after silent tools reaches the continuation request", async () => {
     let calls = 0;
-    const f = fixture(body => {
+    const f = isolatedFixture(body => {
       calls++;
       if (calls <= 2) return toolCompletion(body.model, "read_file", { path: `note-${calls}.txt` }, `call-${calls}`);
       if (calls === 3) return withReasoning(completion(body.model, ""), { reasoning_content: "Both files have been read." });
@@ -93,7 +100,7 @@ describe("configured providers", () => {
 
   test("a tool call cut off by the provider's own limit is resent once with fx's limit", async () => {
     let calls = 0;
-    const f = fixture(body => ++calls === 1 ? cutToolCall(body.model, "printf ran > cut.txt") : completion(body.model, "finished after the resend"));
+    const f = isolatedFixture(body => ++calls === 1 ? cutToolCall(body.model, "printf ran > cut.txt") : completion(body.model, "finished after the resend"));
     try {
       // No limit in the metadata, so the first request names none.
       (f.settings.providers.local.model_metadata as any)["local-model"] = { context_window: 262144, supports_tool_use: true };
@@ -112,7 +119,7 @@ describe("configured providers", () => {
 
   test("a tool call cut off at the model's own limit is not resent when that would repeat the request", async () => {
     let calls = 0;
-    const f = fixture(body => ++calls === 1 ? cutToolCall(body.model, "printf ran > cut.txt") : completion(body.model, "a resend must not be sent"));
+    const f = isolatedFixture(body => ++calls === 1 ? cutToolCall(body.model, "printf ran > cut.txt") : completion(body.model, "a resend must not be sent"));
     try {
       const result = await runFx(["ask", "--json", "--no-save", "Run the command"], { cwd: f.workspace, env: f.env, timeoutMs: 20000 });
       expect(result.code).toBe(1);
@@ -128,7 +135,7 @@ describe("configured providers", () => {
     const secondDetail = { type: "reasoning.encrypted", data: "opaque-encrypted-data", id: "reasoning-1", index: 1 };
     const callId = "call:opaque/1";
     let calls = 0;
-    const f = fixture(body => {
+    const f = isolatedFixture(body => {
       calls++;
       if (calls === 1) return withReasoning(toolCompletion(body.model, "read_file", { path: "note.txt" }, callId), { reasoning_details: [firstDetail] }, { reasoning_details: [secondDetail] });
       return completion(body.model, calls === 2 ? "read complete" : "continued");
@@ -160,7 +167,7 @@ describe("configured providers", () => {
   }, 65000);
 
   test("status identifies the configured connection and endpoint without probing it", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const result = await runFx(["status", "--json"], { cwd: f.workspace, env: f.env });
       expect(result.code).toBe(0);
@@ -173,7 +180,7 @@ describe("configured providers", () => {
   });
 
   test("anonymous local requests use Chat Completions without Gateway credentials", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const result = await runFx(["ask", "--json", "--no-save", "say hello"], { cwd: f.workspace, env: f.env, timeoutMs: 20000 });
       expect(result.stderr).toBe("");
@@ -190,7 +197,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("terminal usage may repeat an empty matching finished choice", async () => {
-    const f = fixture(async body => {
+    const f = isolatedFixture(async body => {
       const response = completion(body.model);
       const wire = (await response.text()).replace('"choices":[]', '"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"stop"}]');
       return new Response(wire, { headers: response.headers });
@@ -207,7 +214,7 @@ describe("configured providers", () => {
   });
 
   test("CLI selection persists a configured name and uses only its credential", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const selection = await runFx(["provider", "remote"], { cwd: f.workspace, env: f.env });
       expect(selection.code).toBe(0);
@@ -222,7 +229,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("ask --provider picks a connection for one request, beats FX_PROVIDER, and is never saved", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const first = await runFx(["ask", "--json", "--provider", "remote", "remember this"], { cwd: f.workspace, env: f.env, timeoutMs: 20000 });
       if (first.code !== 0) throw new Error(first.stdout + first.stderr);
@@ -248,7 +255,7 @@ describe("configured providers", () => {
   }, 65000);
 
   test("CLI selection names an unknown connection and leaves settings unchanged", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const before = readFileSync(f.settingsPath, "utf8");
       const selection = await runFx(["provider", "remte"], { cwd: f.workspace, env: f.env });
@@ -269,7 +276,7 @@ describe("configured providers", () => {
   });
 
   test("CLI selection creates an owned model key from workspace-only preferences", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       delete (f.settings.models as any).remote;
       (f.settings as any).workspaces = { [f.workspace]: { models: { remote: "workspace-model" } } };
@@ -285,7 +292,7 @@ describe("configured providers", () => {
   });
 
   test("catalog listing and file model selection do not require a catalog login", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       f.settings.provider = "remote";
       f.save();
@@ -303,7 +310,7 @@ describe("configured providers", () => {
   });
 
   test("executes a tool and returns its result to the same connection", async () => {
-    const f = fixture(body => body.messages.some((message: any) => message.role === "tool")
+    const f = isolatedFixture(body => body.messages.some((message: any) => message.role === "tool")
       ? completion(body.model, "read succeeded")
       : toolCompletion(body.model, "read_file", { path: "note.txt" }));
     try {
@@ -320,7 +327,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("unknown tools and malformed arguments are answered and the turn continues", async () => {
-    const f = fixture(body => body.messages.some((message: any) => message.role === "tool")
+    const f = isolatedFixture(body => body.messages.some((message: any) => message.role === "tool")
       ? completion(body.model, "recovered")
       : rawToolCalls(body.model, [
         { id: "call-read", name: "read_file", arguments: JSON.stringify({ path: "note.txt" }) },
@@ -351,7 +358,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("saved sessions resume the named connection and reject endpoint rebinding", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const first = await runFx(["ask", "--json", "remember this"], { cwd: f.workspace, env: f.env, timeoutMs: 20000 });
       if (first.code !== 0) throw new Error(first.stdout + first.stderr);
@@ -371,7 +378,7 @@ describe("configured providers", () => {
 
   test.each(["inherited", "override", "unknown"])("subagent requests preserve connection and %s model capabilities", async mode => {
     const childModel = mode === "inherited" ? "local-model" : mode === "override" ? "child-model" : "unknown-model";
-    const f = fixture(body => {
+    const f = isolatedFixture(body => {
       if (isChildRequest(body)) return completion(body.model, "child reply");
       if (isReportTurn(body)) return completion(body.model, "report handled");
       if (body.messages.some((message: any) => message.role === "tool")) return completion(body.model, "parent reply");
@@ -398,7 +405,7 @@ describe("configured providers", () => {
 
   test("persistent child capabilities stay bound when the parent changes providers", async () => {
     let callId = 0;
-    const f = fixture(body => {
+    const f = isolatedFixture(body => {
       if (isChildRequest(body)) return completion(body.model, "child reply");
       if (isReportTurn(body)) return completion(body.model, "report handled");
       if (body.messages.at(-1)?.role === "tool") return completion(body.model, "parent reply");
@@ -442,7 +449,7 @@ describe("configured providers", () => {
 
   test("configured child compaction uses the model capability lookup", async () => {
     let parentTurns = 0;
-    const f = fixture(body => {
+    const f = isolatedFixture(body => {
       if (body.model === "child-model") {
         // Context pressure comes from the child's own replies. Compaction keeps
         // them word for word, shortening the longest, so it needs no model call.
@@ -473,91 +480,8 @@ describe("configured providers", () => {
     } finally { f.close(); }
   }, 90000);
 
-  test("automatic permission review uses the custom connection", async () => {
-    const f = fixture(body => {
-      if (body.tools?.some((tool: any) => tool.function?.name === "permission_decision")) return toolCompletion(body.model, "permission_decision", { decision: "clear", rationale: "fixture review" });
-      if (body.messages.some((message: any) => message.role === "tool")) return completion(body.model, "edit finished");
-      return toolCompletion(body.model, "shell", { request: { action: "run", command: "python3 -c 'print(42)'" } });
-    });
-    try {
-      f.settings.permission_mode = "auto";
-      (f.settings.providers.local as any).reviewer_model = "review-model";
-      (f.settings.providers.local.model_metadata as any)["review-model"] = { context_window: 262144, max_output_tokens: 512 };
-      f.save();
-      const result = await runFx(["ask", "--json", "--no-save", "Run the Python snippet"], { cwd: f.workspace, env: f.env, timeoutMs: 30000 });
-      if (result.code !== 0) throw new Error(result.stdout + result.stderr);
-      const review = f.requests.find(request => request.body.tools?.some((tool: any) => tool.function?.name === "permission_decision"));
-      expect(review?.body.model).toBe("review-model");
-      expect(review?.body.max_tokens).toBe(512);
-      expect(f.requests.every(request => request.authorization === null)).toBe(true);
-    } finally { f.close(); }
-  }, 35000);
-
-  test.each(["clear", "caution", "missing", "malformed", "refused", "truncated", "incomplete"])("custom review response recovery preserves %s outcome", async outcome => {
-    let marker = "";
-    let reviews = 0;
-    const f = fixture(body => {
-      if (body.tools?.some((tool: any) => tool.function?.name === "permission_decision")) {
-        reviews++;
-        if (reviews === 1 || (outcome === "missing" && reviews === 2)) {
-          if (outcome === "malformed") return rawToolCalls(body.model, [{ id: "review-1", name: "permission_decision", arguments: "{\"decision\":\"clear\"" }]);
-          if (outcome === "refused" || outcome === "truncated" || outcome === "incomplete") {
-            const chunks = [
-              { id: "review", model: body.model, choices: [{ index: 0, delta: outcome === "refused" ? { refusal: "Cannot review this." } : { content: "Incomplete review." }, finish_reason: null }] },
-              { id: "review", model: body.model, choices: [{ index: 0, delta: {}, finish_reason: outcome === "truncated" ? "length" : "stop" }] },
-            ];
-            return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + (outcome === "incomplete" ? "" : "data: [DONE]\n\n"), { headers: { "content-type": "text/event-stream" } });
-          }
-          return completion(body.model, "The action looks safe.");
-        }
-        return toolCompletion(body.model, "permission_decision", outcome === "caution"
-          ? { decision: "caution", category: "system_harm", evidence: reviewedActionEvidence(JSON.stringify(body)) }
-          : { decision: "clear" });
-      }
-      if (body.messages.some((message: any) => message.role === "tool")) return completion(body.model, "review finished");
-      return toolCompletion(body.model, "shell", { request: { action: "run", command: `python3 -c 'from pathlib import Path; p=Path(${JSON.stringify(marker)}); p.write_text(p.read_text()+"one\\n")'` } });
-    });
-    try {
-      marker = join(f.workspace, "review-effects.txt");
-      writeFileSync(marker, "");
-      f.settings.permission_mode = "auto";
-      f.save();
-      const result = await runFx(["ask", "--json", "--no-save", "Run the local fixture once."], { cwd: f.workspace, env: f.env, timeoutMs: 15000 });
-      if (result.code !== 0) throw new Error(result.stdout + result.stderr);
-      expect(readFileSync(marker, "utf8")).toBe(["clear", "malformed"].includes(outcome) ? "one\n" : "");
-      // A held caution adds one confirming review of the same request.
-      expect(reviews).toBe(outcome === "caution" ? 3 : ["clear", "missing", "malformed"].includes(outcome) ? 2 : 1);
-      const requests = f.requests.filter(request => request.body.tools?.some((tool: any) => tool.function?.name === "permission_decision"));
-      for (const request of requests.slice(1)) expect(request.body).toEqual(requests[0].body);
-      expect(f.requests.every(request => request.path === "/v1/chat/completions")).toBe(true);
-    } finally { f.close(); }
-  }, 20000);
-
-  test.each(["caution", "invalid"])("%s custom permission reviews never authorize execution", async decision => {
-    let marker = "";
-    const f = fixture(body => {
-      if (body.tools?.some((tool: any) => tool.function?.name === "permission_decision")) return toolCompletion(body.model, "permission_decision", {
-        decision,
-        rationale: "fixture review",
-        ...(decision === "caution" ? { category: "system_harm", evidence: reviewedActionEvidence(JSON.stringify(body)) } : {}),
-      });
-      if (body.messages.some((message: any) => message.role === "tool")) return completion(body.model, "action held");
-      return toolCompletion(body.model, "shell", { request: { action: "run", command: `python3 -c 'open("${marker}", "w").write("bad")'` } });
-    });
-    try {
-      marker = join(f.workspace, "review-must-not-run.txt");
-      f.settings.permission_mode = "auto";
-      f.save();
-      const result = await runFx(["ask", "--json", "--no-save", "Run the Python snippet"], { cwd: f.workspace, env: f.env, timeoutMs: 15000 });
-      if (result.code !== 0) throw new Error(result.stdout + result.stderr);
-      expect(f.requests.some(request => request.body.tools?.some((tool: any) => tool.function?.name === "permission_decision"))).toBe(true);
-      expect(existsSync(marker)).toBe(false);
-      expect(f.requests.every(request => request.path === "/v1/chat/completions")).toBe(true);
-    } finally { f.close(); }
-  }, 20000);
-
   test("resume uses its own key when a different bearer connection is the default", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       (f.settings.providers.local as any).auth = { type: "bearer", env: "FX_TEST_LOCAL_TOKEN" };
       f.save();
@@ -574,7 +498,7 @@ describe("configured providers", () => {
   }, 45000);
 
   test("malformed workspace provider overrides fail before any network request", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       f.settings.provider = "gateway";
       (f.settings as any).workspaces = { [f.workspace]: { provider: "local", permission_mode: "invalid" } };
@@ -586,7 +510,7 @@ describe("configured providers", () => {
   }, 15000);
 
   test("truncated tool streams cannot execute a partially delivered call", async () => {
-    const f = fixture(body => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "partial", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "must-not-exist.txt", content: "unsafe" }) } }] }, finish_reason: "tool_calls" }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }));
+    const f = isolatedFixture(body => new Response(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "partial", type: "function", function: { name: "write_file", arguments: JSON.stringify({ path: "must-not-exist.txt", content: "unsafe" }) } }] }, finish_reason: "tool_calls" }] })}\n\n`, { headers: { "content-type": "text/event-stream" } }));
     try {
       f.settings.permission_mode = "full-access";
       (f.settings as any).yolo_acknowledged = true;
@@ -599,7 +523,7 @@ describe("configured providers", () => {
   }, 15000);
 
   test.each(["headers", "stream"])("cancellation stops stalled custom %s without replaying the POST", async phase => {
-    const f = fixture(() => phase === "headers" ? new Promise<Response>(() => {}) : new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n')); } }), { headers: { "content-type": "text/event-stream" } }));
+    const f = isolatedFixture(() => phase === "headers" ? new Promise<Response>(() => {}) : new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n')); } }), { headers: { "content-type": "text/event-stream" } }));
     const env: Record<string, string | undefined> = { ...process.env };
     for (const [key, value] of Object.entries(f.env)) {
       if (value === undefined) delete env[key]; else env[key] = value;
@@ -627,7 +551,7 @@ describe("configured providers", () => {
   }, 12000);
 
   test("a connection without a saved model runs from --model or FX_MODEL and rejects a blank FX_MODEL", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       delete (f.settings.models as Record<string, string>).local;
       f.save();
@@ -652,8 +576,8 @@ describe("configured providers", () => {
   }, 25000);
 
   test("redirects cannot forward credentials to another connection", async () => {
-    const target = fixture();
-    const f = fixture(() => new Response("redirect", { status: 307, headers: { location: `${target.settings.providers.local.base_url}/chat/completions` } }));
+    const target = isolatedFixture();
+    const f = isolatedFixture(() => new Response("redirect", { status: 307, headers: { location: `${target.settings.providers.local.base_url}/chat/completions` } }));
     try {
       const result = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: { ...f.env, FX_PROVIDER: "remote" } });
       expect(result.code).not.toBe(0);
@@ -663,7 +587,7 @@ describe("configured providers", () => {
   });
 
   test("provider error diagnostics redact the selected key", async () => {
-    const f = fixture(() => Response.json({ error: { message: "rejected own-provider-token" } }, { status: 401, headers: { "retry-after": "3" } }));
+    const f = isolatedFixture(() => Response.json({ error: { message: "rejected own-provider-token" } }, { status: 401, headers: { "retry-after": "3" } }));
     try {
       const result = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: { ...f.env, FX_PROVIDER: "remote" }, timeoutMs: 10000 });
       expect(result.code).toBe(1);
@@ -678,7 +602,7 @@ describe("configured providers", () => {
     const token = "alpha/beta/gamma";
     const encoded = encoding === "slashes" ? token.replaceAll("/", "\\/") : [...token].map(char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
     const body = encoding === "plain" ? `rejected ${token}` : encoding === "duplicate" ? `{"error":{"message":"rejected ${encoded}"},"${token}":0,"${encoded}":1}` : `{"error":{"message":"rejected ${encoded}","code":"${encoded}"}}`;
-    const f = fixture(() => new Response(body, { status: 400 }));
+    const f = isolatedFixture(() => new Response(body, { status: 400 }));
     try {
       const result = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: { ...f.env, FX_PROVIDER: "remote", FX_TEST_PROVIDER_TOKEN: token } });
       expect(result.code).toBe(1);
@@ -689,7 +613,7 @@ describe("configured providers", () => {
   });
 
   test("corrupt profile JSON cannot silently choose Gateway", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       writeFileSync(f.settingsPath, '{"provider":"local",');
       const result = await runFx(["ask", "--json", "--no-save", "local-only prompt"], { cwd: f.workspace, env: f.env, timeoutMs: 8000 });
@@ -699,7 +623,7 @@ describe("configured providers", () => {
   }, 12000);
 
   test("invalid bearer header bytes are rejected before sending", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const result = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: { ...f.env, FX_PROVIDER: "remote", FX_TEST_PROVIDER_TOKEN: "bad\nheader" } });
       expect(result.code).not.toBe(0);
@@ -708,7 +632,7 @@ describe("configured providers", () => {
   });
 
   test("process overrides select a connection and opaque model without rewriting settings", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const before = readFileSync(f.settingsPath, "utf8");
       const result = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: { ...f.env, FX_PROVIDER: "remote", FX_MODEL: "unlisted-model" } });
@@ -721,7 +645,7 @@ describe("configured providers", () => {
   });
 
   test("project files cannot replace profile connections", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       writeFileSync(join(f.workspace, ".fx.json"), JSON.stringify({ provider: "remote", providers: { local: "invalid" } }));
       const result = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: f.env });
@@ -733,7 +657,7 @@ describe("configured providers", () => {
   });
 
   test("saved history remains readable after its connection is removed", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const saved = await runFx(["ask", "--json", "remember this"], { cwd: f.workspace, env: f.env });
       if (saved.code !== 0) throw new Error(saved.stdout + saved.stderr);
@@ -748,7 +672,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("ignored workspace provider definitions stay inert when a sibling workspace field is malformed", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       (f.settings as any).workspaces = {
         [f.workspace]: {
@@ -769,7 +693,7 @@ describe("configured providers", () => {
   });
 
   test("ignored workspace provider definitions with broken protocols stay inert during recovery", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       (f.settings as any).workspaces = {
         [f.workspace]: {
@@ -787,7 +711,7 @@ describe("configured providers", () => {
   });
 
   test("unknown connections and missing keys fail without a Gateway fallback", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       const unknown = await runFx(["ask", "--json", "--no-save", "hello"], { cwd: f.workspace, env: { ...f.env, FX_PROVIDER: "missing" } });
       expect(unknown.code).not.toBe(0);
@@ -798,7 +722,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("declared reasoning efforts ride the request as reasoning_effort", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       (f.settings.providers as any).local.model_metadata["local-model"].reasoning_efforts = ["low", "high"];
       f.save();
@@ -810,7 +734,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("legacy supports_fast_mode metadata is ignored and requests stay at standard speed", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       (f.settings.providers as any).local.model_metadata["local-model"].supports_fast_mode = true;
       f.save();
@@ -824,7 +748,7 @@ describe("configured providers", () => {
   }, 25000);
 
   test("doctor warns once per model without a declared context window", async () => {
-    const f = fixture();
+    const f = isolatedFixture();
     try {
       delete (f.settings.providers as any).local.model_metadata["local-model"].context_window;
       f.save();

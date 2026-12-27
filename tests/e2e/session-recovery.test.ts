@@ -27,6 +27,11 @@ import {
 } from "./tmux-helpers";
 import { copyV1Fixture, savedSession, savedSessionIds, savedText, savedToolResults, sessionDir, storeRoot, withoutConversionNotice } from "./saved-sessions";
 
+// The shared saved-sessions helpers launch fx with only HOME set. When the
+// runner exports FX_HOME for its own profile, that override would follow
+// the child into the fixture's home, so this file clears it process-wide.
+delete process.env.FX_HOME;
+
 const TIMEOUT = 30_000;
 
 function savedFileHashes(root: string): Record<string, string> {
@@ -57,6 +62,21 @@ function createFixture(prefix: string) {
     workspace: realpathSync(workspace),
   };
 }
+// The checked-in v1 fixtures were saved while fast_mode still existed. The
+// fast-removal wave retired the key from the schema-v4 session.json decoder,
+// so a copy drops the retired keys before fx reads it; the log's own retired
+// keys stay, which the converter still tolerates.
+function copyCurrentFixture(home: string, kind: string, count = 1, workspace?: string): string[] {
+  const ids = copyV1Fixture(home, kind, count, workspace);
+  for (const id of ids) {
+    const metadataPath = join(home, ".fx", "sessions", id, "session.json");
+    const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+    delete metadata.fast_mode;
+    delete metadata.ultrafast_mode;
+    writeFileSync(metadataPath, JSON.stringify(metadata), { mode: 0o600 });
+  }
+  return ids;
+}
 
 function gatewayEnv(
   fixture: ReturnType<typeof createFixture>,
@@ -64,6 +84,9 @@ function gatewayEnv(
 ) {
   return {
     HOME: fixture.home,
+    // The runner may export FX_HOME for its own profile; an isolated HOME
+    // owns fx's folder here, so the override must not follow the child.
+    FX_HOME: undefined,
     AI_GATEWAY_API_KEY: "session-recovery-test-key",
     VERCEL_OIDC_TOKEN: undefined,
     FX_GATEWAY_BASE_URL: gateway.baseUrl,
@@ -138,7 +161,7 @@ test("a session converts the same whatever its old replay cache holds", async ()
     const fixture = createFixture(`fx-history-cache-${name}-`);
     const gateway = startFakeGateway([fakeGatewayFinalText("CACHE_CONTINUED_TURN")]);
     try {
-      const [id] = copyV1Fixture(fixture.home, "cancelled");
+      const [id] = copyCurrentFixture(fixture.home, "cancelled");
       fault(join(fixture.home, ".fx", "sessions", id!, "history-cache.bin"));
       const continued = await continueSession(fixture, gateway, id!);
       expect(continued.code).toBe(0);
@@ -159,7 +182,7 @@ test("latest resume converts the newest session and leaves an unrelated pending 
   const fixture = createFixture("fx-latest-pending-");
   const gateway = startFakeGateway([fakeGatewayFinalText("CONTINUED_PARENT_CONTEXT")]);
   try {
-    const ids = copyV1Fixture(fixture.home, "plain", 3, fixture.workspace);
+    const ids = copyCurrentFixture(fixture.home, "plain", 3, fixture.workspace);
     const orphan = join(fixture.home, ".fx", "sessions", "pending-authority");
     mkdirSync(orphan, { mode: 0o700 });
     writeFileSync(join(orphan, "authority.pending.json"), "pending", { mode: 0o600 });
@@ -182,7 +205,7 @@ test("a session converts past a damaged usage file left by an older fx", async (
   const fixture = createFixture("fx-accounting-resume-");
   const gateway = startFakeGateway([fakeGatewayFinalText("ACCOUNTING_RESUME_COMPLETED")]);
   try {
-    const [id] = copyV1Fixture(fixture.home, "plain");
+    const [id] = copyCurrentFixture(fixture.home, "plain");
     writeFileSync(join(fixture.home, ".fx", "sessions", id!, "usage-v2.json"), "{broken accounting", { mode: 0o600 });
     const resumed = await continueSession(fixture, gateway, id!);
     expect(resumed.code).toBe(0);
@@ -465,7 +488,7 @@ describe("session recovery", () => {
     const fixture = createFixture("fx-session-current-healthy-");
     const gateway = startFakeGateway([]);
     try {
-      const [id] = copyV1Fixture(fixture.home, "rules");
+      const [id] = copyCurrentFixture(fixture.home, "rules");
       const source = join(fixture.home, ".fx", "sessions", id!);
       const before = savedFileHashes(source);
       const result = await runFx(["session", "recover", id!, "--json"], {
@@ -517,7 +540,7 @@ describe("session recovery", () => {
       const gateway = startFakeGateway(responses);
       try {
         // One saved command result, under tool-results/ and logs/commands/.
-        const [id] = copyV1Fixture(fixture.home, "side");
+        const [id] = copyCurrentFixture(fixture.home, "side");
         const source = join(fixture.home, ".fx", "sessions", id!);
         const eventPath = join(source, "events.jsonl");
         const metadataPath = join(source, "session.json");
@@ -610,7 +633,7 @@ describe("session recovery", () => {
       const responses: Response[] = [];
       const gateway = startFakeGateway(responses);
       try {
-        const [id] = copyV1Fixture(fixture.home, "side");
+        const [id] = copyCurrentFixture(fixture.home, "side");
         const source = join(fixture.home, ".fx", "sessions", id!);
         const eventPath = join(source, "events.jsonl");
         const prefix = readFileSync(eventPath, "utf8");
@@ -672,7 +695,7 @@ describe("session recovery", () => {
       const fixture = createFixture("fx-session-current-unverified-");
       const gateway = startFakeGateway([fakeGatewayFinalText("UNVERIFIED_CONTINUED")]);
       try {
-        const [id] = copyV1Fixture(fixture.home, "side");
+        const [id] = copyCurrentFixture(fixture.home, "side");
         const source = join(fixture.home, ".fx", "sessions", id!);
         appendFileSync(join(source, "events.jsonl"), "invalid tail\n");
         const [artifact] = readdirSync(join(source, "tool-results"));
@@ -712,7 +735,7 @@ describe("session recovery", () => {
       const fixture = createFixture("fx-session-current-refusal-");
       const gateway = startFakeGateway([]);
       try {
-        const [id] = copyV1Fixture(fixture.home, "side");
+        const [id] = copyCurrentFixture(fixture.home, "side");
         const source = join(fixture.home, ".fx", "sessions", id!);
         const eventPath = join(source, "events.jsonl");
         const committed = readFileSync(eventPath, "utf8");
@@ -765,7 +788,7 @@ describe("session recovery", () => {
     const gateway = startFakeGateway([fakeGatewayFinalText("CHECKPOINT_TURN_RECOVERED")]);
     let tui: TmuxSession | null = null;
     try {
-      const [sessionId] = copyV1Fixture(fixture.home, "plain", 1, fixture.workspace) as [string];
+      const [sessionId] = copyCurrentFixture(fixture.home, "plain", 1, fixture.workspace) as [string];
       const eventsPath = join(fixture.home, ".fx", "sessions", sessionId, "events.jsonl");
       const checkpoint = [
         { user: { text: "unfinished first request", images: [], work_id: null } },
@@ -814,7 +837,7 @@ describe("session recovery", () => {
     const gateway = startFakeGateway([fakeGatewayFinalText("CONTINUE_DISCOVERY_OK")]);
     let tui: TmuxSession | null = null;
     try {
-      const [id] = copyV1Fixture(fixture.home, "plain", 1, fixture.workspace) as [string];
+      const [id] = copyCurrentFixture(fixture.home, "plain", 1, fixture.workspace) as [string];
       const sessions = join(fixture.home, ".fx", "sessions");
       const unpublished = join(sessions, "unpublished");
       mkdirSync(unpublished, { mode: 0o700 });
@@ -1077,7 +1100,7 @@ describe("session recovery", () => {
       const fixture = createFixture("fx-session-fifo-");
       const gateway = startFakeGateway([]);
       try {
-        const id = fenced ? "fenced-legacy-fifo" : copyV1Fixture(fixture.home, "plain", 1, fixture.workspace)[0]!;
+        const id = fenced ? "fenced-legacy-fifo" : copyCurrentFixture(fixture.home, "plain", 1, fixture.workspace)[0]!;
         const source = join(fixture.home, ".fx", "sessions", id);
         if (fenced) {
           mkdirSync(source, { recursive: true, mode: 0o700 });
@@ -1134,7 +1157,7 @@ describe("session recovery", () => {
     const fixture = createFixture("fx-session-partial-record-");
     const gateway = startFakeGateway([fakeGatewayFinalText("PARTIAL_RECORD_RECOVERED")]);
     try {
-      const [sessionId] = copyV1Fixture(fixture.home, "plain", 1, fixture.workspace) as [string];
+      const [sessionId] = copyCurrentFixture(fixture.home, "plain", 1, fixture.workspace) as [string];
       const eventsPath = join(fixture.home, ".fx", "sessions", sessionId, "events.jsonl");
       const committed = readFileSync(eventsPath, "utf8");
       appendFileSync(eventsPath, '{"schema_version":1,"partial-tail"');
@@ -1172,7 +1195,7 @@ describe("session recovery", () => {
       const fixture = createFixture("fx-session-unfinished-turn-");
       const gateway = startFakeGateway([fakeGatewayFinalText("UNFINISHED_TURN_RECOVERED")]);
       try {
-        const [sessionId] = copyV1Fixture(fixture.home, "plain") as [string];
+        const [sessionId] = copyCurrentFixture(fixture.home, "plain") as [string];
         const eventsPath = join(
           fixture.home,
           ".fx",
@@ -1220,7 +1243,7 @@ describe("session recovery", () => {
     const fixture = createFixture("fx-session-middle-corruption-");
     const gateway = startFakeGateway([]);
     try {
-      const [sessionId] = copyV1Fixture(fixture.home, "plain") as [string];
+      const [sessionId] = copyCurrentFixture(fixture.home, "plain") as [string];
       const eventsPath = join(
         fixture.home,
         ".fx",
@@ -1239,7 +1262,7 @@ describe("session recovery", () => {
         ["session", "--id", sessionId, "--json"],
         {
           cwd: fixture.workspace,
-          env: { HOME: fixture.home },
+          env: { HOME: fixture.home, FX_HOME: undefined },
           timeoutMs: TIMEOUT,
         },
       );

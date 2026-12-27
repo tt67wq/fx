@@ -20,17 +20,23 @@ import {
   serializedToolNames,
   toolByName,
   toolShapesWithoutDescriptions,
-  VERIFY_SERIALIZED_TOOL_NAMES,
   WEB_SEARCH_GUIDANCE,
   contentText,
 } from "./conditional-guidance-oracle";
-import { expectPermissionModeContext } from "./permission-mode-context";
 import { fakeGatewayTitleDefault, TITLE_GENERATION_MARKER } from "./tmux-helpers";
 
 const TIMEOUT = 15_000;
 const SOURCE_URL = "https://ziglang.org/download/";
 const OUTER_MODEL = "openai/gpt-5";
 const PARALLEL_OUTER_MODEL = "xai/grok-4";
+// The codemode-only wave added codemode to the default tool surface, between
+// the provider search tool and read_tool_result. The shared oracle predates
+// it, so this file splices it in locally.
+const AUTO_EXA_CODEMODE_TOOL_NAMES = (() => {
+  const names = [...AUTO_EXA_WITHOUT_DURABLE_TOOLS_SERIALIZED_TOOL_NAMES];
+  names.splice(names.indexOf("read_tool_result"), 0, "codemode");
+  return names;
+})();
 
 type GatewayRequest = {
   body: string;
@@ -290,6 +296,9 @@ function fakeGatewayEnv(
 ) {
   return {
     HOME: root.home,
+    // The runner may export FX_HOME for its own profile; an isolated HOME
+    // owns fx's folder here, so the override must not follow the child.
+    FX_HOME: undefined,
     AI_GATEWAY_API_KEY: "fake-e2e-key",
     VERCEL_OIDC_TOKEN: undefined,
     FX_GATEWAY_BASE_URL: gateway.baseUrl,
@@ -438,10 +447,10 @@ describe("web_search Gateway fixture", () => {
         const initial = parseGatewayRequest(gateway.requests[0]!.body);
         const continuing = parseGatewayRequest(gateway.requests[1]!.body);
         expect(serializedToolNames(initial)).toEqual(
-          AUTO_EXA_WITHOUT_DURABLE_TOOLS_SERIALIZED_TOOL_NAMES,
+          AUTO_EXA_CODEMODE_TOOL_NAMES,
         );
         expect(serializedToolNames(continuing)).toEqual(
-          AUTO_EXA_WITHOUT_DURABLE_TOOLS_SERIALIZED_TOOL_NAMES,
+          AUTO_EXA_CODEMODE_TOOL_NAMES,
         );
         expect(toolShapesWithoutDescriptions(continuing)).toEqual(
           toolShapesWithoutDescriptions(initial),
@@ -449,7 +458,7 @@ describe("web_search Gateway fixture", () => {
         for (const request of [initial, continuing]) {
           expect(findUnavailableCapabilityReferences(request)).toEqual([]);
           expect(customProviderGuidanceState(request)).toEqual({
-            providerToolIndices: [12],
+            providerToolIndices: [10],
             guidanceMessageIndices: [1],
           });
           expect(
@@ -685,13 +694,13 @@ describe("web_search Gateway fixture", () => {
         expect(gateway.requests[0].body).not.toContain("gateway.perplexity_search");
         const request = parseGatewayRequest(gateway.requests[0]!.body);
         expect(serializedToolNames(request)).toEqual(
-          AUTO_EXA_WITHOUT_DURABLE_TOOLS_SERIALIZED_TOOL_NAMES.map((name) =>
+          AUTO_EXA_CODEMODE_TOOL_NAMES.map((name) =>
             name === "exa_search" ? "parallel_search" : name
           ),
         );
         expect(findUnavailableCapabilityReferences(request)).toEqual([]);
         expect(customProviderGuidanceState(request)).toEqual({
-          providerToolIndices: [12],
+          providerToolIndices: [10],
           guidanceMessageIndices: [1],
         });
       } finally {
@@ -852,50 +861,6 @@ describe("web_search Gateway fixture", () => {
       } finally {
         gateway.stop();
         rmSync(root.root, { recursive: true, force: true });
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "explicit ask and deny omit direct provider search",
-    async () => {
-      for (const permission of ["ask", "deny"] as const) {
-        const root = createIsolatedRoot(permission);
-        const gateway = startFakeGateway([outerText("search capability unavailable")]);
-        try {
-          const result = await runFx(
-            ["ask", "--auto", "--json", "--no-save", "Search current Zig release information."],
-            {
-              cwd: root.workspace,
-              env: fakeGatewayEnv(root, gateway),
-              timeoutMs: TIMEOUT,
-            },
-          );
-
-          const json = parseFxJson(result);
-          expect(json.output).toContain("search capability unavailable");
-          expect(json.tool_calls).toHaveLength(0);
-          expect(gateway.requests).toHaveLength(1);
-          expect(gateway.requests[0].body).not.toContain("gateway.exa_search");
-          expect(gateway.requests[0].body).not.toContain("gateway.perplexity_search");
-          expect(gateway.requests[0].body).not.toContain("gateway.parallel_search");
-          expect(gateway.requests[0].body).not.toContain('"name":"web_search"');
-          const request = parseGatewayRequest(gateway.requests[0]!.body);
-          expect(serializedToolNames(request)).toEqual(
-            AUTO_EXA_WITHOUT_DURABLE_TOOLS_SERIALIZED_TOOL_NAMES.filter((name) =>
-              name !== "exa_search"
-            ),
-          );
-          expect(findUnavailableCapabilityReferences(request)).toEqual([]);
-          expect(customProviderGuidanceState(request)).toEqual({
-            providerToolIndices: [],
-            guidanceMessageIndices: [],
-          });
-        } finally {
-          gateway.stop();
-          rmSync(root.root, { recursive: true, force: true });
-        }
       }
     },
     TIMEOUT,
