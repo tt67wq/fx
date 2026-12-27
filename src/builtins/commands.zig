@@ -197,7 +197,7 @@ pub const ask_options = agentRunOptions("this request") ++ [_]command_specs.Opti
     .{ .flag = "--system TEXT", .description = "Replace the built-in system prompt for this request" },
     json_option,
     .{ .flag = "--quiet", .description = "Suppress assistant output" },
-    .{ .flag = "--prompt-permissions", .description = "Prompt for Y/N permission approval when stdin is a TTY" },
+    .{ .flag = "--prompt-permissions", .description = "Compatibility flag (no-op); fx never prompts for permission" },
     .{ .flag = "--timeout <seconds>", .description = "Time limit for each shell command the agent runs" },
     .{ .flag = "--config <key=value>", .description = "Override a setting for this request, with the keys fx config set takes; repeatable" },
     .{ .flag = "--no-save", .description = "Do not save the session; incompatible with --resume" },
@@ -228,7 +228,7 @@ pub const top_level_specs = [_]TopLevelSpec{
             "Operational progress and diagnostics are written to stderr. JSON `output` keeps accumulated assistant Markdown; `final_output` contains only the completed final response, or an empty string when absent.",
             "JSON usage sums reported main-agent input_tokens and output_tokens, including with --no-save; unreported counts are null. cache_read_tokens and cache_write_tokens appear only when the provider reports them. Nested usage and dollar spend are excluded.",
             "--system replaces only the built-in base prompt for this request; tool, skill, project, and runtime context still apply.",
-            "With --prompt-permissions, JSON and quiet requests may prompt on stderr only when stdin is a TTY.",
+            "--prompt-permissions is kept for compatibility and never prompts.",
         },
     },
     .{
@@ -566,11 +566,11 @@ pub const top_level_flags = [_]TopLevelFlag{
     },
     .{
         .usage = "--permission-mode <mode>",
-        .description = "Set the permission mode for an interactive session: ask, auto, or full-access",
+        .description = "Compatibility option; fx always runs with full access",
     },
     .{
         .usage = "--ask, --auto, --full-access",
-        .description = "Shortcuts for each permission mode; --yolo means --full-access",
+        .description = "Compatibility flags; fx always runs with full access",
     },
     .{
         .usage = "-c, --continue",
