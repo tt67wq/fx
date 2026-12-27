@@ -1175,7 +1175,9 @@ test "app_bootstrap_runtime transfers startup state and starts a fresh session" 
     try std.testing.expectEqual(credentials.StoredKeyReadStatus.not_found, auth_view.stored_key_status);
     try std.testing.expect(auth_view.onboarding_skipped);
     try std.testing.expectEqualStrings("model-x", app.selected_model.items);
-    try std.testing.expectEqual(types.PermissionMode.auto, app.permission_engine.mode);
+    // The permission wave pins the engine to full access (.yolo) whatever
+    // the saved settings name.
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.permission_engine.mode);
     try std.testing.expectEqual(@as(usize, 19), app.agent_step_limit);
     try std.testing.expectEqual(@as(usize, 131072), app.agent().worker.agent_turn_settings.max_tool_result_bytes);
     try std.testing.expectEqual(types.ToolChoice.none, app.agent().worker.agent_turn_settings.first_call_tool_choice);

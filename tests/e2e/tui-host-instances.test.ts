@@ -86,6 +86,9 @@ async function withHost(
   respond: (body: string) => Response | Promise<Response>,
   options: {
     args?: string;
+    // Launch without the forced `--profile main`, as plain `fx` does, so a
+    // resumed session's saved profile is what comes back.
+    defaultProfile?: boolean;
     instances?: number;
     // A value of undefined removes the variable, such as FX_MODEL.
     env?: Record<string, string | undefined>;
@@ -109,7 +112,7 @@ async function withHost(
     session = await TmuxSession.create({
       // These tests drive direct tools and instance profiles, so they run
       // in the full main profile; the default launch is codemode-only.
-      cmd: `${JSON.stringify(FX_BIN)} --profile main${options.args ? ` ${options.args}` : ""}`,
+      cmd: `${JSON.stringify(FX_BIN)}${options.defaultProfile ? "" : " --profile main"}${options.args ? ` ${options.args}` : ""}`,
       cwd: workspace,
       env: {
         HOME: home,
@@ -206,8 +209,6 @@ function writeProfile(home: string, name: string, profile: object) {
   writeFileSync(join(dir, "profile.json"), JSON.stringify(profile));
 }
 
-const COMMAND_APPROVAL_PROMPT = "Would you like to run the following command?";
-
 // The saved session in `sessions/v2/<id>` whose files hold `marker`, by id.
 function sessionHolding(home: string, marker: string): string | null {
   const holds = (path: string): boolean => readdirSync(path).some((entry) => {
@@ -267,43 +268,6 @@ async function quitWith(session: TmuxSession, command: string): Promise<string> 
   return (await session.captureFullScrollback()).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
 }
 
-// Each prompt names a turn as PERM_<n> and a command to run. The model runs
-// it with the shell tool, then answers PERM_DONE_<n> once the tool result is
-// back.
-function runThenAnswer(body: string): Response {
-  const request = JSON.parse(body) as { prompt?: Array<{ role?: string }> };
-  const turn = userTexts(body).at(-1)?.match(/PERM_(\d+)/)?.[1] ?? "0";
-  if (request.prompt?.at(-1)?.role === "tool") return text(`done_${turn}`, `PERM_DONE_${turn}`);
-  const command = userTexts(body).at(-1)?.match(/RUN\[(.+?)\]/)?.[1] ?? "true";
-  return fakeGatewaySse([
-    {
-      type: "tool-call",
-      toolCallId: `run_${turn}`,
-      toolName: "shell",
-      input: { request: { action: "run", yield_time_ms: 30_000, timeout_ms: 600_000, command } },
-    },
-    { type: "finish", finishReason: { unified: "tool-calls", raw: "tool-calls" } },
-  ]);
-}
-
-// Sends turn `turn` and waits until it either asks for approval or is done.
-async function runTurn(session: TmuxSession, turn: number, command: string): Promise<"asked" | "done"> {
-  await session.waitForComposer(15_000);
-  await session.sendText(`PERM_${turn} RUN[${command}]`);
-  const pane = await session.waitForPane(
-    (value) => value.includes(COMMAND_APPROVAL_PROMPT) || value.includes(`PERM_DONE_${turn}`),
-    30_000,
-  );
-  return pane.includes(`PERM_DONE_${turn}`) ? "done" : "asked";
-}
-
-// Answers the approval on screen with `choice` (1 once, 2 always) and waits
-// for turn `turn` to finish.
-async function approve(session: TmuxSession, turn: number, choice: "1" | "2") {
-  await session.sendKeys(choice);
-  await session.sendKeys("Enter");
-  await session.waitForText(`PERM_DONE_${turn}`, 30_000);
-}
 const shownAnswers = (pane: string) => ANSWERS.filter((answer) => pane.includes(answer));
 
 describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
@@ -527,8 +491,11 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
           await session.waitForText("HOST_ANSWER_A", 30_000);
           await session.waitForComposer(15_000);
           await Bun.sleep(500);
-          // Only fx 1 saved a session, so there is no group to record.
-          expect(hostRecords(home)).toEqual([]);
+          // Only fx 1 saved a session; it runs in main, a non-default
+          // profile, so the record lists it alone for profile restore.
+          const only = sessionHolding(home, "HOST_ANSWER_A")!;
+          expect(hostRecords(home)).toEqual([[only]]);
+          expect(hostProfiles(home)).toEqual([["main"]]);
           await switchAgent(session, "next");
           await session.waitForPane((pane) => pane.includes("fx 2/3"), 15_000);
           await session.waitForComposer(15_000);
@@ -630,20 +597,25 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
         await withHost(answerByLetter, { remainOnExit: true, reuse: { home, workspace } }, async ({ session }) => {
           await session.sendText("HOST_A alone");
           await session.waitForText("HOST_ANSWER_A", 30_000);
-          expect(hostRecords(home)).toEqual([]);
+          // A lone session in main, a non-default profile, is recorded so
+          // resuming it brings the profile back.
+          const aloneId = sessionHolding(home, "HOST_ANSWER_A")!;
+          expect(hostRecords(home)).toEqual([[aloneId]]);
           await session.sendText("/launch");
           await session.waitForPane((pane) => pane.includes("fx 2/2"), 15_000);
           await session.waitForComposer(15_000);
-          // fx 2 joins the record once its first turn saves its session.
+          // fx 2 holds no turn yet, so the record still lists fx 1 alone.
           await Bun.sleep(500);
-          expect(hostRecords(home)).toEqual([]);
+          expect(hostRecords(home)).toEqual([[aloneId]]);
           await session.sendText("HOST_B second");
           await session.waitForText("HOST_ANSWER_B", 30_000);
           await session.waitForPane(() => hostRecords(home).length === 1 && hostRecords(home)[0]!.length === 2, 15_000);
           await session.waitForComposer(15_000);
           await session.sendText("/close");
           await session.waitForPane((pane) => !/fx \d+\/\d+/.test(pane), 15_000);
-          await session.waitForPane(() => hostRecords(home).length === 0, 15_000);
+          // Back to the lone main-profile session, still recorded.
+          await session.waitForPane(() => hostRecords(home).length === 1 && hostRecords(home)[0]!.length === 1, 15_000);
+          expect(hostRecords(home)).toEqual([[aloneId]]);
           await quitWith(session, "/exit");
         });
         const alone = sessionHolding(home, "HOST_ANSWER_A")!;
@@ -949,49 +921,6 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
 
 
   test(
-    "a launched instance's subagent asks on that instance's screen, not the first's",
-    async () => {
-      await withHost((body) => {
-        const texts = userTexts(body).join("\n");
-        if (texts.includes("TREE_LEND_TASK")) {
-          if (answered(body)) return text("lend_child_done", "TREE_LEND_CHILD_DONE");
-          return call("lend_write", "write_file", { path: "lent.txt", content: "TREE_LENT\n" });
-        }
-        if (texts.includes("TREE_LEND_USER")) {
-          if (answered(body)) return text("lend_main_done", "TREE_LEND_MAIN_DONE");
-          return call("lend_sub", "subagent", { request: { action: "message", agent: "writer", profile: "writer", message: "TREE_LEND_TASK" } });
-        }
-        return answerByLetter(body);
-      }, { instances: 2 }, async ({ home, workspace, session }) => {
-        writeProfile(home, "writer", { description: "Writes one file", tools: ["read_file", "write_file"], permission_mode: "ask" });
-        await session.waitForPane((pane) => pane.includes("fx 1/2"), 15_000);
-        await switchAgent(session, "next");
-        await session.waitForPane((pane) => pane.includes("fx 2/2"), 15_000);
-        await session.waitForComposer(15_000);
-        await session.sendText("TREE_LEND_USER write the file");
-        // fx 2's own screen, shown by its conversation, holds its subagent's
-        // approval, which replaces the footer while it waits.
-        await session.waitForPane((pane) => pane.includes("TREE_LEND_USER") && pane.includes("Subagent writer needs permission"), 30_000);
-
-        // The first instance shows only the note that it waits.
-        await switchAgent(session, "previous");
-        const first = await session.waitForPane((pane) => pane.includes("fx 1/2") && pane.includes("writer needs approval"), 15_000);
-        expect(first).not.toContain("Subagent writer needs permission");
-
-        // Back on fx 2, the answer there reaches the subagent.
-        expect(first).not.toContain("TREE_LEND_USER");
-        await switchAgent(session, "next");
-        await session.waitForPane((pane) => pane.includes("TREE_LEND_USER") && pane.includes("Subagent writer needs permission"), 15_000);
-        await session.sendKeys("1");
-        await session.waitForText("TREE_LEND_MAIN_DONE", 30_000);
-        expect(readFileSync(join(workspace, "lent.txt"), "utf8")).toBe("TREE_LENT\n");
-      });
-    },
-    TIMEOUT,
-  );
-
-
-  test(
     "a launched instance's model and effort changes reach its own turns and no other's",
     async () => {
       for (const launch of ["instances", "launch"] as const) {
@@ -1098,8 +1027,8 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
         expect(hostProfiles(home)).toEqual([["main", "limited"]]);
 
         // Resuming the limited one brings it back first and still limited,
-        // and the other in main.
-        const bodies = await withHost(answerByLetter, { args: `--resume ${b}`, reuse: { home, workspace } }, async ({ session }) => {
+        // and the other in main. No forced launch profile: the saved ones win.
+        const bodies = await withHost(answerByLetter, { defaultProfile: true, args: `--resume ${b}`, reuse: { home, workspace } }, async ({ session }) => {
           await session.waitForPane((pane) => pane.includes("fx 1/2") && pane.includes("HOST_ANSWER_B"), 30_000);
           await session.waitForComposer(15_000);
           await session.sendText("HOST_C on the limited one");
@@ -1140,7 +1069,7 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
         expect(hostRecords(home)).toEqual([[a]]);
         expect(hostProfiles(home)).toEqual([["limited"]]);
         const resumed = async (args: string, letter: string) => {
-          const bodies = await withHost(answerByLetter, { args, reuse: { home, workspace } }, async ({ session }) => {
+          const bodies = await withHost(answerByLetter, { defaultProfile: true, args, reuse: { home, workspace } }, async ({ session }) => {
             await session.waitForPane((pane) => pane.includes("HOST_ANSWER_A"), 30_000);
             await session.waitForComposer(15_000);
             await session.sendText(`HOST_${letter} resumed`);
@@ -1157,36 +1086,6 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
     },
     TIMEOUT,
   );
-
-  test(
-    "a hidden instance's waiting note names it by number, before the agent indicator",
-    async () => {
-      await withHost((body) => {
-        if (answered(body)) return text("note_done", "NOTE_DONE");
-        return call("note_shell", "shell", { request: { action: "run", command: "rm -rf ./nothing-here" } });
-      }, { instances: 3, env: { FX_PERMISSION_MODE: "ask" } }, async ({ session }) => {
-        await session.waitForPane((pane) => pane.includes("fx 1/3"), 15_000);
-        await switchAgent(session, "previous");
-        await session.waitForPane((pane) => pane.includes("fx 3/3"), 15_000);
-        await session.waitForComposer(15_000);
-        await session.sendText("NOTE_THREE go");
-        await session.waitForPane((pane) => pane.includes("rm -rf"), 15_000);
-        // fx 3 waits; on fx 1 the note names it, then the indicator.
-        await switchAgent(session, "next");
-        await session.waitForPane((pane) => pane.includes("fx 3 needs approval · fx 1/3 \u2193"), 15_000);
-        await session.waitForComposer(15_000);
-        await session.sendText("NOTE_ONE go");
-        await session.waitForPane((pane) => pane.includes("rm -rf"), 15_000);
-        // From fx 2, fx 1 comes first.
-        await switchAgent(session, "next");
-        const pane = await session.waitForPane((value) => value.includes("fx 2/3") && value.includes("need you"), 15_000);
-        expect(pane).toContain("fx 1 and 1 more need you · fx 2/3 \u2193");
-        expect(pane).not.toContain("main");
-      });
-    },
-    TIMEOUT,
-  );
-
 
   test(
     "/agents lists the open agents, and Enter keeps the one shown",
@@ -1304,10 +1203,18 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
         await switchAgent(session, "previous");
         await session.waitForPane((pane) => pane.includes("fx 1/2"), 15_000);
         await session.waitForPane((pane) => pane.includes("fx 2 finished · fx 1/2 \u2193"), 15_000);
+        // A finished turn leaves the composer in its settle window for a
+        // moment, and a slash command typed inside it is deferred. Run a
+        // turn of fx 1's own first so the list opens on a settled composer.
+        await session.waitForComposer(15_000);
+        await session.sendText("HOST_A on main");
+        await session.waitForText("HOST_ANSWER_A", 30_000);
+        await session.waitForComposer(15_000);
         await session.sendText("/agents");
-        const list = await session.waitForPane((pane) => pane.includes("fx 2 ·"), 15_000);
-        expect(list).toMatch(/fx 2 · .* · main · finished/);
+        const list = await session.waitForPane((pane) => pane.includes("fx 2 \u00b7"), 15_000);
+        expect(list).toMatch(/fx 2 \u00b7 .* \u00b7 main \u00b7 finished/);
         await session.sendKeys("Escape");
+        await session.waitForPane((pane) => !pane.includes(LIST_HINT), 15_000);
         // Showing it clears the note.
         await switchAgent(session, "next");
         await session.waitForPane((pane) => pane.includes("fx 2/2") && pane.includes("HOST_ANSWER_S"), 15_000);
@@ -1336,10 +1243,13 @@ describe.skipIf(!tmuxAvailable())("TUI host instances", () => {
         await session.waitForText("The provider rejected this request · press Esc", 30_000);
         await switchAgent(session, "previous");
         await session.waitForPane((pane) => pane.includes("fx 1/2") && pane.includes("fx 2 needs you · fx 1/2 \u2193"), 15_000);
-        await session.sendText("/agents");
-        const list = await session.waitForPane((pane) => pane.includes("fx 2 ·"), 15_000);
-        expect(list).toMatch(/fx 2 · .* · main · needs you/);
+        // fx 1's own request still waits for the user, so its pending
+        // submission defers slash commands; Ctrl+X opens the list anyway.
+        await session.sendKeys("C-x");
+        const list = await session.waitForPane((pane) => pane.includes("fx 2 \u00b7"), 15_000);
+        expect(list).toMatch(/fx 2 \u00b7 .* \u00b7 main \u00b7 needs you/);
         await session.sendKeys("Escape");
+        await session.waitForPane((pane) => !pane.includes(LIST_HINT), 15_000);
         // Esc on its own screen ends the request, and the note goes.
         await switchAgent(session, "next");
         await session.waitForPane((pane) => pane.includes("fx 2/2") && pane.includes("press Esc"), 15_000);
