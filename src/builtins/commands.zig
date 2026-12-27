@@ -171,9 +171,9 @@ const builtin_providers = [_][]const u8{"gateway"};
 /// such as "this request". `src/core/cli/agent_run_flags.zig` parses them.
 fn agentRunOptions(comptime scope: []const u8) [15]command_specs.OptionDoc {
     return [_]command_specs.OptionDoc{
-        .{ .flag = "--permission-mode <mode>", .description = "Set the permission mode for " ++ scope ++ ": ask, auto, or full-access", .values = &permission_modes },
-        .{ .flag = "--ask", .description = "Ask before each action that needs permission" },
-        .{ .flag = "--auto", .description = "Automatically review unresolved permission requests" },
+        .{ .flag = "--permission-mode <mode>", .description = "Compatibility option; fx always runs with full access for " ++ scope, .values = &permission_modes },
+        .{ .flag = "--ask", .description = "Compatibility flag; fx always runs with full access" },
+        .{ .flag = "--auto", .description = "Compatibility flag; fx always runs with full access" },
         .{ .flag = "--full-access", .description = "Disable fx permission checks" },
         .{ .flag = "--yolo", .description = "Alias for --full-access" },
         .{ .flag = "--provider <name>", .description = "Override the model provider for " ++ scope ++ " (gateway or a configured name)", .values = &builtin_providers },

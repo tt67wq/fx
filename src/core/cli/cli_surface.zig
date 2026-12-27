@@ -3684,7 +3684,7 @@ test "pr and issue take the agent-run flags before their context" {
     var bad: ?BadAgentValue = null;
     var opts = try parseWorkflowArgs(alloc, &.{ "--auto", "--model", "m", "--effort=low", "--provider-order", "a,b", "--create", "fix", "the", "--model", "x" }, &bad);
     defer opts.deinit(alloc);
-    try std.testing.expectEqual(types.PermissionMode.auto, opts.agent.permission.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, opts.agent.permission.?);
     try std.testing.expectEqualStrings("m", opts.agent.model.?);
     try std.testing.expectEqual(@as(usize, 2), opts.agent.provider_order.?.len);
     try std.testing.expect(opts.create);
@@ -4494,8 +4494,8 @@ test "global launch flags let the last one win" {
         .{ .args = &.{ "--fast", "--ultrafast" }, .fast = false, .ultrafast = true },
         .{ .args = &.{ "--provider-strict", "--no-provider-strict" }, .strict = false },
         .{ .args = &.{ "--ask", "--full-access" }, .permission = .yolo },
-        .{ .args = &.{ "--yolo", "--permission-mode", "auto" }, .permission = .auto },
-        .{ .args = &.{ "--permission-mode=full-access", "--ask" }, .permission = .ask },
+        .{ .args = &.{ "--yolo", "--permission-mode", "auto" }, .permission = .yolo },
+        .{ .args = &.{ "--permission-mode=full-access", "--ask" }, .permission = .yolo },
     };
     for (cases) |case| {
         var parsed = try parseGlobalLaunchArgs(std.testing.allocator, case.args);
@@ -4998,7 +4998,7 @@ test "parse workflow args consumes leading flags and joins remaining context exa
     var bad: ?BadAgentValue = null;
     var opts = try parseWorkflowArgs(std.testing.allocator, &.{ "--auto", "--create", "ready", "for", "review" }, &bad);
     defer opts.deinit(std.testing.allocator);
-    try std.testing.expectEqual(types.PermissionMode.auto, opts.agent.permission.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, opts.agent.permission.?);
     try std.testing.expect(opts.create);
     try std.testing.expectEqualStrings("ready for review", opts.context);
 
@@ -6009,7 +6009,7 @@ test "runIfRequested local json success appends exactly one newline" {
     const result = try runIfRequestedWithDeps(std.testing.allocator, &.{ @constCast("status"), @constCast("--json") }, testConfig(), deps);
     try std.testing.expectEqual(RunResult.handled_success, result);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"auto\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":false,\"mcp\":{\"connection_check\":\"not_checked\",\"servers\":[],\"configuration_issues\":[],\"inspection_error\":null}}\n",
+        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"full-access\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42,\"ultrafast_requested\":false,\"mcp\":{\"connection_check\":\"not_checked\",\"servers\":[],\"configuration_issues\":[],\"inspection_error\":null}}\n",
         capture.stdout.written(),
     );
     try std.testing.expect(!std.mem.endsWith(u8, capture.stdout.written(), "\n\n"));
@@ -6537,4 +6537,95 @@ const CreditsProviderProbe = struct {
 
 fn ownedCreditsErrorSnapshot(alloc: Allocator, message: []const u8) output_contracts.CreditsSnapshot {
     return .{ .err_message = alloc.dupe(u8, message) catch null };
+}
+
+test "parse recognizes every top-level command and preserves unknown commands" {
+    const command_catalog = testCommandCatalog();
+    try std.testing.expectEqual(Command.interactive, parse(command_catalog, &.{}));
+    try std.testing.expectEqual(Command.help, parse(command_catalog, &.{@constCast("help")}));
+
+    switch (parse(command_catalog, &.{ @constCast("ask"), @constCast("hello") })) {
+        .ask => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("pr"), @constCast("ready") })) {
+        .pr => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("issue"), @constCast("flaky") })) {
+        .issue => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{@constCast("setup")})) {
+        .setup => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("status"), @constCast("--json") })) {
+        .status => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("models"), @constCast("--json") })) {
+        .models => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("mcp"), @constCast("add"), @constCast("fixture"), @constCast("node") })) {
+        .mcp => |rest| try std.testing.expectEqual(@as(usize, 3), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{@constCast("doctor")})) {
+        .doctor => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{@constCast("background")})) {
+        .unknown => |command| try std.testing.expectEqualStrings("background", command),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("session"), @constCast("last") })) {
+        .session => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("session"), @constCast("resume"), @constCast("last") })) {
+        .resume_session => |invocation| try std.testing.expectEqual(@as(usize, 1), invocation.args.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("sessions"), @constCast("--json") })) {
+        .sessions => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("resume"), @constCast("last") })) {
+        .resume_session => |invocation| try std.testing.expectEqual(@as(usize, 1), invocation.args.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("credits"), @constCast("--json") })) {
+        .credits => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("usage"), @constCast("--period"), @constCast("24h") })) {
+        .usage => |rest| try std.testing.expectEqual(@as(usize, 2), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{@constCast("upgrade")})) {
+        .upgrade => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("update"), @constCast("--channel"), @constCast("dev") })) {
+        .upgrade => |rest| try std.testing.expectEqual(@as(usize, 2), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{ @constCast("replay"), @constCast("tape") })) {
+        .replay => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{@constCast("wat")})) {
+        .unknown => |value| try std.testing.expectEqualStrings("wat", value),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{@constCast("task")})) {
+        .unknown => |value| try std.testing.expectEqualStrings("task", value),
+        else => return error.TestExpectedEqual,
+    }
+    switch (parse(command_catalog, &.{@constCast("tasks")})) {
+        .unknown => |value| try std.testing.expectEqualStrings("tasks", value),
+        else => return error.TestExpectedEqual,
+    }
 }

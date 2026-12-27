@@ -5163,10 +5163,10 @@ test "app_input_runtime Shift+Tab cycles permission mode and queued prompts" {
     try Runtime(RoutingFakeApp).handleByte(&app, '[', 4096, 100);
     try Runtime(RoutingFakeApp).handleByte(&app, 'Z', 4096, 100);
 
-    try std.testing.expectEqual(types.PermissionMode.auto, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .auto), app.agent().worker.synced_permission_mode);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.permission_engine.mode);
+    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.agent().worker.synced_permission_mode);
     try std.testing.expectEqual(@as(usize, 1), app.agent().worker.permission_mode_sync_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .auto), app.last_preference_permission_mode);
+    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.last_preference_permission_mode);
     try std.testing.expectEqual(@as(usize, 1), app.permission_mode_preference_commit_count);
     try std.testing.expect(app.shell.render_requests.hasReason(.footer));
     try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
@@ -5188,10 +5188,10 @@ test "app_input_runtime Shift+Tab cycles permission mode and queued prompts" {
     try Runtime(RoutingFakeApp).handleByte(&app, '[', 4096, 100);
     try Runtime(RoutingFakeApp).handleByte(&app, 'Z', 4096, 100);
 
-    try std.testing.expectEqual(types.PermissionMode.ask, app.permission_engine.mode);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), app.agent().worker.synced_permission_mode);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.permission_engine.mode);
+    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.agent().worker.synced_permission_mode);
     try std.testing.expectEqual(@as(usize, 3), app.agent().worker.permission_mode_sync_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), app.last_preference_permission_mode);
+    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.last_preference_permission_mode);
     try std.testing.expectEqual(@as(usize, 3), app.permission_mode_preference_commit_count);
     try std.testing.expect(app.shell.render_requests.hasReason(.footer));
 }

@@ -6121,7 +6121,7 @@ test "a subagent's tools work under its admission, with no subagent host" {
     try std.testing.expect(main_ctx.lifecycle_scope.kind == .interactive);
 }
 
-test "each instance keeps its own permission mode and session approvals" {
+test "each instance keeps its own session approvals while permission mode stays full access" {
     const alloc = std.testing.allocator;
     const Permission = app_permission_runtime.Runtime(App);
     var app = App{ .alloc = alloc };
@@ -6138,7 +6138,7 @@ test "each instance keeps its own permission mode and session approvals" {
     Permission.initMode(&app, &app.main_agent, .ask);
     Permission.initMode(&app, &second.agent, .ask);
     Permission.setMode(&app, &second.agent, .yolo);
-    try std.testing.expectEqual(types.PermissionMode.ask, Permission.modeOf(&app, &app.main_agent));
+    try std.testing.expectEqual(types.PermissionMode.yolo, Permission.modeOf(&app, &app.main_agent));
     try std.testing.expectEqual(types.PermissionMode.yolo, Permission.modeOf(&app, &second.agent));
     try std.testing.expectEqual(types.PermissionMode.yolo, Permission.livePermissionSnapshot(&app, &second.agent).mode);
 

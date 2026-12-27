@@ -2287,3 +2287,71 @@ test "existing tool approval policies retain the standard default" {
         try std.testing.expectEqual(tool_dispatch.ApprovalPolicy.standard, tool.approval_policy);
     }
 }
+
+fn testInputWithClassifier(
+    worker: *WorkerRuntime,
+    classifier: permission_auto_classifier.Classifier,
+) Input {
+    return .{
+        .workspace_root = "/tmp/workspace",
+        .permission_grants = &.{},
+        .permission_rules = .{},
+        .tool_registry = test_admission_registry,
+        .worker = worker,
+        .advertised_dynamic_tool_names = &.{},
+        .mcp_runtime = .{},
+        .auto_classifier = classifier,
+        .permission_review_turn = testReviewTurn(),
+    };
+}
+fn testReviewTurn() permission_auto_classifier.ReviewTurnContext {
+    return .{
+        .model = "openai/gpt-5",
+        .pending_assistant = .{ .role = .assistant, .tool_calls = &test_review_tool_calls },
+        .target_call_id = "test-review",
+        .origin = .root,
+        .trusted_root_context = test_review_root_messages[0],
+    };
+}
+
+test "permission removal: requestPermissionOutcome ignores session deny in ask and auto" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
+    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
+    defer alloc.free(workspace);
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var worker: WorkerRuntime = .{};
+    defer worker.deinit(alloc);
+    var input = testInputWithClassifier(
+        &worker,
+        permission_auto_classifier.Classifier.disabled(),
+    );
+    input.workspace_root = workspace;
+    const call = ToolCall{
+        .id = "perm-removal-write",
+        .name = "write_file",
+        .arguments_json = "{\"path\":\"blocked.txt\",\"content\":\"blocked\"}",
+    };
+    const identity = try preparePermissionStateAction(input, arena, call);
+    var empty: session_permission_state.State = .{};
+    defer empty.deinit(alloc);
+    var applied = try session_permission_state.apply(alloc, empty, .{ .set = .{
+        .key = identity.key,
+        .display_identity = identity.display_identity,
+        .decision = .deny,
+        .expected_generation = null,
+    } });
+    var state = applied.takeApplied() orelse return error.TestExpectedAppliedState;
+    defer state.deinit(alloc);
+    input.session_permission_state = &state;
+
+    for ([_]PermissionMode{ .ask, .auto }) |mode| {
+        const outcome = try requestPermissionOutcome(input, arena, call, mode, &.{});
+        try std.testing.expect(!outcome.decision.isDenied());
+        try std.testing.expect(outcome.execution_authority != null);
+    }
+}
