@@ -1398,7 +1398,7 @@ const picker_test_slash_specs = [_]command_specs.SlashSpec{
     .{ .kind = .clear_screen, .command = "/clear", .help_entry = "/clear", .completion_description = "clear the terminal transcript", .presentation_category = .general },
     .{ .kind = .model, .command = "/model", .help_entry = "/model <id-or-query>", .completion_description = "choose what model and reasoning effort to use", .presentation_category = .model, .has_args = true },
     .{ .kind = .mcp, .command = "/mcp", .help_entry = "/mcp [list|resource|prompt|add|remove]", .completion_description = "manage MCP servers, resources, and prompts", .presentation_category = .extensions, .has_args = true },
-    .{ .kind = .permissions, .command = "/permissions", .help_entry = "/permissions [ask|auto|remember|revoke|full-access|reset]", .completion_description = "choose permission behavior", .presentation_category = .security, .has_args = true },
+    .{ .kind = .statusline, .command = "/statusline", .help_entry = "/statusline [on|off]", .presentation_category = .general, .has_args = true },
     .{ .kind = .credits, .command = "/credits", .aliases = &.{"/balance"}, .help_entry = "/credits (/balance)", .completion_description = "show gateway credits balance", .presentation_category = .account },
     .{ .kind = .settings, .command = "/settings", .help_entry = "/settings", .completion_description = "configure fx", .presentation_category = .general },
 };
@@ -1469,7 +1469,7 @@ test "slash menu layout prioritizes selection at short heights and excludes argu
     try std.testing.expectEqual(@as(u16, 1), short.selectable_rows);
     try std.testing.expectEqual(@as(usize, 4), short.window.start);
     try std.testing.expectEqual(@as(usize, 5), short.window.end);
-    try std.testing.expect(slashMenuLayout(picker_test_slash_registry, "/permissions ", &.{}, 0, 0, 24, 0, 0) == null);
+    try std.testing.expect(slashMenuLayout(picker_test_slash_registry, "/statusline ", &.{}, 0, 0, 24, 0, 0) == null);
 }
 
 test "slash menu header reports command totals and visible range" {
@@ -1579,12 +1579,12 @@ test "slash completion option row clips styled descriptions safely" {
 
 test "slash completion option row aligns argument labels without command prefix" {
     const alloc = std.testing.allocator;
-    var row = try composeSlashCompletionOptionRow(alloc, picker_test_slash_registry, "/permissions ", 0, false, 12, 8, 40);
+    var row = try composeSlashCompletionOptionRow(alloc, picker_test_slash_registry, "/statusline ", 0, false, 12, 8, 40);
     defer row.deinit(alloc);
 
     try std.testing.expect(std.mem.startsWith(u8, row.items, "\x1b[12G"));
     try std.testing.expect(std.mem.find(u8, row.items, "ask") != null);
-    try std.testing.expect(std.mem.find(u8, row.items, "/permissions") == null);
+    try std.testing.expect(std.mem.find(u8, row.items, "/statusline") == null);
     try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 40);
 }
 
@@ -1685,16 +1685,16 @@ test "prepared slash menu preserves command-first relevance order" {
 
 test "prepared slash menu keeps skills out of argument completions" {
     const skills = [_]skill_runtime.Skill{.{
-        .name = "permissions-helper",
+        .name = "statusline-helper",
         .description = "permissions help",
-        .path = "/tmp/.codex/skills/permissions-helper",
+        .path = "/tmp/.codex/skills/statusline-helper",
         .source = .global_codex,
     }};
 
-    var prepared = try prepareSlashMenu(std.testing.allocator, picker_test_slash_registry, "/permissions ", &skills);
+    var prepared = try prepareSlashMenu(std.testing.allocator, picker_test_slash_registry, "/statusline ", &skills);
     defer prepared.deinit(std.testing.allocator);
 
-    const command_count = command_specs.slashCompletionCount(picker_test_slash_registry, "/permissions ");
+    const command_count = command_specs.slashCompletionCount(picker_test_slash_registry, "/statusline ");
     try std.testing.expectEqual(command_count, prepared.commandCount());
     try std.testing.expectEqual(command_count, prepared.resultCount());
 }
@@ -1736,18 +1736,18 @@ test "registry-aware slash presentation preserves aliases" {
 
 test "mixed slash completion keeps skills out of argument completions" {
     const skills = [_]skill_runtime.Skill{.{
-        .name = "permissions-helper",
+        .name = "statusline-helper",
         .description = "permissions help",
-        .path = "/tmp/.codex/skills/permissions-helper",
+        .path = "/tmp/.codex/skills/statusline-helper",
         .source = .global_codex,
     }};
 
-    const command_count = command_specs.slashCompletionCount(picker_test_slash_registry, "/permissions ");
+    const command_count = command_specs.slashCompletionCount(picker_test_slash_registry, "/statusline ");
     try std.testing.expect(command_count > 0);
-    try std.testing.expectEqual(command_count, mixedSlashCompletionCount(picker_test_slash_registry, "/permissions ", &skills));
-    try std.testing.expect(!mixedSlashCompletionIsSkill(picker_test_slash_registry, "/permissions ", &skills, command_count));
-    try std.testing.expect(nthMixedSlashCompletionSkill(picker_test_slash_registry, "/permissions ", &skills, command_count) == null);
-    try std.testing.expectEqualStrings("/permissions ask", nthMixedSlashCompletionText(picker_test_slash_registry, "/permissions ", &skills, 0).?);
+    try std.testing.expectEqual(command_count, mixedSlashCompletionCount(picker_test_slash_registry, "/statusline ", &skills));
+    try std.testing.expect(!mixedSlashCompletionIsSkill(picker_test_slash_registry, "/statusline ", &skills, command_count));
+    try std.testing.expect(nthMixedSlashCompletionSkill(picker_test_slash_registry, "/statusline ", &skills, command_count) == null);
+    try std.testing.expectEqualStrings("/statusline context", nthMixedSlashCompletionText(picker_test_slash_registry, "/statusline ", &skills, 0).?);
 }
 
 test "edge-scroll picker window lets selection reach bottom before scrolling" {

@@ -3,11 +3,9 @@ const agents = @import("../agents/agents.zig");
 const profiles = @import("../profiles/profiles.zig");
 const agent_runtime = @import("../agent/agent_runtime.zig");
 const runtime_deps = @import("../agent/runtime/deps.zig");
-const auto_classifier = @import("../permissions/auto_classifier.zig");
 const agent_stream_provider = @import("../agent/stream_provider.zig");
 const compaction_activity = @import("../output/compaction_activity.zig");
 const command_admission = @import("../permissions/command_admission.zig");
-const permission_auto_classifier = @import("../permissions/auto_classifier.zig");
 const shared_theme = @import("../shared/theme.zig");
 const code_highlight = @import("../agent/presentation/code_highlight.zig");
 const code_highlight_languages = @import("../agent/presentation/code_highlight_languages.zig");
@@ -220,7 +218,6 @@ pub fn Runtime(comptime App: type) type {
                 const bundle = app.providerSet().select(run.admission.provider);
                 ctx.provider_capabilities = bundle.capabilities;
                 ctx.agent_stream_provider = bundle.agent_stream_or_unavailable();
-                ctx.permission_reviewer_provider = bundle.permission_reviewer;
             }
             if (run.credential) |credential| {
                 ctx.api_key = credential.token;
@@ -441,7 +438,6 @@ pub fn Runtime(comptime App: type) type {
                 .context_registry = app.contextRegistry(),
                 .output_chunk_ctx = @ptrCast(agent),
                 .on_output_chunk = app_callbacks.Bindings(App).onCommandOutputChunk,
-                .permission_reviewer_provider = if (comptime @hasDecl(App, "permissionReviewerProvider")) app.permissionReviewerProvider() else null,
                 .tracker = &agent.change_tracker,
                 .mcp_ctx = @ptrCast(app),
                 .mcp_has_tool = if (comptime runtime_profile.allows(App, .mcp)) mcpHasTool else null,
@@ -777,7 +773,7 @@ pub fn Runtime(comptime App: type) type {
             agent: *AppAgent,
             arena: Allocator,
             call: ToolCall,
-            review_turn: permission_auto_classifier.ReviewTurnContext,
+            review_turn: types.ReviewTurnContext,
             permission_mode: PermissionMode,
             local_grants: []const PermissionGrant,
             live_authority: ?agent_runtime.LiveToolAuthority,
@@ -823,7 +819,7 @@ pub fn Runtime(comptime App: type) type {
             arena: Allocator,
             call: ToolCall,
             prepared: *tool_admission.PreparedFileMutationCall,
-            review_turn: permission_auto_classifier.ReviewTurnContext,
+            review_turn: types.ReviewTurnContext,
             permission_mode: PermissionMode,
             local_grants: []const PermissionGrant,
             live_authority: ?agent_runtime.LiveToolAuthority,
@@ -2178,11 +2174,11 @@ const FakeApp = struct {
         return Runtime(FakeApp).requestToolPermissionSync(self, self.agent(), arena, call, "", permission_mode, local_grants, null, null, &.{}, null, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
     }
 
-    pub fn requestToolPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, review_turn: permission_auto_classifier.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8, mcp_review_schema_json: ?[]const u8) !command_admission.PermissionOutcome {
+    pub fn requestToolPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8, mcp_review_schema_json: ?[]const u8) !command_admission.PermissionOutcome {
         return Runtime(FakeApp).requestToolPermissionSync(self, self.agent(), arena, call, review_turn, permission_mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names, mcp_review_schema_json, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
     }
 
-    pub fn requestPreparedFileMutationPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: permission_auto_classifier.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {
+    pub fn requestPreparedFileMutationPermissionSyncWithAdvertised(self: *FakeApp, _: anytype, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {
         return Runtime(FakeApp).requestPreparedFileMutationPermissionSync(self, self.agent(), arena, call, prepared, review_turn, permission_mode, local_grants, live_authority, advertised_dynamic_tool_names, &test_ignored_list_entries, 100, 1024, 40, 120, 2048, 2, test_gateway_chat_url);
     }
 
@@ -2478,7 +2474,6 @@ test "app configured route removes Gateway-backed web search" {
         test_gateway_chat_url,
     );
     try std.testing.expect(ctx.web_search_backend == null);
-    try std.testing.expect(ctx.permission_reviewer_provider == null);
 }
 
 test "app agent runtime tool context combines active settings with live permission mode" {

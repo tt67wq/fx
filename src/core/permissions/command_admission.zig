@@ -1,5 +1,4 @@
 const std = @import("std");
-const auto_classifier = @import("auto_classifier.zig");
 const command_effect = @import("../shell_command/command_effect.zig");
 const command_environment = @import("../execution/command_environment.zig");
 const file_mutation_contract = @import("../tooling/file_mutation_contract.zig");
@@ -107,9 +106,6 @@ pub const PermissionOutcome = struct {
     requirement: ?PermissionRequirement = null,
     tool_failure: ?[]const u8 = null,
     feedback: ?[]const u8 = null,
-    /// Owned by the allocator passed to the permission request.
-    auto_review_result: ?auto_classifier.Result = null,
-    auto_review_failure: ?auto_classifier.InvalidReason = null,
 };
 
 pub const PermissionRequirement = enum {

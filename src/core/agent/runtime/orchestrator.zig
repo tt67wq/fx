@@ -37,8 +37,7 @@ const command_environment = @import("../../execution/command_environment.zig");
 const context_contract = @import("../../workspace/context_contract.zig");
 const tool_preparation = @import("../tool_preparation.zig");
 const command_admission = @import("../../permissions/command_admission.zig");
-const permission_auto_classifier = @import("../../permissions/auto_classifier.zig");
-const auto_classifier_context = @import("../../permissions/auto_classifier_context.zig");
+const auto_classifier_context = @import("../../shared/root_user_context.zig");
 const subagent_model_contract = @import("../../subagent/model_contract.zig");
 const subagent_reports = @import("../../subagent/reports.zig");
 
@@ -6865,7 +6864,7 @@ fn buildReviewTurnContext(
     credential: types.CredentialLease,
     target_call_id: []const u8,
     review_attempt_available: bool,
-) permission_auto_classifier.ReviewTurnContext {
+) types.ReviewTurnContext {
     const trusted_root_context = auto_classifier_context.rootUserRequestContext(
         root_user_intent_context,
     ) orelse "";
@@ -6890,20 +6889,8 @@ fn permissionDeniedModelOutput(
     reason: types.ToolPermissionDenialReason,
     outcome: command_admission.PermissionOutcome,
 ) ![]u8 {
-    return switch (reason) {
-        .review_caution, .review_evidence_incomplete, .review_unavailable => tool_result_errors.toolReviewHeldJson(
-            alloc,
-            tool_name,
-            reason,
-            if (outcome.auto_review_result) |result| result.rationale else null,
-            outcome.auto_review_failure,
-        ),
-        .user_denied, .auto_denied, .policy_denied, .permission_required => tool_result_errors.toolPermissionDeniedJson(
-            alloc,
-            tool_name,
-            reason,
-        ),
-    };
+    _ = outcome;
+    return tool_result_errors.toolPermissionDeniedJson(alloc, tool_name, reason);
 }
 
 fn activeCredentialLease(

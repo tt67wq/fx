@@ -1122,6 +1122,7 @@ fn finishComposedInputRow(alloc: Allocator, row: *std.ArrayList(u8), width: u16)
 const input_test_slash_specs = [_]command_specs.SlashSpec{
     .{ .kind = .model, .command = "/model", .help_entry = "/model <id-or-query>", .completion_description = "choose what model and reasoning effort to use", .presentation_category = .model, .has_args = true },
     .{ .kind = .resume_session, .command = "/resume", .help_entry = "/resume", .completion_description = "resume a session", .presentation_category = .session },
+    .{ .kind = .statusline, .command = "/statusline", .help_entry = "/statusline [on|off]", .presentation_category = .general, .has_args = true },
 };
 const input_test_slash_registry = command_specs.SlashRegistry{ .commands = input_test_slash_specs[0..] };
 
@@ -1452,12 +1453,12 @@ test "footer slash anchor contract handles top level and argument completions" {
 
     var arg = InputRuntime{};
     defer arg.deinit(alloc);
-    try arg.edit_state.input.appendSlice(alloc, "  /permissions ");
+    try arg.edit_state.input.appendSlice(alloc, "  /statusline ");
     arg.edit_state.cursor = arg.edit_state.input.items.len;
     const arg_geometry = measureRawInputGeometry(testRenderContext(&arg), 80, 20, true, false, false, false);
-    try std.testing.expectEqual(@as(usize, 2 + "/permissions ".len), arg_geometry.summary.anchor.?.raw_offset);
-    try std.testing.expectEqual(@as(usize, 2 + "/permissions ".len), arg_geometry.summary.anchor.?.content_column);
-    try std.testing.expectEqual(@as(u16, 3 + 2 + "/permissions ".len), arg_geometry.picker_start_col);
+    try std.testing.expectEqual(@as(usize, 2 + "/statusline ".len), arg_geometry.summary.anchor.?.raw_offset);
+    try std.testing.expectEqual(@as(usize, 2 + "/statusline ".len), arg_geometry.summary.anchor.?.content_column);
+    try std.testing.expectEqual(@as(u16, 3 + 2 + "/statusline ".len), arg_geometry.picker_start_col);
 }
 
 test "footer slash completion remains active across capped input rows" {
@@ -1519,10 +1520,10 @@ test "footer slash completion preserves command argument ownership" {
     try std.testing.expect(!no_args.show_slash_query);
     try std.testing.expectEqual(@as(usize, 0), no_args.slash_completion_count);
 
-    try input.textReplacementState().replace(alloc, "/permissions ");
+    try input.textReplacementState().replace(alloc, "/statusline ");
     const arguments = measureRawInputGeometry(testRenderContext(&input), 80, 20, true, false, false, false);
     try std.testing.expect(arguments.show_slash_query);
-    try std.testing.expectEqual(@as(usize, 6), arguments.slash_completion_count);
+    try std.testing.expectEqual(@as(usize, 3), arguments.slash_completion_count);
 }
 
 test "footer slash completion opens after multiline whitespace" {

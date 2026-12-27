@@ -55,9 +55,8 @@ const mcp_model_catalog = @import("../mcp/model_catalog.zig");
 const mcp_host = @import("../mcp_host/host.zig");
 const mcp_contract = @import("../mcp/mcp_contract.zig");
 const mode_registry = @import("../modes/mode_registry.zig");
-const permission_auto_classifier = @import("../permissions/auto_classifier.zig");
 const prompt_policy = @import("../config/prompt_policy.zig");
-const auto_classifier_context = @import("../permissions/auto_classifier_context.zig");
+const auto_classifier_context = @import("../shared/root_user_context.zig");
 const permission_gate = @import("../permissions/permission_gate.zig");
 const permission_request = @import("../permissions/permission_request.zig");
 const permissions = @import("../permissions/permissions.zig");
@@ -642,8 +641,6 @@ const AskContext = struct {
     permission_mode: PermissionMode = .yolo,
     permission_rules: types.PermissionRuleSet = .{},
     mode_id: []const u8,
-    auto_classifier: permission_auto_classifier.Classifier =
-        permission_auto_classifier.Classifier.disabled(),
     worker: WorkerRuntime = .{},
     use_process_interrupt_flag: bool = false,
     terminal_client: terminal_client_runtime.Runtime = .{},
@@ -1092,7 +1089,6 @@ const AskContext = struct {
             .codemode_engine = self.codemodeEngine(),
             .subagent_host = self.subagent_host,
             .subagent_caller_id = self.activeSessionId(),
-            .auto_classifier = self.admissionAutoClassifier(),
             .worker = &self.worker,
             .cancel_flag = self.cancelFlag(),
             .session = &self.session,
@@ -1194,21 +1190,6 @@ const AskContext = struct {
 
     fn toolRegistry(self: *const AskContext) tool_dispatch.Registry {
         return self.deps.tool_set.registry;
-    }
-
-    fn admissionAutoClassifier(self: *AskContext) permission_auto_classifier.Classifier {
-        if (self.auto_classifier.enabled()) return self.auto_classifier;
-        const provider = self.cfg.provider_set.select(self.provider).permission_reviewer orelse
-            return permission_auto_classifier.Classifier.disabled();
-        return permission_auto_classifier.Classifier.withProvider(provider, .{
-            .credential = self.api_key,
-            .credential_source = self.credential_source,
-            .account_id = self.account_id,
-            .tenant = self.gateway_team,
-            .endpoint = self.cfg.gateway_chat_url,
-            .reviewer_model = self.reviewer_model,
-            .cancel_flag = self.cancelFlag(),
-        });
     }
 
     fn agentStreamProvider(self: *const AskContext) agent_stream_provider.Provider {
@@ -2387,7 +2368,7 @@ fn prepareSkillCall(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, locat
 fn cliAdmissionContext(
     ctx: *AskContext,
     advertised_dynamic_tool_names: []const []const u8,
-    review_turn: ?permission_auto_classifier.ReviewTurnContext,
+    review_turn: ?types.ReviewTurnContext,
 ) tool_runtime.Context {
     var tool_ctx = tool_runtime.withAdvertisedDynamicToolNames(
         ctx.toolContext(),
@@ -2403,7 +2384,7 @@ fn cliAdmissionContext(
     return tool_ctx;
 }
 
-fn requestPreparedFileMutationPermissionOutcomeForRuntime(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: permission_auto_classifier.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {
+fn requestPreparedFileMutationPermissionOutcomeForRuntime(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, advertised_dynamic_tool_names: []const []const u8) !command_admission.PermissionOutcome {
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
     const tool_ctx = cliAdmissionContext(ctx, advertised_dynamic_tool_names, review_turn);
     return finishCliPermissionOutcome(
@@ -2442,7 +2423,7 @@ fn requestToolPermissionOutcome(raw_ctx: *anyopaque, arena: Allocator, call: Too
     );
 }
 
-fn requestToolPermissionOutcomeWithRequest(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, review_turn: permission_auto_classifier.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8, mcp_review_schema_json: ?[]const u8) !command_admission.PermissionOutcome {
+fn requestToolPermissionOutcomeWithRequest(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?agent_runtime.LiveToolAuthority, revalidation: ?agent_runtime.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8, mcp_review_schema_json: ?[]const u8) !command_admission.PermissionOutcome {
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
     var tool_ctx = cliAdmissionContext(ctx, advertised_dynamic_tool_names, review_turn);
     tool_ctx.mcp_review_schema_json = mcp_review_schema_json;
@@ -2542,7 +2523,7 @@ const TestReviewTurn = struct {
         };
     }
 
-    fn context(self: *const TestReviewTurn) permission_auto_classifier.ReviewTurnContext {
+    fn context(self: *const TestReviewTurn) types.ReviewTurnContext {
         return .{
             .model = "openai/gpt-5",
             .pending_assistant = .{ .role = .assistant, .tool_calls = &self.tool_calls },
@@ -5106,30 +5087,6 @@ test "fx ask publishes a complete refreshed credential before later consumers" {
     );
 }
 
-test "fx ask configured route disables Gateway-backed auxiliary providers" {
-    const alloc = std.testing.allocator;
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(
-        alloc,
-        testConfig(),
-        testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup),
-        "/tmp/workspace",
-    );
-    defer ctx.deinit();
-    ctx.api_key = "configured-secret";
-    ctx.credential_source = .configured;
-    ctx.provider = model_provider.parse("local").?;
-    ctx.model = "gpt-5.4";
-
-    const tool_ctx = ctx.toolContext();
-    try std.testing.expect(tool_ctx.web_search_backend == null);
-    try std.testing.expect(!tool_ctx.auto_classifier.enabled());
-    try std.testing.expect(tool_ctx.permission_reviewer_provider == null);
-}
-
 test "fx ask finalization fails every failed turn" {
     const cases = [_]struct {
         outcome: types.TurnPresentationOutcome,
@@ -6248,81 +6205,6 @@ test "fx ask permission prompt policy requires explicit captured-mode opt in and
             ),
         );
     }
-}
-
-test "fx ask auto mode uses automatic allow for external prepared file mutation" {
-    const FakeClassifier = struct {
-        calls: usize = 0,
-        root_text: []const u8 = "",
-
-        fn classify(
-            raw_ctx: *anyopaque,
-            alloc: Allocator,
-            request: permission_auto_classifier.ReviewRequest,
-        ) anyerror!permission_auto_classifier.ParseOutcome {
-            const self: *@This() = @ptrCast(@alignCast(raw_ctx));
-            self.calls += 1;
-            self.root_text = request.review_turn.trusted_root_context;
-            try std.testing.expect(request.targets.len >= 1);
-            const file = switch (request.action) {
-                .file_mutation => |value| value,
-                else => return error.TestExpectedEqual,
-            };
-            try std.testing.expectEqualStrings("write_file", file.tool_name);
-            return .{ .valid = .{
-                .risk = .medium,
-                .decision = .clear,
-                .rationale = try alloc.dupe(u8, "test automatic review"),
-            } };
-        }
-    };
-
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDirPath(io_mod.getIo(), "workspace");
-    try tmp.dir.createDirPath(io_mod.getIo(), "external");
-    const workspace = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "workspace");
-    defer alloc.free(workspace);
-    const external = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "external");
-    defer alloc.free(external);
-
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var stdout_capture: TestCapture = .{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture: TestCapture = .{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(alloc, testConfig(), testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup), workspace);
-    defer ctx.deinit();
-    var fake = FakeClassifier{};
-    ctx.auto_classifier = permission_auto_classifier.Classifier.withOverride(
-        @ptrCast(&fake),
-        FakeClassifier.classify,
-    );
-
-    const target_path = try std.Io.Dir.path.join(arena, &.{ external, "desktop-test.txt" });
-    const arguments_json = try arena.print(
-        "{{\"path\":\"{s}\",\"content\":\"hello\\n\"}}",
-        .{target_path},
-    );
-    const call: ToolCall = .{
-        .id = "external-write",
-        .name = "write_file",
-        .arguments_json = arguments_json,
-    };
-    var review_turn = TestReviewTurn.init("Write hello to desktop-test.txt.", call);
-    const accepted = try requestToolPermissionOutcomeWithRequest(&ctx, arena, call, review_turn.context(), .auto, &.{}, null, null, &.{}, null);
-
-    try std.testing.expectEqual(@as(usize, 0), fake.calls);
-    try std.testing.expectEqualStrings("", fake.root_text);
-    try std.testing.expectEqual(ToolPermissionDecision.once, accepted.decision);
-    const authorization = switch (accepted.execution_authority orelse return error.TestExpectedEqual) {
-        .file_mutation => |authorization| authorization,
-        else => return error.TestExpectedEqual,
-    };
-    try std.testing.expectEqualStrings(target_path, authorization.input.path());
 }
 
 test "runWithDeps projects exec-only terminal when saved setup has no capability" {

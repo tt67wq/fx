@@ -4199,3 +4199,21 @@ test "public types remain constructible" {
     _ = action;
     _ = resolve_mode;
 }
+
+pub const ReviewOrigin = enum {
+    root,
+    subagent,
+    codemode,
+};
+
+pub const ReviewTurnContext = struct {
+    observer: ?*@import("../agent/runtime/observation.zig").Observer = null,
+    model: []const u8 = "",
+    pending_assistant: ChatMessage = .{ .role = .assistant },
+    target_call_id: []const u8 = "",
+    origin: ReviewOrigin = .root,
+    review_attempt_available: bool = true,
+    credential: CredentialLease = .{ .direct = .{} },
+    trusted_root_context: []const u8 = "",
+    current_turn_untrusted_messages: []const ChatMessage = &.{},
+};

@@ -329,26 +329,6 @@ test "help menu places descriptions after the widest matching command" {
     try std.testing.expect(std.mem.findScalar(u8, narrow.items, '\n') == null);
 }
 
-test "help menu keeps a four column gutter after command names" {
-    const alloc = std.testing.allocator;
-    const long_specs = [_]command_specs.SlashSpec{
-        .{ .kind = .permissions, .command = "/permissions", .help_entry = "/permissions [ask|auto|remember|revoke|full-access|reset]", .completion_description = "choose permission behavior", .presentation_category = .security },
-    };
-    const projection: render_input.HelpMenuProjection = .{
-        .active = true,
-        .registry = .{ .commands = long_specs[0..] },
-    };
-    const rows = menuRowCount(projection, 160, 12);
-    var item = try composeHelpMenuRow(alloc, projection, 2, 160, rows);
-    defer item.deinit(alloc);
-
-    const description_start = std.mem.find(u8, item.items, "choose permission behavior").?;
-    const description_col = display_width.visibleWidthIgnoringAnsi(item.items[0..description_start]);
-    try std.testing.expectEqual(@as(usize, 18), description_col);
-    try std.testing.expect(std.mem.find(u8, item.items[0..description_start], "…") == null);
-    try std.testing.expect(std.mem.find(u8, item.items, "[ask") == null);
-}
-
 test "help menu search keeps headings non-selectable and reports empty results" {
     const alloc = std.testing.allocator;
     const projection: render_input.HelpMenuProjection = .{

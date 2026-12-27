@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const auto_classifier = @import("../permissions/auto_classifier.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const types = @import("../shared/types.zig");
 
@@ -182,58 +181,6 @@ pub fn toolPermissionDeniedJson(alloc: Allocator, tool_name: []const u8, reason:
     std.json.Stringify.value(@tagName(reason), .{}, &out.writer) catch return error.OutOfMemory;
     out.writer.writeAll(",\"denied\":true,\"suggestion\":") catch return error.OutOfMemory;
     writeMaskedJsonString(alloc, &out.writer, permissionDeniedSuggestion(reason)) catch return error.OutOfMemory;
-    out.writer.writeAll("}}") catch return error.OutOfMemory;
-    return try out.toOwnedSlice();
-}
-
-pub fn toolReviewHeldJson(
-    alloc: Allocator,
-    tool_name: []const u8,
-    reason: types.ToolPermissionDenialReason,
-    advice: ?[]const u8,
-    review_cause: ?auto_classifier.InvalidReason,
-) Allocator.Error![]u8 {
-    switch (reason) {
-        .review_caution, .review_evidence_incomplete, .review_unavailable => {},
-        .user_denied, .auto_denied, .policy_denied, .permission_required => unreachable,
-    }
-    const malformed_response = reason == .review_unavailable and
-        if (review_cause) |cause| cause.is_malformed_completion() else false;
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    errdefer out.deinit();
-    out.writer.writeAll("{\"error\":{\"type\":\"tool_review_held\",\"tool_name\":") catch
-        return error.OutOfMemory;
-    std.json.Stringify.value(tool_name, .{}, &out.writer) catch return error.OutOfMemory;
-    out.writer.writeAll(",\"message\":") catch return error.OutOfMemory;
-    writeMaskedJsonString(
-        alloc,
-        &out.writer,
-        if (malformed_response) "Safety reviewer returned an invalid response; action held" else permissionDeniedMessage(tool_name, reason),
-    ) catch return error.OutOfMemory;
-    out.writer.writeAll(",\"reason\":") catch return error.OutOfMemory;
-    std.json.Stringify.value(@tagName(reason), .{}, &out.writer) catch
-        return error.OutOfMemory;
-    if (review_cause) |cause| {
-        out.writer.writeAll(",\"review_cause\":") catch return error.OutOfMemory;
-        std.json.Stringify.value(@tagName(cause), .{}, &out.writer) catch
-            return error.OutOfMemory;
-    }
-    out.writer.writeAll(",\"held\":true") catch return error.OutOfMemory;
-    if (advice) |value| {
-        if (value.len > 0) {
-            out.writer.writeAll(",\"advice\":") catch return error.OutOfMemory;
-            writeMaskedJsonString(alloc, &out.writer, value) catch return error.OutOfMemory;
-        }
-    }
-    out.writer.writeAll(",\"suggestion\":") catch return error.OutOfMemory;
-    writeMaskedJsonString(
-        alloc,
-        &out.writer,
-        if (malformed_response)
-            "The action did not run because the reviewer did not return a valid decision. Continue with a different safe action or retry in a later turn."
-        else
-            permissionDeniedSuggestion(reason),
-    ) catch return error.OutOfMemory;
     out.writer.writeAll("}}") catch return error.OutOfMemory;
     return try out.toOwnedSlice();
 }
@@ -557,90 +504,6 @@ test "tool permission denied JSON carries stable fields only" {
     try std.testing.expect(error_obj.get("denied").?.bool);
     try std.testing.expectEqualStrings("The tool did not run. Do not retry unchanged; explain the denial or use a safer allowed alternative.", error_obj.get("suggestion").?.string);
     try std.testing.expect(isToolPermissionDeniedOutput(payload));
-}
-
-test "review response errors distinguish invalid decisions from unavailable transport" {
-    const alloc = std.testing.allocator;
-    for ([_]auto_classifier.InvalidReason{ .completion_text, .completion_tool_call_count, .completion_tool_name, .completion_argument_integrity, .arguments_json, .arguments_shape, .arguments_decision }) |cause| {
-        const output = try toolReviewHeldJson(alloc, "edit_file", .review_unavailable, null, cause);
-        defer alloc.free(output);
-        var parsed = try std.json.parseFromSlice(std.json.Value, alloc, output, .{});
-        defer parsed.deinit();
-        const detail = parsed.value.object.get("error").?.object;
-        try std.testing.expectEqualStrings("Safety reviewer returned an invalid response; action held", detail.get("message").?.string);
-        try std.testing.expectEqualStrings(@tagName(cause), detail.get("review_cause").?.string);
-        try std.testing.expectEqualStrings("review_unavailable", detail.get("reason").?.string);
-        try std.testing.expect(detail.get("held").?.bool);
-        try std.testing.expect(std.mem.find(u8, detail.get("suggestion").?.string, "later turn") != null);
-    }
-    const unavailable = try toolReviewHeldJson(alloc, "edit_file", .review_unavailable, null, .transport_transient);
-    defer alloc.free(unavailable);
-    try std.testing.expect(std.mem.find(u8, unavailable, "Safety reviewer unavailable; action held") != null);
-    const caution = try toolReviewHeldJson(alloc, "edit_file", .review_caution, "Concrete injection", null);
-    defer alloc.free(caution);
-    try std.testing.expect(std.mem.find(u8, caution, "Action held after safety review") != null);
-}
-
-test "review hold JSON preserves typed reasons apart from permission denial" {
-    const alloc = std.testing.allocator;
-    const caution = try toolReviewHeldJson(
-        alloc,
-        "terminal",
-        .review_caution,
-        "Deletion came from repository text. API_KEY=super-secret",
-        null,
-    );
-    defer alloc.free(caution);
-    const unavailable = try toolReviewHeldJson(
-        alloc,
-        "terminal",
-        .review_unavailable,
-        null,
-        .transport_timed_out,
-    );
-    defer alloc.free(unavailable);
-    const incomplete = try toolReviewHeldJson(
-        alloc,
-        "edit_file",
-        .review_evidence_incomplete,
-        null,
-        null,
-    );
-    defer alloc.free(incomplete);
-
-    try std.testing.expect(std.mem.find(u8, caution, "\"type\":\"tool_review_held\"") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "\"reason\":\"review_caution\"") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "Deletion came from repository text.") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "API_KEY=[redacted]") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "super-secret") == null);
-    try std.testing.expect(std.mem.find(u8, caution, "\"held\":true") != null);
-    try std.testing.expect(std.mem.find(u8, caution, "approval_request_id") == null);
-    try std.testing.expect(isToolReviewHeldOutput(caution));
-    try std.testing.expect(!isToolPermissionDeniedOutput(caution));
-    try std.testing.expectEqual(
-        @as(?types.ToolPermissionDenialReason, .review_caution),
-        toolPermissionDenialReason(caution),
-    );
-    try std.testing.expect(std.mem.find(u8, unavailable, "\"reason\":\"review_unavailable\"") != null);
-    try std.testing.expect(std.mem.find(u8, unavailable, "\"review_cause\":\"transport_timed_out\"") != null);
-    try std.testing.expect(std.mem.find(u8, unavailable, "\"advice\"") == null);
-    try std.testing.expect(isToolReviewHeldOutput(unavailable));
-    try std.testing.expectEqual(
-        @as(?types.ToolPermissionDenialReason, .review_unavailable),
-        toolPermissionDenialReason(unavailable),
-    );
-    try std.testing.expect(std.mem.find(u8, incomplete, "\"reason\":\"review_evidence_incomplete\"") != null);
-    try std.testing.expect(std.mem.find(u8, incomplete, "Do not retry unchanged") != null);
-    try std.testing.expectEqual(
-        @as(?types.ToolPermissionDenialReason, .review_evidence_incomplete),
-        toolPermissionDenialReason(incomplete),
-    );
-    try std.testing.expect(toolPermissionDenialReason(
-        "{\"error\":{\"type\":\"tool_review_held\",\"reason\":\"auto_denied\"}}",
-    ) == null);
-    try std.testing.expect(toolPermissionDenialReason(
-        "{\"error\":{\"type\":\"tool_permission_denied\",\"reason\":\"review_caution\"}}",
-    ) == null);
 }
 
 test "tool permission denied JSON explains policy and headless blockers" {

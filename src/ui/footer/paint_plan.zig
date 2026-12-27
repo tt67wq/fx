@@ -1358,7 +1358,7 @@ test "transcript viewer footer keeps navigation blank row and aligns main status
         &frame,
         frame_plan.paint.footer.hint,
         shell.layout.cols,
-        "ask · gpt-5.1",
+        "full access · gpt-5.1",
     );
     try std.testing.expect(!frame.cursor_visible);
 

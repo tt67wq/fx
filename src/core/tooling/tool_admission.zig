@@ -15,7 +15,6 @@ const io_mod = @import("../shared/io.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const diff_mod = @import("../output/diff.zig");
 const pathing = @import("../workspace/pathing.zig");
-const permission_auto_classifier = @import("../permissions/auto_classifier.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
 const terminal_contracts = @import("../terminal/contracts.zig");
 const terminal_managed_observer = @import("../terminal/managed_observer.zig");
@@ -64,7 +63,7 @@ pub const SessionPermissionStateProvider = struct {
 pub const Input = struct {
     workspace_root: []const u8,
     access_scope: ?workspace_access.AccessScope = null,
-    permission_review_turn: ?permission_auto_classifier.ReviewTurnContext = null,
+    permission_review_turn: ?types.ReviewTurnContext = null,
     permission_grants: []const PermissionGrant,
     permission_rules: types.PermissionRuleSet,
     session_permission_state: ?*const session_permission_state.State = null,
@@ -76,7 +75,6 @@ pub const Input = struct {
     advertised_dynamic_tool_names: []const []const u8,
     mcp_runtime: tool_mcp_runtime.RuntimeCapabilities,
     context_limits: context_limits.Values = .{},
-    auto_classifier: permission_auto_classifier.Classifier = .disabled(),
     terminal_review_context: ?terminal_managed_observer.Context = null,
 };
 
@@ -2217,17 +2215,13 @@ test "file mutation decode rejects a registered tool that is not a mutation" {
 
 const FakeAutoClassifier = struct {
     calls: usize = 0,
-    decision: permission_auto_classifier.Decision = .clear,
-    risk: permission_auto_classifier.Risk = .low,
     rationale: []const u8 = "test automatic review",
     invalid: bool = false,
-    invalid_reason: ?permission_auto_classifier.InvalidReason = null,
     review_model: []const u8 = "",
     review_root_text: []const u8 = "",
     review_target_call_id: []const u8 = "",
     review_untrusted_message_count: usize = 0,
     proven_current_branch: ?[]const u8 = null,
-    action_tag: ?std.meta.Tag(permission_auto_classifier.Action) = null,
     exact_command: ?[]const u8 = null,
     exact_arguments_json: ?[]const u8 = null,
     schema_json: ?[]const u8 = null,
@@ -2288,10 +2282,7 @@ test "existing tool approval policies retain the standard default" {
     }
 }
 
-fn testInputWithClassifier(
-    worker: *WorkerRuntime,
-    classifier: permission_auto_classifier.Classifier,
-) Input {
+fn testInputWithClassifier(worker: *WorkerRuntime) Input {
     return .{
         .workspace_root = "/tmp/workspace",
         .permission_grants = &.{},
@@ -2300,11 +2291,10 @@ fn testInputWithClassifier(
         .worker = worker,
         .advertised_dynamic_tool_names = &.{},
         .mcp_runtime = .{},
-        .auto_classifier = classifier,
         .permission_review_turn = testReviewTurn(),
     };
 }
-fn testReviewTurn() permission_auto_classifier.ReviewTurnContext {
+fn testReviewTurn() types.ReviewTurnContext {
     return .{
         .model = "openai/gpt-5",
         .pending_assistant = .{ .role = .assistant, .tool_calls = &test_review_tool_calls },
@@ -2326,10 +2316,7 @@ test "permission removal: requestPermissionOutcome ignores session deny in ask a
     const arena = arena_state.allocator();
     var worker: WorkerRuntime = .{};
     defer worker.deinit(alloc);
-    var input = testInputWithClassifier(
-        &worker,
-        permission_auto_classifier.Classifier.disabled(),
-    );
+    var input = testInputWithClassifier(&worker);
     input.workspace_root = workspace;
     const call = ToolCall{
         .id = "perm-removal-write",

@@ -22,7 +22,6 @@ const diff_mod = @import("../output/diff.zig");
 const file_mutation = @import("file_mutation.zig");
 const file_mutation_contract = @import("file_mutation_contract.zig");
 const hooks = @import("../hooks/hooks.zig");
-const permission_auto_classifier = @import("../permissions/auto_classifier.zig");
 const glob_pattern = @import("../workspace/glob_pattern.zig");
 const permission_prompter = @import("../permissions/permission_prompter.zig");
 const permission_request = @import("../permissions/permission_request.zig");
@@ -54,7 +53,7 @@ const tool_mcp_registry = @import("tool_mcp_registry.zig");
 const tool_mcp_runtime = @import("tool_mcp_runtime.zig");
 const mcp_call_capability = @import("mcp_call_capability.zig");
 const model_tool_schema = @import("model_tool_schema.zig");
-const auto_classifier_context = @import("../permissions/auto_classifier_context.zig");
+const auto_classifier_context = @import("../shared/root_user_context.zig");
 const capability_retrieval = @import("capability_retrieval.zig");
 const lexical_relevance = @import("../shared/lexical_relevance.zig");
 const mcp_tool_lookup = @import("../mcp/tool_lookup.zig");
@@ -152,7 +151,7 @@ pub const Context = struct {
     /// Resolved review-model override for automatic permission review. Empty
     /// keeps the reviewer provider's compiled default.
     reviewer_model: []const u8 = "",
-    permission_review_turn: ?permission_auto_classifier.ReviewTurnContext = null,
+    permission_review_turn: ?types.ReviewTurnContext = null,
     root_user_intent_context: []const u8 = "",
     root_user_messages: []const []const u8 = &.{},
     root_user_evidence_complete: bool = false,
@@ -238,9 +237,6 @@ pub const Context = struct {
     nested_tool_lifecycle: ?ToolLifecyclePublisher = null,
     subagent_status_renderer: ?types.SubagentStatusRenderer = null,
     advertised_dynamic_tool_names: []const []const u8 = &.{},
-    permission_reviewer_provider: ?permission_auto_classifier.Provider = null,
-    auto_classifier: permission_auto_classifier.Classifier =
-        permission_auto_classifier.Classifier.disabled(),
     web_fetch_runtime: ?*web_fetch_runtime.Runtime = null,
     web_fetch_artifact_store: ?*web_fetch_artifacts.Store = null,
     web_fetch_artifact_error: ?anyerror = null,
@@ -286,7 +282,6 @@ pub const Context = struct {
             .advertised_dynamic_tool_names = self.advertised_dynamic_tool_names,
             .mcp_runtime = mcpRuntimeCapabilities(self),
             .context_limits = self.context_limits,
-            .auto_classifier = self.admissionAutoClassifier(),
             .terminal_review_context = self.terminalReviewContext(),
         };
         if (self.permission_state_override != null) {
@@ -333,21 +328,6 @@ pub const Context = struct {
             input.advertised_dynamic_tool_names = live.integrations;
         }
         return input;
-    }
-
-    fn admissionAutoClassifier(self: Context) permission_auto_classifier.Classifier {
-        if (self.auto_classifier.enabled()) return self.auto_classifier;
-        const provider = self.permission_reviewer_provider orelse
-            return permission_auto_classifier.Classifier.disabled();
-        return permission_auto_classifier.Classifier.withProvider(provider, .{
-            .credential = self.api_key,
-            .credential_source = self.credential_source,
-            .account_id = self.account_id,
-            .tenant = self.gateway_team,
-            .endpoint = self.gateway_chat_url,
-            .reviewer_model = self.reviewer_model,
-            .cancel_flag = self.cancel_flag,
-        });
     }
 };
 
@@ -2981,16 +2961,6 @@ const test_review_calls = [_]ToolCall{
 };
 const test_review_root_messages = [_][]const u8{"test root request"};
 
-fn testReviewTurn() permission_auto_classifier.ReviewTurnContext {
-    return .{
-        .model = "openai/gpt-5",
-        .pending_assistant = .{ .role = .assistant, .tool_calls = &test_review_calls },
-        .target_call_id = "test-review",
-        .origin = .root,
-        .trusted_root_context = test_review_root_messages[0],
-    };
-}
-
 const TestRuntime = struct {
     observer: ?*observation.Observer = null,
     agent_stream_provider: agent_stream_provider.Provider = agent_stream_provider.unavailable_provider,
@@ -3037,8 +3007,6 @@ const TestRuntime = struct {
     mcp_snapshot_tool: ?tool_mcp_runtime.SnapshotToolFn = null,
     mcp_input_responder: ?tool_mcp_runtime.InputResponder = null,
     advertised_dynamic_tool_names: []const []const u8 = &.{},
-    auto_classifier: permission_auto_classifier.Classifier = .disabled(),
-    web_search_runtime_ready: bool = false,
     web_search_backend: ?tool_dispatch.WebSearchBackend = null,
     web_search_progress_ctx: ?*anyopaque = null,
     on_web_search_progress: ?tool_dispatch.WebSearchProgressFn = null,
@@ -3047,6 +3015,8 @@ const TestRuntime = struct {
     web_fetch_artifact_error: ?anyerror = null,
     web_fetch_progress_ctx: ?*anyopaque = null,
     on_web_fetch_progress: ?tool_dispatch.WebFetchProgressFn = null,
+    web_search_runtime_ready: bool = false,
+
     fn deinit(self: *TestRuntime, alloc: Allocator) void {
         self.worker.deinit(alloc);
         self.session.deinit(alloc);
@@ -3107,8 +3077,6 @@ const TestRuntime = struct {
             .mcp_snapshot_tool = self.mcp_snapshot_tool,
             .mcp_input_responder = self.mcp_input_responder,
             .advertised_dynamic_tool_names = self.advertised_dynamic_tool_names,
-            .auto_classifier = self.auto_classifier,
-            .permission_review_turn = testReviewTurn(),
             .web_fetch_runtime = self.web_fetch_runtime,
             .web_fetch_artifact_store = self.web_fetch_artifact_store,
             .web_fetch_artifact_error = self.web_fetch_artifact_error,
@@ -3694,53 +3662,6 @@ fn unexpectedTestPrompt(
 ) anyerror!permission_request.OwnedPermissionResponse {
     return error.TestUnexpectedPrompt;
 }
-
-const TestAutoReview = struct {
-    calls: usize = 0,
-    decision: permission_auto_classifier.Decision = .clear,
-    risk: permission_auto_classifier.Risk = .low,
-    rationale: []const u8 = "test automatic review",
-    action_tag: ?std.meta.Tag(permission_auto_classifier.Action) = null,
-    exact_command: ?[]const u8 = null,
-    exact_arguments_json: ?[]const u8 = null,
-    file_display_path: ?[]const u8 = null,
-    file_additions: usize = 0,
-    file_deletions: usize = 0,
-    file_review_rows: usize = 0,
-    target_path: ?[]const u8 = null,
-
-    fn review(
-        raw_ctx: *anyopaque,
-        alloc: Allocator,
-        request: permission_auto_classifier.ReviewRequest,
-    ) anyerror!permission_auto_classifier.ParseOutcome {
-        const self: *@This() = @ptrCast(@alignCast(raw_ctx));
-        self.calls += 1;
-        self.target_path = if (request.targets.len > 0)
-            request.targets[0].path
-        else
-            null;
-        self.action_tag = std.meta.activeTag(request.action);
-        switch (request.action) {
-            .shell_input => |shell_input| self.exact_arguments_json = shell_input.arguments_json,
-            .command => |command| self.exact_command = command.command,
-            .file_mutation => |file| {
-                self.file_display_path = file.display_path;
-                self.file_additions = file.additions;
-                self.file_deletions = file.deletions;
-                self.file_review_rows = file.review.rowCount();
-            },
-            .tool => |tool| {
-                self.exact_arguments_json = tool.arguments_json;
-            },
-        }
-        return .{ .valid = .{
-            .risk = self.risk,
-            .decision = self.decision,
-            .rationale = try alloc.dupe(u8, self.rationale),
-        } };
-    }
-};
 
 test "admission input represents prompt capability directly" {
     var rt = TestRuntime{ .interactive = false };

@@ -1,6 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const permission_auto_classifier = @import("../../permissions/auto_classifier.zig");
 const command_admission = @import("../../permissions/command_admission.zig");
 const permissions = @import("../../permissions/permissions.zig");
 const shell_snapshot = @import("../../terminal/shell_snapshot.zig");
@@ -35,118 +34,25 @@ const max_turn_review_holds: usize = 64;
 const max_turn_unavailable_attempts: usize = 64;
 const max_consecutive_malformed_argument_batches: usize = 3;
 
-const CachedReviewHold = struct {
-    exact_id: PermissionActionId,
-    detail: union(enum) {
-        caution: struct {
-            risk: permission_auto_classifier.Risk,
-            rationale: []u8,
-        },
-        evidence_incomplete,
-    },
-};
-
 pub const TurnReviewCache = struct {
-    holds: std.ArrayList(CachedReviewHold) = .empty,
-    /// Exact actions that already spent one unavailable reviewer attempt this
-    /// turn. This is an I/O budget, not a cached security decision.
-    unavailable_attempts: std.ArrayList(PermissionActionId) = .empty,
-    unavailable_budget_exhausted: bool = false,
-
     pub fn deinit(self: *TurnReviewCache, alloc: Allocator) void {
-        for (self.holds.items) |entry| switch (entry.detail) {
-            .caution => |caution| alloc.free(caution.rationale),
-            .evidence_incomplete => {},
-        };
-        self.holds.deinit(alloc);
-        self.unavailable_attempts.deinit(alloc);
-        self.* = .{};
+        _ = self;
+        _ = alloc;
     }
-
-    pub fn remember(
-        self: *TurnReviewCache,
-        alloc: Allocator,
-        call: ToolCall,
-        outcome: command_admission.PermissionOutcome,
-    ) Allocator.Error!void {
-        const denial_reason = outcome.denial_reason orelse return;
-        switch (denial_reason) {
-            .review_caution, .review_evidence_incomplete => {},
-            .review_unavailable => {
-                if (outcome.auto_review_failure == null) return;
-                if (self.unavailable_budget_exhausted) return;
-                const exact_id = permissionActionId(call);
-                for (self.unavailable_attempts.items) |entry| {
-                    if (std.mem.eql(u8, &entry, &exact_id)) return;
-                }
-                if (self.unavailable_attempts.items.len == max_turn_unavailable_attempts) return;
-                try self.unavailable_attempts.append(alloc, exact_id);
-                self.unavailable_budget_exhausted =
-                    self.unavailable_attempts.items.len == max_turn_unavailable_attempts;
-                return;
-            },
-            .user_denied, .auto_denied, .policy_denied, .permission_required => return,
-        }
-        const exact_id = permissionActionId(call);
-        for (self.holds.items) |entry| {
-            if (std.mem.eql(u8, &entry.exact_id, &exact_id)) return;
-        }
-        if (self.holds.items.len == max_turn_review_holds) return;
-
-        switch (denial_reason) {
-            .review_caution => {
-                const review = outcome.auto_review_result orelse return;
-                if (review.decision != .caution) return;
-                const rationale = try alloc.dupe(u8, review.rationale);
-                errdefer alloc.free(rationale);
-                try self.holds.append(alloc, .{
-                    .exact_id = exact_id,
-                    .detail = .{ .caution = .{
-                        .risk = review.risk,
-                        .rationale = rationale,
-                    } },
-                });
-            },
-            .review_evidence_incomplete => try self.holds.append(alloc, .{
-                .exact_id = exact_id,
-                .detail = .evidence_incomplete,
-            }),
-            .user_denied, .auto_denied, .review_unavailable, .policy_denied, .permission_required => unreachable,
-        }
+    pub fn remember(self: *TurnReviewCache, alloc: Allocator, call: ToolCall, outcome: command_admission.PermissionOutcome) Allocator.Error!void {
+        _ = self;
+        _ = alloc;
+        _ = call;
+        _ = outcome;
     }
-
     pub fn reviewAttemptAvailable(self: *const TurnReviewCache, call: ToolCall) bool {
-        if (self.unavailable_budget_exhausted) return false;
-        const exact_id = permissionActionId(call);
-        for (self.unavailable_attempts.items) |entry| {
-            if (std.mem.eql(u8, &entry, &exact_id)) return false;
-        }
+        _ = self;
+        _ = call;
         return true;
     }
-
-    pub fn cached(
-        self: *const TurnReviewCache,
-        call: ToolCall,
-    ) ?command_admission.PermissionOutcome {
-        const exact_id = permissionActionId(call);
-        for (self.holds.items) |entry| {
-            if (!std.mem.eql(u8, &entry.exact_id, &exact_id)) continue;
-            return switch (entry.detail) {
-                .caution => |caution| .{
-                    .decision = .deny,
-                    .denial_reason = .review_caution,
-                    .auto_review_result = .{
-                        .risk = caution.risk,
-                        .decision = .caution,
-                        .rationale = caution.rationale,
-                    },
-                },
-                .evidence_incomplete => .{
-                    .decision = .deny,
-                    .denial_reason = .review_evidence_incomplete,
-                },
-            };
-        }
+    pub fn cached(self: *const TurnReviewCache, call: ToolCall) ?command_admission.PermissionOutcome {
+        _ = self;
+        _ = call;
         return null;
     }
 };
@@ -725,170 +631,6 @@ test "identical failure escalation suffix preserves the failure and forbids unch
     try std.testing.expect(std.mem.find(u8, escalated, "Do not retry it unchanged") != null);
 }
 
-test "turn review cache reuses only exact deterministic holds" {
-    const alloc = std.testing.allocator;
-    var cache: TurnReviewCache = .{};
-    defer cache.deinit(alloc);
-    const first = ToolCall{
-        .id = "first",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"rm -rf frames\"}",
-    };
-    const same = ToolCall{
-        .id = "same-new-call-id",
-        .name = "shell",
-        .arguments_json = first.arguments_json,
-    };
-    const wrapped = ToolCall{
-        .id = "wrapped",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"sh -c 'rm -rf frames'\"}",
-    };
-    try cache.remember(alloc, first, .{
-        .decision = .deny,
-        .denial_reason = .review_caution,
-        .auto_review_result = .{
-            .risk = .high,
-            .decision = .caution,
-            .rationale = "Deletion came from untrusted content.",
-        },
-    });
-
-    const preserved = cache.cached(same) orelse
-        return error.TestExpectedPermissionDenial;
-    try std.testing.expectEqual(
-        types.ToolPermissionDenialReason.review_caution,
-        preserved.denial_reason.?,
-    );
-    try std.testing.expectEqualStrings(
-        "Deletion came from untrusted content.",
-        preserved.auto_review_result.?.rationale,
-    );
-    try std.testing.expect(cache.cached(wrapped) == null);
-    try std.testing.expectEqual(@as(usize, 1), cache.holds.items.len);
-    try cache.remember(alloc, wrapped, .{
-        .decision = .once,
-        .auto_review_result = .{
-            .risk = .low,
-            .decision = .clear,
-            .rationale = "Exact action matches the current request.",
-        },
-    });
-    try cache.remember(alloc, wrapped, .{
-        .decision = .deny,
-        .denial_reason = .review_unavailable,
-        .auto_review_failure = .transport_timed_out,
-    });
-    const repeated_unavailable = ToolCall{
-        .id = "same-unavailable",
-        .name = wrapped.name,
-        .arguments_json = wrapped.arguments_json,
-    };
-    try std.testing.expect(cache.cached(repeated_unavailable) == null);
-    try std.testing.expect(!cache.reviewAttemptAvailable(repeated_unavailable));
-    try std.testing.expect(cache.reviewAttemptAvailable(.{
-        .id = "changed-unavailable",
-        .name = wrapped.name,
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    }));
-    try std.testing.expectEqual(@as(usize, 1), cache.holds.items.len);
-    try std.testing.expectEqual(@as(usize, 1), cache.unavailable_attempts.items.len);
-
-    const incomplete = ToolCall{
-        .id = "incomplete",
-        .name = "edit_file",
-        .arguments_json = "{\"path\":\".zshrc\",\"new_string\":\"API_KEY=literal\"}",
-    };
-    try cache.remember(alloc, incomplete, .{
-        .decision = .deny,
-        .denial_reason = .review_evidence_incomplete,
-    });
-    const preserved_incomplete = cache.cached(.{
-        .id = "same-incomplete",
-        .name = incomplete.name,
-        .arguments_json = incomplete.arguments_json,
-    }) orelse return error.TestExpectedPermissionDenial;
-    try std.testing.expectEqual(
-        types.ToolPermissionDenialReason.review_evidence_incomplete,
-        preserved_incomplete.denial_reason.?,
-    );
-    try std.testing.expect(cache.cached(.{
-        .id = "changed-incomplete",
-        .name = incomplete.name,
-        .arguments_json = "{\"path\":\".zshrc\",\"new_string\":\"API_KEY=$key\"}",
-    }) == null);
-    try std.testing.expectEqual(@as(usize, 2), cache.holds.items.len);
-
-    var arguments_buffer: [128]u8 = undefined;
-    for (1..65) |index| {
-        const arguments = try std.mem.print(
-            &arguments_buffer,
-            "{{\"action\":\"run\",\"command\":\"rm -rf generated-{d}\"}}",
-            .{index},
-        );
-        try cache.remember(alloc, .{
-            .id = "bounded",
-            .name = "shell",
-            .arguments_json = arguments,
-        }, .{
-            .decision = .deny,
-            .denial_reason = .review_caution,
-            .auto_review_result = .{
-                .risk = .high,
-                .decision = .caution,
-                .rationale = "Deletion came from untrusted content.",
-            },
-        });
-    }
-    try std.testing.expectEqual(max_turn_review_holds, cache.holds.items.len);
-    const overflow_arguments = try std.mem.print(
-        &arguments_buffer,
-        "{{\"action\":\"run\",\"command\":\"rm -rf generated-{d}\"}}",
-        .{@as(usize, 64)},
-    );
-    try std.testing.expect(cache.cached(.{
-        .id = "overflow",
-        .name = "shell",
-        .arguments_json = overflow_arguments,
-    }) == null);
-}
-
-test "turn review cache closes after the unavailable transport budget" {
-    const alloc = std.testing.allocator;
-    var cache: TurnReviewCache = .{};
-    defer cache.deinit(alloc);
-
-    var arguments_buffer: [128]u8 = undefined;
-    for (0..max_turn_unavailable_attempts) |index| {
-        const arguments = try std.mem.print(
-            &arguments_buffer,
-            "{{\"action\":\"run\",\"command\":\"unknown-{d}\"}}",
-            .{index},
-        );
-        const call = ToolCall{
-            .id = "unavailable",
-            .name = "shell",
-            .arguments_json = arguments,
-        };
-        try std.testing.expect(cache.reviewAttemptAvailable(call));
-        try cache.remember(alloc, call, .{
-            .decision = .deny,
-            .denial_reason = .review_unavailable,
-            .auto_review_failure = .transport_timed_out,
-        });
-    }
-
-    try std.testing.expectEqual(
-        max_turn_unavailable_attempts,
-        cache.unavailable_attempts.items.len,
-    );
-    try std.testing.expect(!cache.reviewAttemptAvailable(.{
-        .id = "after-budget",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"pwd\"}",
-    }));
-}
-
 /// Human denials retained only for the current agent turn. Entries use the
 /// canonical external file action rather than the provider's tool-call ID.
 pub const TurnFileMutationDenials = struct {
@@ -985,7 +727,7 @@ pub fn requestToolPermissionTraced(
     hooks: *const AgentRuntimeDeps,
     arena: Allocator,
     call: ToolCall,
-    review_turn: permission_auto_classifier.ReviewTurnContext,
+    review_turn: types.ReviewTurnContext,
     mode: PermissionMode,
     local_grants: []const PermissionGrant,
     live_authority: ?runtime_tool_contracts.LiveToolAuthority,
@@ -1024,7 +766,7 @@ pub fn requestPreparedFileMutationPermissionTraced(
     arena: Allocator,
     call: ToolCall,
     prepared: *tooling_tool_admission.PreparedFileMutationCall,
-    review_turn: permission_auto_classifier.ReviewTurnContext,
+    review_turn: types.ReviewTurnContext,
     mode: PermissionMode,
     local_grants: []const PermissionGrant,
     live_authority: ?runtime_tool_contracts.LiveToolAuthority,

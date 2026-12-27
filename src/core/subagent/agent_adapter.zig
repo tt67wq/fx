@@ -9,7 +9,6 @@ const secret = @import("../auth/secret.zig");
 const model_provider = @import("../config/model_provider.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const provider_set = @import("../gateway/provider_set.zig");
-const auto_classifier = @import("../permissions/auto_classifier.zig");
 const command_admission = @import("../permissions/command_admission.zig");
 const command_output_content = @import("../tooling/command_output_content.zig");
 const file_mutation = @import("../tooling/file_mutation.zig");
@@ -154,8 +153,6 @@ pub fn run(
     var routed_config = config;
     const provider = config.provider_set.select(admission.provider);
     routed_config.tool_context.agent_stream_provider = provider.agent_stream_or_unavailable();
-    routed_config.tool_context.permission_reviewer_provider = provider.permission_reviewer;
-    routed_config.tool_context.auto_classifier = auto_classifier.Classifier.disabled();
     if (admission.provider == .configured or !model_provider.authorizesCredential(
         admission.provider,
         config.tool_context.credential_source,
@@ -864,7 +861,7 @@ fn prepareSkillCall(raw: *anyopaque, arena: Allocator, call: types.ToolCall, loc
 fn admissionContext(
     context: *Context,
     dynamic_names: []const []const u8,
-    review: ?auto_classifier.ReviewTurnContext,
+    review: ?types.ReviewTurnContext,
 ) tool_runtime.Context {
     var tool_ctx = tool_runtime.withAdvertisedDynamicToolNames(context.toolContext(), dynamic_names);
     tool_ctx.permission_review_turn = review;
@@ -876,7 +873,7 @@ fn requestToolPermission(
     raw: *anyopaque,
     arena: Allocator,
     call: types.ToolCall,
-    review: auto_classifier.ReviewTurnContext,
+    review: types.ReviewTurnContext,
     mode: types.PermissionMode,
     grants: []const types.PermissionGrant,
     live: ?agent_runtime.LiveToolAuthority,
@@ -912,7 +909,7 @@ fn requestPreparedFileMutationPermission(
     arena: Allocator,
     call: types.ToolCall,
     prepared: *tool_admission.PreparedFileMutationCall,
-    review: auto_classifier.ReviewTurnContext,
+    review: types.ReviewTurnContext,
     mode: types.PermissionMode,
     grants: []const types.PermissionGrant,
     live: ?agent_runtime.LiveToolAuthority,

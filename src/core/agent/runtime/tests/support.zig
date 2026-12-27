@@ -2,7 +2,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const agent_stream_provider = @import("../../stream_provider.zig");
 const command_admission = @import("../../../permissions/command_admission.zig");
-const permission_auto_classifier = @import("../../../permissions/auto_classifier.zig");
 const types = @import("../../../shared/types.zig");
 const cache_warmer = @import("../cache_warmer.zig");
 const permissions = @import("../../../permissions/permissions.zig");
@@ -415,7 +414,7 @@ pub const PermissionRequestOverride = struct {
         *anyopaque,
         Allocator,
         ToolCall,
-        permission_auto_classifier.ReviewTurnContext,
+        types.ReviewTurnContext,
         PermissionMode,
         []const PermissionGrant,
         ?runtime_tool_contracts.LiveToolAuthority,
@@ -434,7 +433,7 @@ pub const ToolExecutionOverride = struct {
 
 fn captureReviewAuthority(
     alloc: Allocator,
-    review_turn: permission_auto_classifier.ReviewTurnContext,
+    review_turn: types.ReviewTurnContext,
 ) ![]u8 {
     var captured: std.ArrayList(u8) = .empty;
     errdefer captured.deinit(alloc);
@@ -475,7 +474,7 @@ pub const FakeAgentRuntimeDeps = struct {
     permission_user_intent_contexts: std.ArrayList([]u8) = .empty,
     permission_review_models: std.ArrayList([]u8) = .empty,
     permission_review_target_call_ids: std.ArrayList([]u8) = .empty,
-    permission_review_origins: std.ArrayList(permission_auto_classifier.ReviewOrigin) = .empty,
+    permission_review_origins: std.ArrayList(types.ReviewOrigin) = .empty,
     permission_review_root_authority_counts: std.ArrayList(usize) = .empty,
     permission_review_feedback_counts: std.ArrayList(usize) = .empty,
     permission_review_pending_call_counts: std.ArrayList(usize) = .empty,
@@ -508,7 +507,6 @@ pub const FakeAgentRuntimeDeps = struct {
     last_live_authority_grant_count: usize = 0,
     last_frozen_file_grants: std.ArrayList(PermissionGrant) = .empty,
     permission_decisions: []const ToolPermissionDecision = &.{},
-    permission_auto_review_results: []const ?permission_auto_classifier.Result = &.{},
     permission_denial_reasons: []const types.ToolPermissionDenialReason = &.{},
     permission_feedback: []const []const u8 = &.{},
     permission_errors: []const ?anyerror = &.{},
@@ -1080,25 +1078,11 @@ pub const FakeAgentRuntimeDeps = struct {
         return null;
     }
 
-    fn scriptedAutoReview(
-        arena: Allocator,
-        results: []const ?permission_auto_classifier.Result,
-        index: usize,
-    ) !?permission_auto_classifier.Result {
-        if (index >= results.len) return null;
-        const result = results[index] orelse return null;
-        return permission_auto_classifier.Result{
-            .risk = result.risk,
-            .decision = result.decision,
-            .rationale = try arena.dupe(u8, result.rationale),
-        };
-    }
-
     fn requestPermission(
         raw: *anyopaque,
         arena: Allocator,
         call: ToolCall,
-        review_turn: permission_auto_classifier.ReviewTurnContext,
+        review_turn: types.ReviewTurnContext,
         permission_mode: PermissionMode,
         local_grants: []const PermissionGrant,
         live_authority: ?runtime_tool_contracts.LiveToolAuthority,
@@ -1176,11 +1160,6 @@ pub const FakeAgentRuntimeDeps = struct {
             self.permission_denial_reasons[permission_index]
         else
             null;
-        const auto_review_result = try scriptedAutoReview(
-            arena,
-            self.permission_auto_review_results,
-            permission_index,
-        );
         self.permission_index += 1;
         if (self.permission_wait_index == permission_index) {
             if (self.permission_waiting) |waiting| waiting.store(true, .seq_cst);
@@ -1237,7 +1216,6 @@ pub const FakeAgentRuntimeDeps = struct {
                 .none,
             .denial_reason = denial_reason,
             .feedback = if (feedback.len == 0) null else try arena.dupe(u8, feedback),
-            .auto_review_result = auto_review_result,
         };
     }
 
