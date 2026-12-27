@@ -1953,7 +1953,7 @@ const App = struct {
         return duped;
     }
 
-    /// The codemode script engine (default js), read from merged profile
+    /// The codemode script engine (lua, fixed), read from merged profile
     /// settings and cached like the codemode gate.
     pub fn codemodeEngine(self: *const App) tool_runtime.CodemodeEngine {
         if (self.codemode_engine_gate) |engine| return engine;
