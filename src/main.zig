@@ -101,9 +101,6 @@ const native_host = @import("core/hosts/native.zig");
 const debug_trace = @import("core/shared/debug_trace.zig");
 const display_width = @import("core/shared/display_width.zig");
 const file_index_mod = @import("core/workspace/file_index.zig");
-const mcp_host = @import("core/shared/mcp_stub.zig").ns_host;
-const mcp_model_catalog = @import("core/shared/mcp_stub.zig").ns_model_catalog;
-const mcp_access_policy = @import("core/shared/mcp_stub.zig").ns_access_policy;
 const skill_commands = @import("core/skills/skill_commands.zig");
 const skill_runtime = @import("core/skills/skill_runtime.zig");
 const cli_surface = @import("core/cli/cli_surface.zig");
@@ -692,7 +689,6 @@ const App = struct {
             default_max_agent_steps,
             handle_sigwinch,
             .{
-                .load_mcp_host = mcp_host.noLoadHost,
                 .skill_root_policy = builtin_skills.root_policy,
                 .terminal_title = app.terminalTitle(),
             },
@@ -1800,9 +1796,6 @@ const App = struct {
         return agent.session.hasContextToCompact();
     }
 
-    fn refreshMcpHostFromFiles(self: *App, agent: *agents.Agent) bool {
-        return self.mcp.refreshHost(self.alloc, io_mod.homeDir(), self.workspace_root, self.toolRegistry(agent), .files);
-    }
 
     fn effectiveToolSet(self: *const App, agent: *const agents.Agent) tool_set_contract.ToolSet {
         if (comptime host_profile.tools) {
@@ -3942,20 +3935,6 @@ fn needsEarlyThreadedIo(args: []const [:0]const u8) bool {
     const effective_args = cli_surface.argsAfterGlobalLaunchArgs(args);
     if (effective_args.len == 0) return false;
     const command = effective_args[0];
-    if (std.mem.eql(u8, command, "mcp")) {
-        if (effective_args.len < 2) return false;
-        // `add` connects to a new HTTP server to sign in when it needs a login.
-        return (effective_args.len >= 3 and std.mem.eql(u8, effective_args[1], "add")) or
-            std.mem.eql(u8, effective_args[1], "auth") or
-            std.mem.eql(u8, effective_args[1], "list") or
-            std.mem.eql(u8, effective_args[1], "logout") or
-            // The MCP verbs start a host or delete a stored login.
-            std.mem.eql(u8, effective_args[1], "show") or
-            std.mem.eql(u8, effective_args[1], "login") or
-            std.mem.eql(u8, effective_args[1], "remove") or
-            std.mem.eql(u8, effective_args[1], "approve") or
-            std.mem.eql(u8, effective_args[1], "reject");
-    }
     return std.mem.eql(u8, command, "slack") or
         std.mem.eql(u8, command, "login") or
         std.mem.eql(u8, command, "logout") or
@@ -4007,25 +3986,6 @@ test "credential-reading commands use early threaded io without full entry confi
         const args = &.{command};
         try std.testing.expect(!needsFullEntryConfig(args));
         try std.testing.expect(needsEarlyThreadedIo(args));
-    }
-}
-
-test "MCP credential commands use early threaded io" {
-    try std.testing.expect(needsEarlyThreadedIo(&.{ "mcp", "add", "slack" }));
-    try std.testing.expect(needsEarlyThreadedIo(&.{ "mcp", "add", "web", "https://w.example/mcp" }));
-    try std.testing.expect(needsEarlyThreadedIo(&.{ "mcp", "add", "--no-login", "web", "https://w.example/mcp" }));
-    for ([_][:0]const u8{ "auth", "list", "logout", "show", "login", "remove", "approve", "reject" }) |operation| {
-        try std.testing.expect(needsEarlyThreadedIo(&.{
-            @as([:0]const u8, "mcp"),
-            operation,
-            @as([:0]const u8, "fixture"),
-        }));
-    }
-    for ([_][:0]const u8{ "add", "path" }) |operation| {
-        try std.testing.expect(!needsEarlyThreadedIo(&.{
-            @as([:0]const u8, "mcp"),
-            operation,
-        }));
     }
 }
 
@@ -4268,9 +4228,6 @@ fn fullEntryConfig(auth_mode: credentials.AuthMode, codemode_enabled: bool) app_
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
         .tool_set = builtin_tools.gatedToolSet(codemode_enabled),
-        .inspect_mcp_profile_config = @import("core/shared/mcp_stub.zig").ns_mcp_contract.noInspectProfile,
-        .inspect_mcp_local_config = @import("core/shared/mcp_stub.zig").ns_health.noInspectLocal,
-        .load_mcp_host = mcp_host.noLoadHost,
     };
 }
 
@@ -4304,9 +4261,6 @@ fn localEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
         .tool_set = builtin_tools.advertisement_set,
-        .inspect_mcp_profile_config = @import("core/shared/mcp_stub.zig").ns_mcp_contract.noInspectProfile,
-        .inspect_mcp_local_config = @import("core/shared/mcp_stub.zig").ns_health.noInspectLocal,
-        .load_mcp_host = mcp_host.noLoadHost,
     };
 }
 
@@ -4340,9 +4294,6 @@ fn emptyEntryConfig(auth_mode: credentials.AuthMode) app_entry_runtime.Config {
         .context_registry = default_context_registry,
         .mode_registry = builtin_modes.registry,
         .tool_set = builtin_tools.advertisement_set,
-        .inspect_mcp_profile_config = @import("core/shared/mcp_stub.zig").ns_mcp_contract.noInspectProfile,
-        .inspect_mcp_local_config = @import("core/shared/mcp_stub.zig").ns_health.noInspectLocal,
-        .load_mcp_host = mcp_host.noLoadHost,
     };
 }
 
@@ -5084,15 +5035,6 @@ test "semantic code block preserves indentation on wrapped continuation rows" {
 }
 
 test {
-    _ = @import("core/shared/mcp_stub.zig").ns_mcp;
-    _ = @import("core/shared/mcp_stub.zig").ns_runtime;
-    _ = @import("core/shared/mcp_stub.zig").ns_wire_tests;
-    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call;
-    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call_wire;
-    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call_bridge;
-    _ = @import("core/shared/mcp_stub.zig").ns_mcp_call_client;
-    _ = @import("core/shared/mcp_stub.zig").ns_verbs;
-    _ = @import("core/shared/mcp_stub.zig").ns_tool_lookup;
     _ = @import("core/recovery/recovery.zig");
     _ = @import("core/rule_updates/rule_updates.zig");
     _ = @import("core/rule_updates/sent_rules.zig");
@@ -5734,7 +5676,6 @@ test "a subagent's tools work under its admission, with no subagent host" {
             try std.testing.expect(ctx.session_grants.ptr == admission.grants.ptr);
             try std.testing.expect(ctx.permission_state_override == &admission.permission_state);
             try std.testing.expect(ctx.advertised_dynamic_tool_names.ptr == admission.integration_names.ptr);
-            try std.testing.expect(ctx.mcp_access == .disabled);
             try std.testing.expect(ctx.lifecycle_scope.kind == .subagent);
             try std.testing.expectEqualStrings("child-1", ctx.lifecycle_scope.session_id.?);
             try std.testing.expectEqual(@as(?u64, 7), ctx.lifecycle_scope.subagent_id);

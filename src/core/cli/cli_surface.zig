@@ -51,11 +51,6 @@ else
     struct {};
 const context_contract = @import("../workspace/context_contract.zig");
 const mode_registry = @import("../modes/mode_registry.zig");
-const mcp_contract = @import("../shared/mcp_stub.zig").ns_mcp_contract;
-const mcp_health = @import("../shared/mcp_stub.zig").ns_health;
-const project_config = @import("../shared/mcp_stub.zig").ns_project_config;
-const mcp_host = @import("../shared/mcp_stub.zig").ns_host;
-const mcp_verbs = @import("../shared/mcp_stub.zig").ns_verbs;
 const text_utils = @import("../shared/text_utils.zig");
 const profile_paths = @import("../shared/profile_paths.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
@@ -260,10 +255,6 @@ pub const Config = struct {
     context_registry: context_contract.Registry,
     mode_registry: mode_registry.Registry,
     tool_set: tool_set_contract.ToolSet,
-    inspect_mcp_profile_config: mcp_contract.InspectProfileConfigFn,
-    inspect_mcp_local_config: mcp_health.InspectLocalConfigFn =
-        mcp_health.inspectLocalConfigUnavailable,
-    load_mcp_host: ?mcp_host.LoadFn = null,
 };
 
 const LocalSurfaceOptions = struct {
@@ -1597,18 +1588,11 @@ fn runNonInteractiveWithDeps(
                 );
             defer startup.deinit(alloc);
             try writeConfigDiagnostics(alloc, deps, startup.config_diagnostics);
-            var mcp_inspection = try cfg.inspect_mcp_local_config(
-                alloc,
-                startup.workspace_root,
-            );
-            defer mcp_inspection.deinit(alloc);
-
             var snapshot = statusSnapshotFromStartupWithBuild(startup, .{
                 .channel = cfg.build_channel,
                 .version = cfg.version,
                 .revision = cfg.revision,
-            }, mcp_inspection.profile_diagnostic);
-            snapshot.mcp = localMcpView(&mcp_inspection);
+            });
             snapshot.provider_endpoint = startup.provider_endpoint;
             snapshot.modes = statusModes(cfg.mode_registry, snapshot.permission_mode);
             const fx_home = try profile_paths.activeRoot(alloc, io_mod.getenv("HOME"));
@@ -1743,22 +1727,15 @@ fn runNonInteractiveWithDeps(
 
             const workspace_root = try io_mod.realpathAlloc(alloc, ".");
             defer alloc.free(workspace_root);
-            var mcp_inspection = try cfg.inspect_mcp_local_config(
-                alloc,
-                workspace_root,
-            );
-            defer mcp_inspection.deinit(alloc);
             var snapshot = try doctor_runtime.collect(
                 alloc,
                 cfg.secret_store,
                 cfg.default_model,
                 cfg.default_agent_step_limit,
-                mcp_inspection.profile_diagnostic,
             );
             defer snapshot.deinit(alloc);
 
-            var output_snapshot = doctorSnapshotFromRuntime(snapshot);
-            output_snapshot.mcp = localMcpView(&mcp_inspection);
+            const output_snapshot = doctorSnapshotFromRuntime(snapshot);
             if (opts.format == .json) {
                 try writeDoctorJsonLine(alloc, deps, output_snapshot);
                 return .handled_success;
@@ -2475,7 +2452,6 @@ fn statusSnapshotFromStartup(startup: app_lifecycle.StartupStatus) output_contra
 fn statusSnapshotFromStartupWithBuild(
     startup: app_lifecycle.StartupStatus,
     build: update_target.CurrentBuild,
-    mcp_config_diagnostic: mcp_contract.ProfileConfigDiagnostic,
 ) output_contracts.StatusSnapshot {
     return .{
         .model = startup.selected_model,
@@ -2493,14 +2469,6 @@ fn statusSnapshotFromStartupWithBuild(
         .update_channel = startup.update_channel.label(),
         .build_channel = build.channel.label(),
         .build_revision = build.revision,
-        .mcp_config_error = switch (mcp_config_diagnostic) {
-            .clear, .warning => null,
-            .failed => |err| @errorName(err),
-        },
-        .mcp_config_warning = switch (mcp_config_diagnostic) {
-            .warning => |warning| warning,
-            .clear, .failed => null,
-        },
     };
 }
 
@@ -2559,15 +2527,6 @@ fn writeTopLevelUsage(command_catalog: CommandCatalog, deps: RunDeps, kind: TopL
     try writeStderr(deps, "\n");
 }
 
-fn localMcpView(
-    inspection: *const mcp_health.LocalConfigInspection,
-) output_contracts.McpLocalSnapshot {
-    return .{
-        .servers = inspection.snapshot.servers,
-        .configuration_issues = inspection.snapshot.configuration_issues,
-        .inspection_error = inspection.inspection_error,
-    };
-}
 
 fn writeUsageOrJsonError(
     alloc: Allocator,
@@ -4109,7 +4068,7 @@ test "global launch modifiers preserve repeatable context limits before the comm
     var parsed = try parseGlobalLaunchArgs(std.testing.allocator, &.{
         @constCast("--context-limit"),
         @constCast("skill_chunk_bytes=4096"),
-        @constCast("--context-limit=mcp_description_bytes=off"),
+        @constCast("--context-limit=skill_file_bytes=off"),
         @constCast("ask"),
         @constCast("hello"),
     });
@@ -4118,7 +4077,7 @@ test "global launch modifiers preserve repeatable context limits before the comm
     try std.testing.expectEqual(@as(usize, 2), parsed.modifiers.context_limit_overrides.len);
     try std.testing.expectEqual(config_runtime.context_limits.Name.skill_chunk_bytes, parsed.modifiers.context_limit_overrides[0].name);
     try std.testing.expectEqual(@as(usize, 4096), parsed.modifiers.context_limit_overrides[0].value.bytes);
-    try std.testing.expectEqual(config_runtime.context_limits.Name.mcp_description_bytes, parsed.modifiers.context_limit_overrides[1].name);
+    try std.testing.expectEqual(config_runtime.context_limits.Name.skill_file_bytes, parsed.modifiers.context_limit_overrides[1].name);
     try std.testing.expect(parsed.modifiers.context_limit_overrides[1].value == .off);
     try std.testing.expectEqualStrings("ask", parsed.remaining[0]);
     try std.testing.expectEqualStrings("hello", parsed.remaining[1]);
@@ -5792,68 +5751,6 @@ test "runIfRequested local json success appends exactly one newline" {
     try std.testing.expect(!std.mem.endsWith(u8, capture.stdout.written(), "\n\n"));
 }
 
-test "status and doctor inspect MCP configuration once per command" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
-    defer alloc.free(home);
-
-    var environ = std.process.Environ.Map.init(alloc);
-    defer environ.deinit();
-    try environ.put("HOME", home);
-    try environ.put("PATH", "");
-    io_mod.setEnvironMap(&environ);
-    defer io_mod.resetEnvironForTest();
-
-    mcp_local_inspection_calls_for_test = 0;
-    var cfg = testConfig();
-    cfg.inspect_mcp_local_config = failingMcpLocalInspectionForTest;
-
-    var status_capture = CaptureOutput.init(alloc);
-    defer status_capture.deinit();
-    var status_deps = status_capture.deps();
-    status_deps.load_startup_status = stubLoadStartupStatus;
-    const status_result = try runIfRequestedWithDeps(
-        alloc,
-        &.{ @constCast("status"), @constCast("--json") },
-        cfg,
-        status_deps,
-    );
-    try std.testing.expectEqual(RunResult.handled_success, status_result);
-    try std.testing.expectEqual(@as(usize, 1), mcp_local_inspection_calls_for_test);
-    try std.testing.expect(std.mem.find(
-        u8,
-        status_capture.stdout.written(),
-        "\"mcp_config_error\":\"McpConfigInvalidJson\"",
-    ) != null);
-
-    mcp_local_inspection_calls_for_test = 0;
-    var doctor_capture = CaptureOutput.init(alloc);
-    defer doctor_capture.deinit();
-    const doctor_result = try runIfRequestedWithDeps(
-        alloc,
-        &.{ @constCast("doctor"), @constCast("--json") },
-        cfg,
-        doctor_capture.deps(),
-    );
-    try std.testing.expectEqual(RunResult.handled_success, doctor_result);
-    try std.testing.expectEqual(@as(usize, 1), mcp_local_inspection_calls_for_test);
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        std.mem.count(
-            u8,
-            doctor_capture.stdout.written(),
-            "\"name\":\"mcp_config\"",
-        ),
-    );
-    try std.testing.expect(std.mem.find(
-        u8,
-        doctor_capture.stdout.written(),
-        "\"detail\":\"failed to load ~/.fx/mcp.json: McpConfigInvalidJson\"",
-    ) != null);
-}
-
 test "writeRenderedJsonLine falls back to heap and appends exactly one newline" {
     var capture = CaptureOutput.init(std.testing.allocator);
     defer capture.deinit();
@@ -6028,30 +5925,6 @@ const test_surface_context_registry = context_contract.Registry{ .default_provid
     .append_transient_fn = appendNoopTransientContextForTest,
 } };
 
-fn clearMcpConfigInspectionForTest(
-    _: Allocator,
-) error{OutOfMemory}!mcp_contract.ProfileConfigDiagnostic {
-    return .clear;
-}
-
-var mcp_local_inspection_calls_for_test: usize = 0;
-var mcp_profile_add_calls_for_test: usize = 0;
-var mcp_profile_remove_calls_for_test: usize = 0;
-
-fn failingMcpLocalInspectionForTest(
-    alloc: Allocator,
-    workspace_root: []const u8,
-) error{OutOfMemory}!mcp_health.LocalConfigInspection {
-    mcp_local_inspection_calls_for_test += 1;
-    var result = try mcp_health.inspectLocalConfigUnavailable(
-        alloc,
-        workspace_root,
-    );
-    result.profile_diagnostic = .{ .failed = error.McpConfigInvalidJson };
-    result.inspection_error = "McpConfigInvalidJson";
-    return result;
-}
-
 fn testConfig() Config {
     return .{
         .version = "0.0.0",
@@ -6077,7 +5950,6 @@ fn testConfig() Config {
         .max_history_turns = 8,
         .context_registry = test_surface_context_registry,
         .mode_registry = .{ .default_mode_id = "surface" },
-        .inspect_mcp_profile_config = clearMcpConfigInspectionForTest,
         .tool_set = .{
             .registry = .{ .tools = &.{} },
             .order = &.{},

@@ -18,7 +18,6 @@ const model_capabilities = @import("../config/model_capabilities.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const io_mod = @import("../shared/io.zig");
 const profiles = @import("../profiles/profiles.zig");
-const mcp_access = @import("../shared/mcp_stub.zig").ns_access_policy;
 const mode_registry = @import("../modes/mode_registry.zig");
 const model_provider = @import("../config/model_provider.zig");
 const configured_provider = @import("../config/configured_provider.zig");
@@ -2951,11 +2950,7 @@ fn admissionFrom(
         .grants = snapshot.grants,
         .permission_state = snapshot.permission_state,
         .integration_names = snapshot.integrations,
-        .authority_generation = if (snapshot.mcp_view) |view|
-            mcp_access.authorityGeneration(view)
-        else
-            0,
-        .mcp_view = snapshot.mcp_view,
+        .authority_generation = 0,
     }) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => error.AdmissionFailed,
@@ -3034,14 +3029,13 @@ pub const CapabilityPolicy = struct {
     mode: ModePolicy,
 };
 
-pub fn captureHostAuthorityWithMcpView(
+pub fn captureHostAuthority(
     alloc: Allocator,
     policy: CapabilityPolicy,
     integration_names: []const []const u8,
     rules: types.PermissionRuleSet,
     grants: []const types.PermissionGrant,
     permission_state: session_permission_state.State,
-    mcp_view: ?*const mcp_access.View,
 ) !authority.HostAuthority {
     var tool_names: std.ArrayList([]const u8) = .empty;
     defer tool_names.deinit(alloc);
@@ -3050,13 +3044,12 @@ pub fn captureHostAuthorityWithMcpView(
         if (permissions.rulesDenyAllTargetsForTool(rules, registered_tool.name)) continue;
         try tool_names.append(alloc, registered_tool.name);
     }
-    return authority.HostAuthority.captureWithPermissionStateAndMcpView(
+    return authority.HostAuthority.captureWithPermissionState(
         alloc,
         tool_names.items,
         integration_names,
         rules,
         grants,
         permission_state,
-        mcp_view,
     );
 }

@@ -63,8 +63,6 @@ pub const Profile = struct {
     /// Set, it decides the agent's tools, even ones its parent lacks;
     /// null, the agent has its parent's.
     tools: ?[]const []const u8 = null,
-    /// MCP server names, matched and inherited the same way as `tools`.
-    mcp_servers: ?[]const []const u8 = null,
     prompt: []const u8 = "",
     prompt_mode: PromptMode = .append,
     ignored: []const Ignored = &.{},
@@ -171,7 +169,7 @@ pub fn validName(name: []const u8) bool {
     return true;
 }
 
-/// fx's own profiles: `main` and `agent`. Neither sets tools, MCP servers,
+/// fx's own profiles: `main` and `agent`. Neither sets tools,
 /// or a mode, so an agent in either is a copy of the one that started it,
 /// and an instance in `main` has every tool fx has.
 pub fn builtin(name: []const u8) ?Profile {
@@ -235,8 +233,6 @@ pub fn parse(
                 return fail(arena, failure, "profile '{s}': unknown permission_mode '{s}'", .{ name, raw });
         } else if (std.mem.eql(u8, key, "tools")) {
             profile.tools = try nameList(arena, failure, name, key, value);
-        } else if (std.mem.eql(u8, key, "mcp_servers")) {
-            profile.mcp_servers = try nameList(arena, failure, name, key, value);
         } else if (std.mem.eql(u8, key, "prompt")) {
             const raw = try stringField(arena, failure, name, key, value);
             profile.prompt_mode = std.meta.stringToEnum(PromptMode, raw) orelse
@@ -258,21 +254,10 @@ pub fn allowsTool(profile: *const Profile, tool: []const u8) bool {
     return listAllows(tools, tool, false);
 }
 
-pub fn allowsMcpServer(profile: *const Profile, server: []const u8) bool {
-    const servers = profile.mcp_servers orelse return true;
-    return listAllows(servers, server, false);
-}
-
 /// Whether `profile` decides its agent's tools rather than inheriting its
 /// parent's.
 pub fn setsTools(profile: *const Profile) bool {
     return profile.tools != null;
-}
-
-/// Whether `profile` decides its agent's MCP servers rather than inheriting
-/// its parent's.
-pub fn setsMcpServers(profile: *const Profile) bool {
-    return profile.mcp_servers != null;
 }
 
 /// The mode an agent in `profile` runs under: the profile's own, or its
@@ -426,7 +411,7 @@ test "profile parsing stays bounded on fuzzed settings and prompts" {
         .corpus = &(@import("fuzz_seed").slices(.{
             "{}",
             "{\"tools\": [\"read_file\"], \"prompt\": \"replace\"}",
-            "{\"mcp_servers\": [\"*\"], \"model\": \"openai/gpt-5\", \"effort\": \"low\"}",
+            "{\"tools\": [\"*\"], \"model\": \"openai/gpt-5\", \"effort\": \"low\"}",
             "{\"tools\": 3, \"unknown\": null}",
             "\xff\x00{",
         }) ++ @import("fuzz_corpus").profile_parse.*),
@@ -591,7 +576,7 @@ test "a profile's settings, tools, and prompt parse from profile.json and prompt
     defer arena_state.deinit();
     const profile = try testParse(arena_state.allocator(), .home,
         \\{"description": "Reviews pull requests", "model": "test/model", "effort": "high",
-        \\ "permission_mode": "ask", "tools": ["read_file", "grep_files"], "mcp_servers": ["github"],
+        \\ "permission_mode": "ask", "tools": ["read_file", "grep_files"],
         \\ "prompt": "replace"}
     , "Review only.");
     try testing.expectEqualStrings("Reviews pull requests", profile.description);
@@ -601,8 +586,6 @@ test "a profile's settings, tools, and prompt parse from profile.json and prompt
     try testing.expectEqual(PromptMode.replace, profile.prompt_mode);
     try testing.expect(allowsTool(&profile, "read_file"));
     try testing.expect(!allowsTool(&profile, "write_file"));
-    try testing.expect(allowsMcpServer(&profile, "github"));
-    try testing.expect(!allowsMcpServer(&profile, "slack"));
     try testing.expectEqual(@as(usize, 0), profile.ignored.len);
 }
 
@@ -662,7 +645,6 @@ test "fx's main and agent profiles decide nothing, so an agent in either copies 
     try testing.expect(allowsTool(&agent, "subagent"));
     try testing.expect(allowsTool(&agent, "write_file"));
     try testing.expect(!setsTools(&main) and !setsTools(&agent));
-    try testing.expect(!setsMcpServers(&main) and !setsMcpServers(&agent));
     try testing.expect(main.permission_mode == null and agent.permission_mode == null);
     try testing.expect(builtin("reviewer") == null);
 }
@@ -689,7 +671,7 @@ test "a profile's * covers every tool, subagent included, and only !subagent lea
     const unset = try testParse(arena_state.allocator(), .home,
         \\{"description": "Unset"}
     , "");
-    try testing.expect(!setsTools(&unset) and !setsMcpServers(&unset));
+    try testing.expect(!setsTools(&unset));
     try testing.expect(allowsTool(&unset, "shell"));
 }
 

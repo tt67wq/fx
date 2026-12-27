@@ -2730,7 +2730,7 @@ test "context limits resolve command line over workspace and global profile valu
     defer std.testing.allocator.free(workspace_root);
 
     const user_settings = try std.testing.allocator.print(
-        "{{\"context_limits\":{{\"skill_chunk_bytes\":111,\"mcp_description_bytes\":\"off\"}},\"workspaces\":{{\"{s}\":{{\"context_limits\":{{\"skill_chunk_bytes\":222}}}}}}}}",
+        "{{\"context_limits\":{{\"skill_chunk_bytes\":111,\"skill_file_bytes\":\"off\"}},\"workspaces\":{{\"{s}\":{{\"context_limits\":{{\"skill_chunk_bytes\":222}}}}}}}}",
         .{workspace_root},
     );
     defer std.testing.allocator.free(user_settings);
@@ -2743,8 +2743,8 @@ test "context limits resolve command line over workspace and global profile valu
 
     try std.testing.expectEqual(@as(usize, 333), resolved.skill_chunk_bytes.effectiveBytes());
     try std.testing.expectEqual(context_limits.Source.command_line, resolved.skill_chunk_bytes.source);
-    try std.testing.expectEqual(context_limits.emergency_ceiling_bytes, resolved.mcp_description_bytes.effectiveBytes());
-    try std.testing.expectEqual(context_limits.Source.user_global, resolved.mcp_description_bytes.source);
+    try std.testing.expectEqual(context_limits.emergency_ceiling_bytes, resolved.skill_file_bytes.effectiveBytes());
+    try std.testing.expectEqual(context_limits.Source.user_global, resolved.skill_file_bytes.source);
     try std.testing.expectEqual(
         context_limits.Name.project_instruction_file_bytes.defaultBytes(),
         resolved.project_instruction_file_bytes.effectiveBytes(),

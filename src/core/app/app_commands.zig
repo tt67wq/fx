@@ -1924,11 +1924,9 @@ fn writeProblemsSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem.All
         try writer.writeByte('\n');
     }
 
-    count += try writeMcpHostProblems(writer, app, alloc);
-
     count += try writeModelCatalogProblems(writer);
 
-    if (count == 0) try writer.writeAll("- no obvious errors captured in recent network, tool, compaction, MCP, or model catalog state\n");
+    if (count == 0) try writer.writeAll("- no obvious errors captured in recent network, tool, compaction, or model catalog state\n");
 }
 
 /// Surfaces failed model-catalog loads, capability lookup misses, and image
@@ -2052,64 +2050,7 @@ fn writeSessionTitleSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem
     try writer.writeByte('\n');
 }
 
-/// The MCP servers, one line each; false when there is no host to ask.
-fn writeMcpHostServers(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !bool {
-    if (comptime !@hasDecl(@TypeOf(app.*), "mcpHostStatuses")) return false;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    const statuses = (try app.mcpHostStatuses(arena.allocator())) orelse return false;
-    if (statuses.len == 0) {
-        try writer.writeAll("mcp_servers: none\n");
-        return true;
-    }
-    try writer.print("mcp_servers ({d}):\n", .{statuses.len});
-    for (statuses) |s| {
-        try writer.print("  - {s} state={s} transport={s} tools={d} signed_in={s} needs_login={s}\n", .{
-            s.name,
-            @tagName(s.state),
-            @tagName(s.transport),
-            s.tools,
-            boolLabel(s.signed_in),
-            boolLabel(s.needs_login),
-        });
-        if (s.last_error) |err| {
-            try writer.writeAll("    error: ");
-            try writeMaskedInline(writer, alloc, err);
-            try writer.writeByte('\n');
-        }
-    }
-    return true;
-}
-
-/// The MCP servers that need someone to act: down, retrying, missing a
-/// variable, or waiting for a login.
-fn writeMcpHostProblems(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !usize {
-    if (comptime !@hasDecl(@TypeOf(app.*), "mcpHostStatuses")) return 0;
-    var arena = std.heap.ArenaAllocator.init(alloc);
-    defer arena.deinit();
-    const statuses = (try app.mcpHostStatuses(arena.allocator())) orelse return 0;
-    var count: usize = 0;
-    for (statuses) |s| {
-        const what = switch (s.state) {
-            .failed => "failed",
-            .retrying => "retrying",
-            .missing_env => "missing a variable",
-            .invalid_env => "can't use a variable",
-            else => if (s.needs_login) "needs login" else continue,
-        };
-        count += 1;
-        try writer.print("- mcp server {s} name={s}", .{ what, s.name });
-        if (s.missing) |variable| try writer.print(" variable={s}", .{variable});
-        if (s.last_error) |err| {
-            try writer.writeAll(" error=");
-            try writeMaskedInline(writer, alloc, err);
-        }
-        try writer.writeByte('\n');
-    }
-    return count;
-}
-
-fn writeRuntimeContextSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !void {
+fn writeRuntimeContextSummary(writer: *std.Io.Writer, _: anytype, _: std.mem.Allocator) !void {
     try writer.writeAll("\n## Runtime Context\n");
     try writer.print("TERM: {s}\n", .{io_mod.getenv("TERM") orelse "(unset)"});
     try writer.print("TERM_PROGRAM: {s}\n", .{io_mod.getenv("TERM_PROGRAM") orelse "(unset)"});
@@ -2119,8 +2060,6 @@ fn writeRuntimeContextSummary(writer: *std.Io.Writer, app: anytype, alloc: std.m
         boolLabel(io_mod.getenv("CMUX_WORKSPACE_ID") != null),
     });
 
-    if (try writeMcpHostServers(writer, app, alloc)) return;
-    try writer.writeAll("mcp_servers: none\n");
 }
 
 fn writeRendererState(writer: *std.Io.Writer, app: anytype, alloc: std.mem.Allocator) !void {

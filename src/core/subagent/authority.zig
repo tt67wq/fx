@@ -1,7 +1,6 @@
 const std = @import("std");
 const child_state = @import("child_state.zig");
 const domain = @import("domain.zig");
-const mcp_access = @import("../shared/mcp_stub.zig").ns_access_policy;
 const permissions = @import("../permissions/permissions.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
 const session_store = @import("../session/session_store.zig");
@@ -49,7 +48,6 @@ pub const HostAuthority = struct {
     rules: types.PermissionRuleSet,
     grants: []types.PermissionGrant,
     permission_state: session_permission_state.State = .{},
-    mcp_view: ?mcp_access.View = null,
 
     pub fn capture(
         alloc: Allocator,
@@ -58,25 +56,23 @@ pub const HostAuthority = struct {
         rules: types.PermissionRuleSet,
         grants: []const types.PermissionGrant,
     ) !HostAuthority {
-        return captureWithPermissionStateAndMcpView(
+        return captureWithPermissionState(
             alloc,
             tools,
             integrations,
             rules,
             grants,
             .{},
-            null,
         );
     }
 
-    pub fn captureWithPermissionStateAndMcpView(
+    pub fn captureWithPermissionState(
         alloc: Allocator,
         tools: []const []const u8,
         integrations: []const []const u8,
         rules: types.PermissionRuleSet,
         grants: []const types.PermissionGrant,
         permission_state: session_permission_state.State,
-        mcp_view: ?*const mcp_access.View,
     ) !HostAuthority {
         const owned_tools = try cloneStrings(alloc, tools);
         errdefer freeStrings(alloc, owned_tools);
@@ -93,8 +89,6 @@ pub const HostAuthority = struct {
             var value = owned_permission_state;
             value.deinit(alloc);
         }
-        var owned_mcp_view = if (mcp_view) |view| try view.clone(alloc) else null;
-        errdefer if (owned_mcp_view) |*view| view.deinit(alloc);
         return .{
             .generation = hostGeneration(
                 tools,
@@ -102,14 +96,12 @@ pub const HostAuthority = struct {
                 rules,
                 grants,
                 owned_permission_state,
-                mcp_view,
             ),
             .tools = owned_tools,
             .integrations = owned_integrations,
             .rules = owned_rules,
             .grants = try types.dupePermissionGrantSlice(alloc, grants),
             .permission_state = owned_permission_state,
-            .mcp_view = owned_mcp_view,
         };
     }
 
@@ -119,7 +111,6 @@ pub const HostAuthority = struct {
         self.rules.deinit(alloc);
         types.freePermissionGrantSlice(alloc, self.grants);
         self.permission_state.deinit(alloc);
-        if (self.mcp_view) |*mcp_view| mcp_view.deinit(alloc);
         self.* = undefined;
     }
 };
@@ -141,10 +132,9 @@ pub const HostResolver = struct {
     /// tool call. Without it, or when it returns null, a child keeps the mode
     /// its work was sent under.
     parent_permission_mode_fn: ?*const fn (?*anyopaque, Allocator, []const u8) ?types.PermissionMode = null,
-    /// fx's own tools, MCP integrations, and MCP view for root `root_id`,
-    /// before any profile: what a profile that sets tools or MCP servers
-    /// chooses from, even past its parent's. Without it, such a profile
-    /// narrows its parent's instead.
+    /// fx's own tools and integrations for root `root_id`, before any
+    /// profile: what a profile that sets tools chooses from, even past its
+    /// parent's. Without it, such a profile narrows its parent's instead.
     base_fn: ?*const fn (?*anyopaque, Allocator, []const u8) HostResolveError!HostAuthority = null,
 
     fn resolveBase(self: HostResolver, alloc: Allocator, root_id: []const u8) Error!?HostAuthority {
@@ -196,7 +186,6 @@ pub const Snapshot = struct {
     grants: []types.PermissionGrant,
     permission_state: session_permission_state.State = .{},
     permission_mode: types.PermissionMode,
-    mcp_view: ?mcp_access.View = null,
 
     pub fn deinit(self: *Snapshot, alloc: Allocator) void {
         alloc.free(self.child_id);
@@ -206,7 +195,6 @@ pub const Snapshot = struct {
         self.rules.deinit(alloc);
         types.freePermissionGrantSlice(alloc, self.grants);
         self.permission_state.deinit(alloc);
-        if (self.mcp_view) |*mcp_view| mcp_view.deinit(alloc);
         self.* = undefined;
     }
 
@@ -387,7 +375,7 @@ pub const Resolver = struct {
             break :blk child.work_generation;
         };
 
-        // Host resolution may connect MCP servers; parent state observation must remain available.
+        // Parent state observation must remain available while host resolution runs.
         var host = try self.host.resolve(alloc, self.root_id);
         defer host.deinit(alloc);
         // The parent's current mode, resolved outside the store lock: the
@@ -421,19 +409,13 @@ pub const Resolver = struct {
             };
         };
 
-        // A profile that sets tools or MCP servers decides them from fx's
-        // own, even past what the parent has; what it leaves unset is the
-        // parent's.
+        // A profile that sets tools decides them from fx's own, even past
+        // what the parent has; what it leaves unset is the parent's.
         const sets_tools = if (current.profile) |profile| profiles.setsTools(profile) else false;
-        const sets_mcp = if (current.profile) |profile| profiles.setsMcpServers(profile) else false;
-        var base: ?HostAuthority = if (sets_tools or sets_mcp) try self.host.resolveBase(alloc, self.root_id) else null;
+        var base: ?HostAuthority = if (sets_tools) try self.host.resolveBase(alloc, self.root_id) else null;
         defer if (base) |*value| value.deinit(alloc);
         const tool_source = if (sets_tools) if (base) |*value| value.tools else host.tools else host.tools;
-        const integration_source = if (sets_mcp) if (base) |*value| value.integrations else host.integrations else host.integrations;
-        const view_source: ?*const mcp_access.View = view: {
-            if (sets_mcp) if (base) |*value| break :view if (value.mcp_view) |*view| view else null;
-            break :view if (host.mcp_view) |*view| view else null;
-        };
+        const integration_source = host.integrations;
         const host_generation = if (base) |value| host.generation ^ std.math.rotl(u64, value.generation, 1) else host.generation;
 
         const owned_child_id = try alloc.dupe(u8, child_id);
@@ -442,7 +424,7 @@ pub const Resolver = struct {
         errdefer alloc.free(owned_root_id);
         const tools = try cloneKeptTools(alloc, tool_source, current.profile);
         errdefer freeStrings(alloc, tools);
-        const integrations = try cloneIntegrations(alloc, integration_source, current.profile, view_source);
+        const integrations = try cloneStrings(alloc, integration_source);
         errdefer freeStrings(alloc, integrations);
         var rules = try types.dupePermissionRuleSet(alloc, host.rules);
         errdefer rules.deinit(alloc);
@@ -456,12 +438,6 @@ pub const Resolver = struct {
         errdefer {
             var value = permission_state;
             value.deinit(alloc);
-        }
-        var mcp_view = if (view_source) |view| try view.clone(alloc) else null;
-        errdefer if (mcp_view) |*view| view.deinit(alloc);
-        if (mcp_view) |*view| {
-            try rebindMcpViewOwnership(alloc, view, child_id, self.root_id);
-            if (current.profile) |profile| try narrowMcpView(alloc, view, profile);
         }
         return .{
             .child_id = owned_child_id,
@@ -478,7 +454,6 @@ pub const Resolver = struct {
             .grants = try types.dupePermissionGrantSlice(alloc, host.grants),
             .permission_state = permission_state,
             .permission_mode = current.permission_mode,
-            .mcp_view = mcp_view,
         };
     }
 };
@@ -522,20 +497,6 @@ pub fn decideToolAuthority(
     };
 }
 
-fn rebindMcpViewOwnership(
-    alloc: Allocator,
-    view: *mcp_access.View,
-    child_id: []const u8,
-    parent_id: []const u8,
-) !void {
-    const owner = try alloc.dupe(u8, child_id);
-    errdefer alloc.free(owner);
-    const parent = try alloc.dupe(u8, parent_id);
-    alloc.free(view.owner_id);
-    alloc.free(view.parent_id);
-    view.owner_id = owner;
-    view.parent_id = parent;
-}
 
 fn hostGeneration(
     tools: []const []const u8,
@@ -543,7 +504,6 @@ fn hostGeneration(
     rules: types.PermissionRuleSet,
     grants: []const types.PermissionGrant,
     permission_state: session_permission_state.State,
-    mcp_view: ?*const mcp_access.View,
 ) u64 {
     var hash = std.crypto.hash.sha2.Sha256.init(.{});
     hash.update("fx.subagent.host-authority.v3\x00");
@@ -560,11 +520,6 @@ fn hostGeneration(
     }
     hashU64(&hash, permission_state.version);
     hashU64(&hash, permission_state.next_generation);
-    if (mcp_view) |view| {
-        hashU64(&hash, view.runtime_generation);
-        hashString(&hash, view.owner_id);
-        hashString(&hash, view.parent_id);
-    }
     var digest: [32]u8 = undefined;
     hash.final(&digest);
     return std.mem.readInt(u64, digest[0..8], .little);
@@ -619,76 +574,8 @@ fn cloneKeptTools(
     return cloneKept(alloc, values, profile, keepTool);
 }
 
-/// The host's MCP integrations a child may use: with a profile, only the
-/// servers it allows.
-/// Keeps only the MCP servers `profile` allows, and their tools, so a
-/// profiled child cannot even find the others, as its integrations cannot
-/// name them.
-/// Narrows `host`'s MCP integrations and view to the servers `profile` sets,
-/// as an instance's own profile narrows what its tree starts from. A profile
-/// that sets none leaves them.
-pub fn narrowHostToMcpServers(alloc: Allocator, host: *HostAuthority, profile: *const profiles.Profile) !void {
-    if (!profiles.setsMcpServers(profile)) return;
-    const integrations = try cloneIntegrations(alloc, host.integrations, profile, if (host.mcp_view) |*view| view else null);
-    freeStrings(alloc, host.integrations);
-    host.integrations = integrations;
-    if (host.mcp_view) |*view| try narrowMcpView(alloc, view, profile);
-}
 
-fn narrowMcpView(alloc: Allocator, view: *mcp_access.View, profile: *const profiles.Profile) !void {
-    // Both kept lists are allocated before anything in `view` moves or is
-    // freed, so a failed allocation leaves `view` whole for its owner to free.
-    var server_count: usize = 0;
-    for (view.servers) |server| {
-        if (profiles.allowsMcpServer(profile, server.name)) server_count += 1;
-    }
-    var tool_count: usize = 0;
-    for (view.tools) |tool| {
-        if (profiles.allowsMcpServer(profile, tool.server_name)) tool_count += 1;
-    }
-    const servers = try alloc.alloc(mcp_access.ServerIdentity, server_count);
-    errdefer alloc.free(servers);
-    const tools = try alloc.alloc(mcp_access.ToolIdentity, tool_count);
 
-    var kept: usize = 0;
-    for (view.servers) |*server| {
-        if (profiles.allowsMcpServer(profile, server.name)) {
-            servers[kept] = server.*;
-            kept += 1;
-        } else server.deinit(alloc);
-    }
-    kept = 0;
-    for (view.tools) |*tool| {
-        if (profiles.allowsMcpServer(profile, tool.server_name)) {
-            tools[kept] = tool.*;
-            kept += 1;
-        } else tool.deinit(alloc);
-    }
-    alloc.free(view.servers);
-    alloc.free(view.tools);
-    view.servers = servers;
-    view.tools = tools;
-}
-
-/// The MCP integrations in `values` that `profile` keeps. Each is an MCP
-/// tool's name, kept when its server, as `view` names it, is one the profile
-/// allows; a name `view` doesn't know is taken as a server's own name.
-fn cloneIntegrations(
-    alloc: Allocator,
-    values: []const []const u8,
-    profile: ?*const profiles.Profile,
-    view: ?*const mcp_access.View,
-) ![][]u8 {
-    const value = profile orelse return cloneStrings(alloc, values);
-    if (!profiles.setsMcpServers(value)) return cloneStrings(alloc, values);
-    var kept: std.ArrayList([]const u8) = .empty;
-    defer kept.deinit(alloc);
-    for (values) |name| {
-        const server = if (view) |known| if (known.tool(name)) |tool| tool.server_name else name else name;
-        if (profiles.allowsMcpServer(value, server)) try kept.append(alloc, name);
-    }
-    return cloneStrings(alloc, kept.items);
-}
 
 /// A tool the child keeps from the set it starts from, unless its profile
 /// leaves it out. `subagent` is kept like any other, so a child starts its
@@ -761,39 +648,6 @@ test "tool authority refuses a tool the host lacks" {
         .permission_mode = .yolo,
     }, "/tmp", "subagent", "subagent", .none);
     try std.testing.expectEqual(ToolAuthorityDecision.unavailable, decision);
-}
-
-test "narrowing an MCP view to a profile's servers leaves it whole when an allocation fails" {
-    const Narrow = struct {
-        fn run(alloc: Allocator, profile: *const profiles.Profile) !void {
-            var servers = [_]mcp_access.ServerIdentity{
-                .{ .name = @constCast("github"), .source = .profile, .scope = .profile, .connection_generation = 1, .catalog_generation = 1, .auth_generation = 1 },
-                .{ .name = @constCast("slack"), .source = .profile, .scope = .profile, .connection_generation = 1, .catalog_generation = 1, .auth_generation = 1 },
-            };
-            var tools = [_]mcp_access.ToolIdentity{
-                .{ .name = @constCast("github_issue"), .server_name = @constCast("github") },
-                .{ .name = @constCast("slack_post"), .server_name = @constCast("slack") },
-            };
-            const source = mcp_access.View{
-                .runtime_generation = 1,
-                .owner_id = @constCast("root"),
-                .parent_id = @constCast("root"),
-                .servers = &servers,
-                .tools = &tools,
-            };
-            var view = try source.clone(alloc);
-            defer view.deinit(alloc);
-            try narrowMcpView(alloc, &view, profile);
-            try std.testing.expectEqual(@as(usize, 1), view.servers.len);
-            try std.testing.expectEqualStrings("github", view.servers[0].name);
-            try std.testing.expectEqual(@as(usize, 1), view.tools.len);
-            try std.testing.expectEqualStrings("github_issue", view.tools[0].name);
-        }
-    };
-    const profile = profiles.Profile{ .name = "reviewer", .description = "Reviewer", .source = .home, .mcp_servers = &.{"github"} };
-    // Without in-place resizing, a list can't shrink where it is, so every
-    // allocation the narrowing needs can fail.
-    try std.testing.checkAllAllocationFailures(testing_allocator.no_resize, Narrow.run, .{&profile});
 }
 
 test "authority capture permits registry access and rejects changed work" {
@@ -908,25 +762,10 @@ test "authority capture permits registry access and rejects changed work" {
     }
 }
 
-test "a subagent's profile narrows its tools, integrations, MCP view, and mode, and keeps them while it runs" {
+test "a subagent's profile narrows its tools and mode, and keeps them while it runs" {
     const Host = struct {
-        fn resolve(_: ?*anyopaque, alloc: Allocator, root_id: []const u8) HostResolveError!HostAuthority {
-            var servers = [_]mcp_access.ServerIdentity{
-                .{ .name = @constCast("github"), .source = .profile, .scope = .profile, .connection_generation = 1, .catalog_generation = 1, .auth_generation = 1 },
-                .{ .name = @constCast("slack"), .source = .profile, .scope = .profile, .connection_generation = 1, .catalog_generation = 1, .auth_generation = 1 },
-            };
-            var tools = [_]mcp_access.ToolIdentity{
-                .{ .name = @constCast("github_issue"), .server_name = @constCast("github") },
-                .{ .name = @constCast("slack_post"), .server_name = @constCast("slack") },
-            };
-            const view = mcp_access.View{
-                .runtime_generation = 1,
-                .owner_id = @constCast(root_id),
-                .parent_id = @constCast(root_id),
-                .servers = &servers,
-                .tools = &tools,
-            };
-            return HostAuthority.captureWithPermissionStateAndMcpView(alloc, &.{ "read_file", "write_file", "subagent" }, &.{ "github_issue", "slack_post" }, .{}, &.{}, .{}, &view) catch
+        fn resolve(_: ?*anyopaque, alloc: Allocator, _: []const u8) HostResolveError!HostAuthority {
+            return HostAuthority.capture(alloc, &.{ "read_file", "write_file", "subagent" }, &.{ "github_issue", "slack_post" }, .{}, &.{}) catch
                 return error.OutOfMemory;
         }
     };
@@ -941,7 +780,7 @@ test "a subagent's profile narrows its tools, integrations, MCP view, and mode, 
             try file.writeStreamingAll(io_mod.getIo(), json);
         }
     }.run;
-    try writeProfile(tmp.dir, "{\"description\": \"Reviewer\", \"tools\": [\"read_file\"], \"mcp_servers\": [\"github\"], \"permission_mode\": \"auto\"}");
+    try writeProfile(tmp.dir, "{\"description\": \"Reviewer\", \"tools\": [\"read_file\"], \"permission_mode\": \"auto\"}");
     const fx_home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, "fxhome");
     defer alloc.free(fx_home);
     const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
@@ -967,14 +806,8 @@ test "a subagent's profile narrows its tools, integrations, MCP view, and mode, 
     defer profiled.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), profiled.tools.len);
     try std.testing.expectEqualStrings("read_file", profiled.tools[0]);
-    // An integration is an MCP tool, kept by the server the MCP view names.
-    try std.testing.expectEqual(@as(usize, 1), profiled.integrations.len);
+    try std.testing.expectEqual(@as(usize, 2), profiled.integrations.len);
     try std.testing.expectEqualStrings("github_issue", profiled.integrations[0]);
-    // Its MCP view has only the servers its profile allows, and their tools.
-    try std.testing.expectEqual(@as(usize, 1), profiled.mcp_view.?.servers.len);
-    try std.testing.expectEqualStrings("github", profiled.mcp_view.?.servers[0].name);
-    try std.testing.expectEqual(@as(usize, 1), profiled.mcp_view.?.tools.len);
-    try std.testing.expectEqualStrings("github_issue", profiled.mcp_view.?.tools[0].name);
     // The profile's own mode wins, even looser than the parent's.
     try std.testing.expectEqual(types.PermissionMode.auto, profiled.permission_mode);
 
@@ -988,47 +821,33 @@ test "a subagent's profile narrows its tools, integrations, MCP view, and mode, 
     defer plain.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 3), plain.tools.len);
     try std.testing.expectEqual(types.PermissionMode.ask, plain.permission_mode);
-    try std.testing.expectEqual(@as(usize, 2), plain.mcp_view.?.servers.len);
-    try std.testing.expectEqual(@as(usize, 2), plain.mcp_view.?.tools.len);
+    try std.testing.expectEqual(@as(usize, 2), plain.integrations.len);
 
     // Without a place to load it, a profiled child gets no authority at all.
     resolver.profiles = null;
     try std.testing.expectError(error.HostAuthorityUnavailable, resolver.resolve(alloc, "profiled-child"));
 }
 
-test "a profile that sets tools or MCP servers decides them from fx's own, and one that sets neither copies its parent" {
+test "a profile that sets tools decides them from fx's own, and one that sets none copies its parent" {
     const Views = struct {
-        fn capture(alloc: Allocator, root_id: []const u8, tools: []const []const u8, server_names: []const []const u8) HostResolveError!HostAuthority {
-            var servers: [2]mcp_access.ServerIdentity = undefined;
-            var server_tools: [2]mcp_access.ToolIdentity = undefined;
-            for (server_names, 0..) |name, index| {
-                servers[index] = .{ .name = @constCast(name), .source = .profile, .scope = .profile, .connection_generation = 1, .catalog_generation = 1, .auth_generation = 1 };
-                server_tools[index] = .{ .name = @constCast(if (std.mem.eql(u8, name, "github")) "github_issue" else "slack_post"), .server_name = @constCast(name) };
-            }
-            const view = mcp_access.View{
-                .runtime_generation = 1,
-                .owner_id = @constCast(root_id),
-                .parent_id = @constCast(root_id),
-                .servers = servers[0..server_names.len],
-                .tools = server_tools[0..server_names.len],
-            };
-            return HostAuthority.captureWithPermissionStateAndMcpView(alloc, tools, server_names, .{}, &.{}, .{}, &view) catch
+        fn capture(alloc: Allocator, tools: []const []const u8, integrations: []const []const u8) HostResolveError!HostAuthority {
+            return HostAuthority.capture(alloc, tools, integrations, .{}, &.{}) catch
                 return error.OutOfMemory;
         }
         // The parent has only read_file and GitHub.
-        fn parent(_: ?*anyopaque, alloc: Allocator, root_id: []const u8) HostResolveError!HostAuthority {
-            return capture(alloc, root_id, &.{"read_file"}, &.{"github"});
+        fn parent(_: ?*anyopaque, alloc: Allocator, _: []const u8) HostResolveError!HostAuthority {
+            return capture(alloc, &.{"read_file"}, &.{"github"});
         }
-        // fx has more tools and both servers.
-        fn base(_: ?*anyopaque, alloc: Allocator, root_id: []const u8) HostResolveError!HostAuthority {
-            return capture(alloc, root_id, &.{ "read_file", "write_file", "shell", "subagent" }, &.{ "github", "slack" });
+        // fx has more tools and both integrations.
+        fn base(_: ?*anyopaque, alloc: Allocator, _: []const u8) HostResolveError!HostAuthority {
+            return capture(alloc, &.{ "read_file", "write_file", "shell", "subagent" }, &.{ "github", "slack" });
         }
     };
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const profiles_json = [_]struct { name: []const u8, json: []const u8 }{
-        .{ .name = "builder", .json = "{\"description\": \"Builder\", \"tools\": [\"*\", \"!subagent\"], \"mcp_servers\": [\"slack\"]}" },
+        .{ .name = "builder", .json = "{\"description\": \"Builder\", \"tools\": [\"*\", \"!subagent\"]}" },
         .{ .name = "quiet", .json = "{\"description\": \"Sets nothing\"}" },
     };
     for (profiles_json) |entry| {
@@ -1066,24 +885,20 @@ test "a profile that sets tools or MCP servers decides them from fx's own, and o
         .profiles = &cache,
     };
 
-    // The builder's tools and servers are its profile's, past the parent's.
+    // The builder's tools are its profile's, past the parent's.
     var builder = try resolver.resolve(alloc, "builder-child");
     defer builder.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 3), builder.tools.len);
     for ([_][]const u8{ "read_file", "write_file", "shell" }) |name| try std.testing.expect(contains(builder.tools, name));
     try std.testing.expect(!contains(builder.tools, "subagent"));
-    try std.testing.expectEqual(@as(usize, 1), builder.integrations.len);
-    try std.testing.expectEqualStrings("slack", builder.integrations[0]);
-    try std.testing.expectEqual(@as(usize, 1), builder.mcp_view.?.servers.len);
-    try std.testing.expectEqualStrings("slack", builder.mcp_view.?.servers[0].name);
+    try std.testing.expectEqual(@as(usize, 2), builder.integrations.len);
 
-    // A profile that sets neither is a copy of its parent.
+    // A profile that sets none is a copy of its parent.
     var quiet = try resolver.resolve(alloc, "quiet-child");
     defer quiet.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), quiet.tools.len);
     try std.testing.expectEqualStrings("read_file", quiet.tools[0]);
     try std.testing.expectEqualStrings("github", quiet.integrations[0]);
-    try std.testing.expectEqualStrings("github", quiet.mcp_view.?.servers[0].name);
 
     // Without fx's own set to choose from, a profile narrows its parent's.
     resolver.host.base_fn = null;
@@ -1091,7 +906,7 @@ test "a profile that sets tools or MCP servers decides them from fx's own, and o
     defer narrowed.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), narrowed.tools.len);
     try std.testing.expectEqualStrings("read_file", narrowed.tools[0]);
-    try std.testing.expectEqual(@as(usize, 0), narrowed.integrations.len);
+    try std.testing.expectEqual(@as(usize, 1), narrowed.integrations.len);
 }
 
 test "a turn no work started is limited by the child's profile and the user's mode, and only for a known child" {

@@ -3397,14 +3397,12 @@ fn resolveAskSubagentAuthority(
     if (!std.mem.eql(u8, active_id, root_id)) {
         return error.HostAuthorityUnavailable;
     }
-    const owned_integrations = alloc.alloc([]u8, 0) catch return error.OutOfMemory;
-    defer alloc.free(owned_integrations);
     var permission_state = ctx.session.snapshotPermissionState(alloc) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.HostAuthorityUnavailable,
     };
     defer permission_state.deinit(alloc);
-    return subagent_tool_host.captureHostAuthorityWithMcpView(
+    return subagent_tool_host.captureHostAuthority(
         alloc,
         .{
             .tool_set = ctx.deps.tool_set,
@@ -3415,11 +3413,10 @@ fn resolveAskSubagentAuthority(
                 },
             },
         },
-        owned_integrations,
+        &.{},
         ctx.permission_rules,
         &.{},
         permission_state,
-        null,
     );
 }
 

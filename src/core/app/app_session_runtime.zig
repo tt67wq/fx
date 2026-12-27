@@ -60,7 +60,6 @@ const types = @import("../shared/types.zig");
 const history_range = @import("../shared/history_range.zig");
 const permissions = @import("../permissions/permissions.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
-const mcp_access = @import("../shared/mcp_stub.zig").ns_access_policy;
 const operation_control = @import("../shared/mcp_stub.zig").ns_operation_control;
 const shell_runtime = @import("../../ui/shell_runtime.zig");
 const transcript_runtime = @import("../../ui/transcript/runtime.zig");
@@ -4359,13 +4358,13 @@ pub fn Runtime(comptime App: type) type {
             return app_permission_runtime.Runtime(App).modeOf(app, instance);
         }
 
-        /// fx's own tools, MCP integrations, and MCP view, before any
-        /// profile, for a subagent whose profile decides them. Configured
-        /// denies still remove tools here, as they do for every agent.
+        /// fx's own tools, before any profile, for a subagent whose profile
+        /// decides them. Configured denies still remove tools here, as they
+        /// do for every agent.
         fn resolveSubagentBase(
             raw: ?*anyopaque,
             alloc: Allocator,
-            root_id: []const u8,
+            _: []const u8,
         ) subagent_authority.HostResolveError!subagent_authority.HostAuthority {
             const app: *App = @ptrCast(@alignCast(raw.?));
             if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
@@ -4374,31 +4373,17 @@ pub fn Runtime(comptime App: type) type {
             defer if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
                 app.permission_state.authority_mutex.unlock(io_mod.getIo());
             };
-            const integrations = if (comptime @hasDecl(App, "snapshotMcpToolNames"))
-                try app.snapshotMcpToolNames(alloc)
-            else
-                try alloc.alloc([]u8, 0);
-            defer {
-                for (integrations) |name| alloc.free(name);
-                alloc.free(integrations);
-            }
             const rules: types.PermissionRuleSet = if (comptime @hasField(App, "permission_engine")) app.permission_engine.rules else .{};
-            var mcp_view: ?mcp_access.View = if (comptime @hasDecl(App, "snapshotMcpAccessView"))
-                try app.snapshotMcpAccessView(alloc, root_id, root_id, rules)
-            else
-                null;
-            defer if (mcp_view) |*view| view.deinit(alloc);
-            return subagent_tool_host.captureHostAuthorityWithMcpView(
+            return subagent_tool_host.captureHostAuthority(
                 alloc,
                 .{
                     .tool_set = if (comptime @hasDecl(App, "baseToolSet")) app.baseToolSet() else app.toolAdvertisementSet(&app.main_agent),
                     .mode = .full,
                 },
-                integrations,
+                &.{},
                 rules,
                 &.{},
                 .{},
-                if (mcp_view) |*view| view else null,
             );
         }
 
@@ -4461,14 +4446,13 @@ pub fn Runtime(comptime App: type) type {
                 else => error.HostAuthorityUnavailable,
             };
             defer snapshot.deinit(alloc);
-            return try subagent_authority.HostAuthority.captureWithPermissionStateAndMcpView(
+            return try subagent_authority.HostAuthority.captureWithPermissionState(
                 alloc,
                 snapshot.tools,
                 snapshot.integrations,
                 snapshot.rules,
                 snapshot.grants,
                 snapshot.permission_state,
-                if (snapshot.mcp_view) |*view| view else null,
             );
         }
 
@@ -4490,47 +4474,22 @@ pub fn Runtime(comptime App: type) type {
                 app.permission_state.authority_mutex.unlock(io_mod.getIo());
             };
             const instance = instanceWithSession(app, root_id) orelse return error.HostAuthorityUnavailable;
-            const integrations = if (comptime @hasDecl(App, "snapshotMcpToolNames"))
-                try app.snapshotMcpToolNames(alloc)
-            else
-                try alloc.alloc([]u8, 0);
-            defer {
-                for (integrations) |name| alloc.free(name);
-                alloc.free(integrations);
-            }
-            var mcp_view: ?mcp_access.View = if (comptime @hasDecl(App, "snapshotMcpAccessView"))
-                try app.snapshotMcpAccessView(
-                    alloc,
-                    root_id,
-                    root_id,
-                    app.permission_engine.rules,
-                )
-            else
-                null;
-            defer if (mcp_view) |*view| view.deinit(alloc);
             var permission_state = instance.session.snapshotPermissionState(alloc) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.HostAuthorityUnavailable,
             };
             defer permission_state.deinit(alloc);
-            var authority = try subagent_tool_host.captureHostAuthorityWithMcpView(
+            const authority = try subagent_tool_host.captureHostAuthority(
                 alloc,
                 .{
                     .tool_set = app.toolAdvertisementSet(instance),
                     .mode = .full,
                 },
-                integrations,
+                &.{},
                 if (comptime @hasField(App, "permission_engine")) app.permission_engine.rules else .{},
                 if (comptime @hasField(App, "permission_engine")) app_permission_runtime.Runtime(App).grantsOf(app, instance) else &.{},
                 permission_state,
-                if (mcp_view) |*view| view else null,
             );
-            errdefer authority.deinit(alloc);
-            // The instance's own profile narrows the MCP servers its tree starts
-            // from, as it narrows the tools above.
-            if (comptime agents.hasAgentField(App, "profile")) {
-                try subagent_authority.narrowHostToMcpServers(alloc, &authority, &instance.profile.profile);
-            }
             return authority;
         }
 
@@ -5043,7 +5002,6 @@ const TestApp = struct {
     permission_state: struct {
         authority_mutex: std.Io.Mutex = .init,
     } = .{},
-    mcp_tool_names: std.ArrayList([]u8) = .empty,
 
     fn init(alloc: Allocator, workspace_root: []const u8) !TestApp {
         return .{
@@ -5072,19 +5030,6 @@ const TestApp = struct {
         );
     }
 
-    pub fn snapshotMcpToolNames(self: *TestApp, alloc: Allocator) ![][]u8 {
-        const names = try alloc.alloc([]u8, self.mcp_tool_names.items.len);
-        var initialized: usize = 0;
-        errdefer {
-            for (names[0..initialized]) |name| alloc.free(name);
-            alloc.free(names);
-        }
-        for (self.mcp_tool_names.items, names) |name, *owned| {
-            owned.* = try alloc.dupe(u8, name);
-            initialized += 1;
-        }
-        return names;
-    }
 
     pub fn terminalTitle(self: *TestApp) host_capability.TerminalTitle {
         return .{
@@ -5147,8 +5092,6 @@ const TestApp = struct {
         self.agent().worker.deinit(std.heap.c_allocator);
         self.selected_model.deinit(self.alloc);
         self.permission_engine.deinit(self.alloc);
-        for (self.mcp_tool_names.items) |name| self.alloc.free(name);
-        self.mcp_tool_names.deinit(self.alloc);
         self.alloc.free(self.workspace_root);
         self.* = undefined;
     }
@@ -5857,14 +5800,13 @@ test "interactive subagent host resolves current tools rules grants and integrat
     try std.testing.expectEqual(@as(usize, 0), initial.integrations.len);
 
     try app.permission_engine.allow(alloc, "run_command", "zig build test");
-    try app.mcp_tool_names.append(alloc, try alloc.dupe(u8, "mcp_fixture_echo"));
     var changed = try host.host_authority.resolve_fn(
         host.host_authority.context,
         alloc,
         root_id,
     );
     defer changed.deinit(alloc);
-    try std.testing.expectEqualStrings("mcp_fixture_echo", changed.integrations[0]);
+    try std.testing.expectEqual(@as(usize, 0), changed.integrations.len);
     try std.testing.expectEqualStrings("zig build test", changed.grants[0].target_path);
     try std.testing.expect(initial.generation != changed.generation);
 
@@ -5878,7 +5820,6 @@ test "interactive subagent host resolves current tools rules grants and integrat
         alloc,
         try types.dupePermissionRuleSet(alloc, .{ .rules = &denied_rules }),
     );
-    alloc.free(app.mcp_tool_names.pop().?);
     var revoked = try host.host_authority.resolve_fn(
         host.host_authority.context,
         alloc,
