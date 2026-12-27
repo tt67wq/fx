@@ -932,21 +932,6 @@ pub fn acquireTimedAdvisoryLockWithOps(
     return acquireTimedAdvisoryLockControlled(dir, name, deadline_ms, null, ops);
 }
 
-pub fn acquireTimedAdvisoryLockCancellable(
-    dir: *VerifiedDir,
-    name: []const u8,
-    deadline_ms: u64,
-    cancel_flag: *const std.atomic.Value(bool),
-) !TimedAdvisoryLock {
-    return acquireTimedAdvisoryLockControlled(
-        dir,
-        name,
-        deadline_ms,
-        cancel_flag,
-        .{},
-    );
-}
-
 pub fn acquireTimedAdvisoryLockCancellableWithOps(
     dir: *VerifiedDir,
     name: []const u8,

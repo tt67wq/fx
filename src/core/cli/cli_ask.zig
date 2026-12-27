@@ -912,18 +912,6 @@ const AskContext = struct {
         return session_store.imageSnapshotTempDir(self.alloc, &self.image_snapshot_temp_dir);
     }
 
-    fn captureImageAttachment(self: *AskContext, attachment: *ImageAttachment) !void {
-        const snapshot_dir = try self.imageSnapshotStorageDir();
-        defer self.alloc.free(snapshot_dir);
-        try image_attachments.captureImageSnapshotWithBudget(
-            self.alloc,
-            attachment,
-            snapshot_dir,
-            .{ .cancel_flag = self.cancelFlag() },
-        );
-        if (self.v2 != null) try image_attachments.inlineCapturedSnapshot(self.alloc, attachment);
-    }
-
     fn captureImageAttachments(self: *AskContext, attachments: []ImageAttachment) !void {
         const snapshot_dir = try self.imageSnapshotStorageDir();
         defer self.alloc.free(snapshot_dir);
@@ -4377,23 +4365,6 @@ fn testPresentKeyStartup(alloc: Allocator, _: oauth_transport.Provider, _: host.
     };
     state.selected_model = try alloc.dupe(u8, default_model);
     state.context_enabled = true;
-    return state;
-}
-
-fn testMissingKeyAcknowledgedStartup(alloc: Allocator, transport: oauth_transport.Provider, secret_store: host.SecretStore, default_model: []const u8, default_agent_step_limit: usize, _: ?model_provider.ProviderId, _: ?[]const u8, _: []const config_runtime.SettingOverride) !app_lifecycle.StartupState {
-    var state = try testMissingKeyStartup(alloc, transport, secret_store, default_model, default_agent_step_limit, null, null, &.{});
-    state.yolo_acknowledged = true;
-    return state;
-}
-
-fn testMissingKeyDiagnosticStartup(alloc: Allocator, transport: oauth_transport.Provider, secret_store: host.SecretStore, default_model: []const u8, default_agent_step_limit: usize, _: ?model_provider.ProviderId, _: ?[]const u8, _: []const config_runtime.SettingOverride) !app_lifecycle.StartupState {
-    var state = try testMissingKeyStartup(alloc, transport, secret_store, default_model, default_agent_step_limit, null, null, &.{});
-    errdefer state.deinit(alloc);
-    state.config_diagnostics = try alloc.alloc(config_runtime.ConfigDiagnostic, 1);
-    state.config_diagnostics[0] = .{
-        .layer = .user,
-        .cause = .malformed_settings,
-    };
     return state;
 }
 

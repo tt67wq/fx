@@ -111,16 +111,6 @@ pub const ParseOutcome = union(enum) {
     }
 };
 
-pub fn hostDisposition(outcome: ParseOutcome) HostDisposition {
-    return switch (outcome) {
-        .valid => |result| switch (result.decision) {
-            .clear => .clear,
-            .caution => .caution,
-        },
-        .evidence_incomplete, .invalid => .unavailable,
-    };
-}
-
 pub const CommandAction = struct {
     command: []const u8,
     resolved_cwd: []const u8,

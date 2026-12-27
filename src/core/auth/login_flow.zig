@@ -1180,10 +1180,6 @@ fn realSleepMs(_: ?*anyopaque, ms: u64) void {
     io_mod.sleep(ms *| std.time.ns_per_ms);
 }
 
-fn unavailableWaitForEnter(_: ?*anyopaque, _: u64) bool {
-    return false;
-}
-
 fn realWaitForEnter(_: ?*anyopaque, timeout_ms: u64) bool {
     var fds = [_]std.posix.pollfd{.{
         .fd = std.posix.STDIN_FILENO,

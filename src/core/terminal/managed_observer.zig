@@ -56,38 +56,6 @@ pub const InputReview = struct {
     }
 };
 
-pub fn inspectInput(ctx: Context, session_id: []const u8) !InputReview {
-    var authority = try reloadAuthority(ctx, session_id);
-    defer authority.deinit();
-    var inspected = try execute(ctx, .{ .inspect = .{
-        .session_id = session_id,
-        .authority = authority.view(),
-    } });
-    defer inspected.deinit(ctx.alloc);
-    const value = switch (inspected.view()) {
-        .failure => |failure| return mapTerminalFailure(failure.code),
-        .success => |success| switch (success) {
-            .inspect => |value| value,
-            else => return error.InvalidTerminalResult,
-        },
-    };
-    if (!std.mem.eql(u8, value.session.session_id, session_id) or
-        value.session.lifecycle != .running) return error.TerminalNotReady;
-    const command = value.command orelse return error.TerminalCommandUnavailable;
-    const owned_id = try ctx.alloc.dupe(u8, session_id);
-    errdefer ctx.alloc.free(owned_id);
-    const owned_command = try ctx.alloc.dupe(u8, command);
-    errdefer ctx.alloc.free(owned_command);
-    const owned_cwd = try ctx.alloc.dupe(u8, value.cwd);
-    errdefer ctx.alloc.free(owned_cwd);
-    return .{
-        .session_id = owned_id,
-        .launch_command = owned_command,
-        .cwd = owned_cwd,
-        .screen = try currentScreenText(ctx, session_id, authority.view()),
-    };
-}
-
 pub fn refresh(
     ctx: Context,
     execution_id: []const u8,

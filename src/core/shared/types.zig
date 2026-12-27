@@ -2016,14 +2016,6 @@ pub fn validGatewayTeam(team: []const u8) bool {
     return true;
 }
 
-pub fn validCredentialAccountId(account_id: []const u8) bool {
-    if (account_id.len == 0 or account_id.len > 1024) return false;
-    for (account_id) |byte| {
-        if (byte < 0x21 or byte > 0x7e) return false;
-    }
-    return true;
-}
-
 pub const ProviderCompletionDisposition = enum {
     completed,
     length_limited,

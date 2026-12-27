@@ -3518,10 +3518,6 @@ const PromptContextFixture = struct {
             .permission_mode = self.permission_mode,
         };
     }
-
-    fn staticInput(self: *PromptContextFixture) StaticContextInput {
-        return .{ .project_context = self.project_context };
-    }
 };
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {

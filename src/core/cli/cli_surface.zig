@@ -2681,23 +2681,6 @@ const McpCliAuthorization = struct {
     deps: RunDeps,
 };
 
-fn openTopLevelMcpUrl(
-    raw: ?*anyopaque,
-    alloc: Allocator,
-    url: []const u8,
-) anyerror!bool {
-    const presentation: *const McpCliAuthorization = @ptrCast(@alignCast(raw.?));
-    var encoded_url = try text_utils.encodeTerminalSafe(alloc, url, std.math.maxInt(usize));
-    defer encoded_url.deinit(alloc);
-    try writeStdout(presentation.deps, "Open this URL to authenticate the MCP server:\n");
-    try writeStdout(presentation.deps, encoded_url.bytes);
-    try writeStdout(presentation.deps, "\n\nWaiting for browser authorization...\n");
-    if (io_mod.getenv("FX_NO_OPEN_BROWSER") == null) {
-        _ = try presentation.opener.open(alloc, url);
-    }
-    return true;
-}
-
 fn writeMcpProfileWarningIfPresent(
     alloc: Allocator,
     cfg: Config,
@@ -2934,31 +2917,6 @@ fn permissionModeForSnapshot(mode: anytype) types.PermissionMode {
         .auto => .auto,
         .yolo => .yolo,
     };
-}
-
-fn permissionModeLabel(mode: anytype) []const u8 {
-    return switch (mode) {
-        .ask => "ask",
-        .auto => "auto",
-        .yolo => "yolo",
-    };
-}
-
-fn permissionRulesForSnapshot(alloc: Allocator, active_rules: anytype) !types.PermissionRuleSet {
-    if (active_rules.rules.len == 0) return .{};
-    const rules = try alloc.alloc(types.PermissionRule, active_rules.rules.len);
-    for (active_rules.rules, 0..) |rule, i| {
-        rules[i] = .{
-            .permission = rule.permission,
-            .pattern = rule.pattern,
-            .action = switch (rule.action) {
-                .allow => .allow,
-                .ask => .ask,
-                .deny => .deny,
-            },
-        };
-    }
-    return .{ .rules = rules };
 }
 
 /// One detail per id when the provider described its models, by the same capability merge a
@@ -6328,19 +6286,6 @@ fn stubLoadStartupState(
     return state;
 }
 
-fn stubLoadStartupStateWithoutCredentials(
-    alloc: Allocator,
-    _: []const u8,
-    default_agent_step_limit: usize,
-) !app_lifecycle.StartupState {
-    var state = app_lifecycle.StartupState{
-        .agent_step_limit = default_agent_step_limit,
-    };
-    errdefer state.deinit(alloc);
-    state.workspace_root = try alloc.dupe(u8, "/tmp/fx");
-    return state;
-}
-
 fn failingStartupStateWithoutCredentials(
     _: Allocator,
     _: []const u8,
@@ -6366,16 +6311,6 @@ fn stubLoadStartupStatus(
         .permission_mode = config_runtime.default_permission_mode,
         .agent_step_limit = default_agent_step_limit,
     };
-}
-
-fn failingStartupState(
-    _: Allocator,
-    _: oauth_transport.Provider,
-    _: host.SecretStore,
-    _: []const u8,
-    _: usize,
-) !app_lifecycle.StartupState {
-    return error.StartupShouldNotRun;
 }
 
 const ModelFetchProbe = struct {

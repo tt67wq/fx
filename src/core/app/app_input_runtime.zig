@@ -1270,11 +1270,6 @@ pub fn Runtime(comptime App: type) type {
             return false;
         }
 
-        fn presentedSubagentApproval(app: *const App) bool {
-            _ = app;
-            return false;
-        }
-
         fn approvalOwnsCurrentSurface(_: *const App, agent: *const AppAgent) bool {
             return agent.approval_prompt.isActive();
         }
@@ -1991,13 +1986,6 @@ pub fn Runtime(comptime App: type) type {
             if (!app.skills.menu.origin.isMention()) return;
             app.skills.closeMenu();
             app.shell.render_requests.request(.footer);
-        }
-
-        fn closeSkillsMenu(app: *App) bool {
-            if (comptime !@hasField(App, "skills")) return false;
-            if (!app.skills.menu.active) return false;
-            app.skills.closeMenu();
-            return true;
         }
 
         fn closeHelpMenu(app: *App, clear_query: bool) bool {
@@ -3145,14 +3133,6 @@ const FakeApprovalShell = struct {
         self.transcript.deinit(alloc);
     }
 
-    fn updateRawBytesEntry(_: *FakeApprovalShell, _: std.mem.Allocator, _: u32, _: []const u8) !bool {
-        return false;
-    }
-
-    fn appendRawTranscriptEntry(_: *FakeApprovalShell, _: std.mem.Allocator, _: []const u8) !u32 {
-        return 1;
-    }
-
     pub fn scrollFullTranscript(
         _: *FakeApprovalShell,
         _: input_action.MouseWheel,
@@ -3213,10 +3193,6 @@ const FakeApprovalCancelApp = struct {
         self.input_runtime.entities.image_tokens.clearRetainingCapacity();
         for (self.agent().pending_images.items) |image| types.freeImageAttachment(self.alloc, image);
         self.agent().pending_images.clearRetainingCapacity();
-    }
-
-    fn ensureTrailingBlankRow(self: *FakeApprovalCancelApp) !void {
-        try self.transcript.appendSlice(self.alloc, "\n\n");
     }
 
     fn writeTranscript(self: *FakeApprovalCancelApp, content: []const u8, redraw: bool) !void {

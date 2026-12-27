@@ -515,12 +515,6 @@ pub fn retentionSourceMap(alloc: Allocator, text: []const u8, cols: u16) !Retent
     return map;
 }
 
-pub fn retentionSourceRows(alloc: Allocator, text: []const u8, cols: u16) ![]usize {
-    var map = try retentionSourceMap(alloc, text, cols);
-    defer map.deinit(alloc);
-    return map.rows.toOwnedSlice(alloc);
-}
-
 /// Reflow canonical command output as literal terminal text. Every physical
 /// row owns its gutter; Markdown continuation markers are deliberately not
 /// interpreted, and tabs advance to the terminal's absolute eight-column

@@ -123,15 +123,6 @@ pub const Budget = struct {
 /// Days since the Unix epoch, in UTC.
 /// Days since the Unix epoch for a civil date, from Howard Hinnant's
 /// days-from-civil algorithm with March as the first month.
-pub fn civilDay(y: i64, m: i64, d: i64) i64 {
-    const year = if (m <= 2) y - 1 else y;
-    const era = @divFloor(year, 400);
-    const year_of_era = year - era * 400;
-    const day_of_year = @divFloor(153 * @mod(m + 9, 12) + 2, 5) + d - 1;
-    const day_of_era = year_of_era * 365 + @divFloor(year_of_era, 4) - @divFloor(year_of_era, 100) + day_of_year;
-    return era * 146097 + day_of_era - 719468;
-}
-
 pub fn utcDay(ms: i64) i64 {
     return @divFloor(ms, std.time.ms_per_day);
 }

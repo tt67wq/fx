@@ -2082,10 +2082,6 @@ pub fn Runtime(comptime App: type) type {
             return false;
         }
 
-        fn catalogMenuActive(app: *const App) bool {
-            return modelMenuActive(app) and !settingsMenuActive(app);
-        }
-
         fn activityProjection(app: *const App) activity_runtime.ActivityProjection {
             return shell_runtime.activityProjection(&app.shell);
         }
@@ -3851,31 +3847,6 @@ const CoordinatorTestTerminalClient = struct {
     snapshot_alloc: std.mem.Allocator = std.testing.allocator,
     snapshot_count: usize = 0,
     source_running: bool = false,
-
-    fn terminalProjection(
-        self: *CoordinatorTestTerminalClient,
-        _: std.mem.Allocator,
-    ) std.mem.Allocator.Error!terminal_ui_projection.Snapshot {
-        self.snapshot_count += 1;
-        const rows = try self.snapshot_alloc.alloc(
-            terminal_ui_projection.Row,
-            @intFromBool(self.source_running),
-        );
-        errdefer self.snapshot_alloc.free(rows);
-        if (self.source_running) {
-            const session_id = try self.snapshot_alloc.dupe(u8, "terminal-test");
-            errdefer self.snapshot_alloc.free(session_id);
-            rows[0] = .{
-                .session_id = session_id,
-                .label = try self.snapshot_alloc.dupe(u8, "test command"),
-                .lifecycle = .running,
-                .attention = .{},
-                .backend = .native,
-            };
-        }
-        self.source_running = false;
-        return .{ .alloc = self.snapshot_alloc, .rows = rows };
-    }
 };
 
 const CoordinatorTestApp = struct {
@@ -3992,14 +3963,6 @@ const CoordinatorTestApp = struct {
             }
         }
         return fallback;
-    }
-
-    fn isFileIndexLoading(_: *CoordinatorTestApp) bool {
-        return false;
-    }
-
-    fn isFileIndexFailed(_: *CoordinatorTestApp) bool {
-        return false;
     }
 
     pub fn agent(self: anytype) @TypeOf(&self.main_agent) {

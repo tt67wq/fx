@@ -2095,40 +2095,8 @@ const FakeShell = struct {
         self.raw_entries.deinit(alloc);
     }
 
-    fn nativeHistoryActive(self: *const FakeShell) bool {
-        return self.native_history_active;
-    }
-
-    fn trimTrailingBlankLines(self: *FakeShell) void {
-        self.trim_calls += 1;
-    }
-
-    fn appendRawTranscriptEntry(self: *FakeShell, alloc: std.mem.Allocator, line: []const u8) !u32 {
-        try self.raw_entries.append(alloc, try alloc.dupe(u8, line));
-        return @intCast(self.raw_entries.items.len);
-    }
-
     fn appendFullDetailRecord(self: *FakeShell, alloc: std.mem.Allocator, notice: types.SemanticNotice) !void {
         return self.lifecycle.appendFullDetailRecord(alloc, notice);
-    }
-
-    fn appendRawTranscriptEntryClassified(self: *FakeShell, alloc: std.mem.Allocator, line: []const u8, class: transcript_runtime.RawEntryClass) !u32 {
-        self.last_class = class;
-        return self.appendRawTranscriptEntry(alloc, line);
-    }
-
-    fn updateRawBytesEntry(self: *FakeShell, alloc: std.mem.Allocator, entry_id: u32, line: []const u8) !bool {
-        const index = entry_id - 1;
-        alloc.free(self.raw_entries.items[index]);
-        self.raw_entries.items[index] = try alloc.dupe(u8, line);
-        self.updated_entries += 1;
-        return true;
-    }
-
-    fn setRawEntryClass(self: *FakeShell, entry_id: u32, class: transcript_runtime.RawEntryClass) bool {
-        _ = entry_id;
-        self.last_class = class;
-        return true;
     }
 
     pub fn applyToolLifecycle(
@@ -2202,11 +2170,6 @@ const FakeShell = struct {
         return self.lifecycle.lifecyclePinCount();
     }
 
-    fn replaceableEntryId(self: *FakeShell) ?u32 {
-        _ = self;
-        return null;
-    }
-
     fn resetCommandOutputDisplay(self: *FakeShell, alloc: std.mem.Allocator, reason: []const u8) void {
         _ = alloc;
         _ = reason;
@@ -2222,11 +2185,6 @@ const FakePacer = struct {
     flushed: usize = 0,
     completed_assistant_presentation_tail: bool = false,
 
-    fn flushPendingText(self: *FakePacer, callbacks: anytype) !void {
-        _ = callbacks;
-        self.flushed += 1;
-    }
-
     fn hasCompletedAssistantPresentationTail(self: *const FakePacer) bool {
         return self.completed_assistant_presentation_tail;
     }
@@ -2237,19 +2195,6 @@ const FakeSubagents = struct {
     child_busy: bool = false,
     child_shell: FakeShell = .{},
     child_render_requests: render_request.RenderRequestState = .{},
-
-    fn isViewActive(self: FakeSubagents) bool {
-        return self.view_active;
-    }
-
-    fn childConversationRuntime(self: *FakeSubagents) ?*FakeShell {
-        if (!self.view_active) return null;
-        return &self.child_shell;
-    }
-
-    fn activeRenderRequests(self: *FakeSubagents) *render_request.RenderRequestState {
-        return &self.child_render_requests;
-    }
 
     fn deinit(self: *FakeSubagents, alloc: std.mem.Allocator) void {
         self.child_shell.deinit(alloc);
@@ -2304,32 +2249,12 @@ const FakeApp = struct {
         self.transcript.deinit(self.alloc);
     }
 
-    fn pacerCallbacks(self: *FakeApp) void {
-        _ = self;
-    }
-
     pub fn appendFinishedPrompt(self: *FakeApp, finished: types.FinishedPrompt) !void {
         if (self.finish_persistence_error) |err| return err;
         const owned = try types.dupeFinishedPrompt(self.alloc, finished);
         errdefer types.freeFinishedPrompt(self.alloc, owned);
         try self.persisted_finishes.append(self.alloc, owned);
         if (finished.snapshot_file_ownership) |ownership| ownership.transfer();
-    }
-
-    fn writeTranscript(self: *FakeApp, text: []const u8, record: bool) !void {
-        _ = record;
-        try self.transcript.appendSlice(self.alloc, text);
-    }
-
-    fn writeDomainNotice(self: *FakeApp, notice: types.SemanticNotice, _: bool) !void {
-        try self.transcript.appendSlice(self.alloc, notice.topic);
-        try self.transcript.appendSlice(self.alloc, ":");
-        try self.transcript.appendSlice(self.alloc, notice.body);
-    }
-
-    fn writeTranscriptClassified(self: *FakeApp, text: []const u8, record: bool, class: transcript_runtime.RawEntryClass) !void {
-        self.last_class = class;
-        try self.writeTranscript(text, record);
     }
 
     fn appendReplaceableTranscriptLine(self: *FakeApp, text: []const u8) !u32 {
@@ -2343,25 +2268,8 @@ const FakeApp = struct {
         return self.appendReplaceableTranscriptLine(text);
     }
 
-    fn appendReplaceableTranscriptLineSilent(self: *FakeApp, text: []const u8) !u32 {
-        self.replaceable_silent_count += 1;
-        try self.transcript.appendSlice(self.alloc, text);
-        return @intCast(self.replaceable_silent_count);
-    }
-
-    fn appendReplaceableTranscriptLineSilentClassified(self: *FakeApp, text: []const u8, class: transcript_runtime.RawEntryClass) !u32 {
-        self.last_class = class;
-        return self.appendReplaceableTranscriptLineSilent(text);
-    }
-
     fn replaceTrailingTranscriptLine(self: *FakeApp, text: []const u8) !bool {
         self.replace_count += 1;
-        try self.transcript.appendSlice(self.alloc, text);
-        return false;
-    }
-
-    fn replaceTrailingTranscriptLineSilent(self: *FakeApp, text: []const u8) !bool {
-        self.replace_silent_count += 1;
         try self.transcript.appendSlice(self.alloc, text);
         return false;
     }

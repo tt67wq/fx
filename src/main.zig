@@ -4506,10 +4506,6 @@ fn handleSigWinchNative(_: std.posix.SIG) callconv(.c) void {
     resize_interlock.noteResizeSignal();
 }
 
-fn handleSigWinchWeb() callconv(.c) void {
-    resize_interlock.noteResizeSignal();
-}
-
 const handle_sigwinch: app_lifecycle.ResizeHandler = handleSigWinchNative;
 
 test "interactive startup does not begin with synthetic resize pending" {

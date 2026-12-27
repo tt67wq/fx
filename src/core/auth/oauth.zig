@@ -137,24 +137,6 @@ pub fn expiryTimestampMs(now_ms: i64, expires_in_seconds: i64) OAuthError!i64 {
     return std.math.add(i64, now_ms, duration_ms) catch OAuthError.InvalidOAuthResponse;
 }
 
-pub fn randomUrlSafeSecret(alloc: Allocator) ![]u8 {
-    var entropy: [32]u8 = undefined;
-    try io_mod.getIo().randomSecure(&entropy);
-    const encoded_len = std.base64.url_safe_no_pad.Encoder.calcSize(entropy.len);
-    const encoded = try alloc.alloc(u8, encoded_len);
-    _ = std.base64.url_safe_no_pad.Encoder.encode(encoded, &entropy);
-    return encoded;
-}
-
-pub fn pkceChallengeAlloc(alloc: Allocator, verifier: []const u8) ![]u8 {
-    var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(verifier, &digest, .{});
-    const encoded_len = std.base64.url_safe_no_pad.Encoder.calcSize(digest.len);
-    const encoded = try alloc.alloc(u8, encoded_len);
-    _ = std.base64.url_safe_no_pad.Encoder.encode(encoded, &digest);
-    return encoded;
-}
-
 pub fn isLoopbackHttpUrl(url: []const u8) bool {
     const uri = std.Uri.parse(url) catch return false;
     if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") or
@@ -170,19 +152,6 @@ pub fn isLoopbackHttpUrl(url: []const u8) bool {
     return std.mem.eql(u8, host_name, "127.0.0.1") or
         std.ascii.eqlIgnoreCase(host_name, "localhost") or
         std.mem.eql(u8, host_name, "[::1]");
-}
-
-pub fn configuredEndpoint(
-    alloc: Allocator,
-    env_name: []const u8,
-    default_url: []const u8,
-) ![]u8 {
-    const configured = io_mod.getenv(env_name);
-    const candidate = configured orelse default_url;
-    if (configured != null and !isLoopbackHttpUrl(candidate)) {
-        return error.InvalidE2EOAuthEndpoint;
-    }
-    return alloc.dupe(u8, candidate);
 }
 
 pub fn discover(

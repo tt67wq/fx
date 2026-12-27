@@ -1700,10 +1700,6 @@ pub const Runtime = struct {
     }
 
     /// A child's saved preferences, read without opening it. Caller owns.
-    fn childPreferences(self: *Runtime, alloc: Allocator, child_id: []const u8) !session_codec.DurableSessionPreferences {
-        return self.children.parent.store.childPreferences(alloc, child_id);
-    }
-
     fn encodeManaged(
         self: *Runtime,
         alloc: Allocator,

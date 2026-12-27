@@ -296,36 +296,6 @@ pub fn fetchUsageGet(
 /// sockets. Pulses `cooperative_pulse` while the host has nothing ready.
 /// Redirects are the host's: `fetch` follows them and drops `authorization`
 /// when one leaves the origin.
-pub fn fetchUsageGetThroughHost(
-    alloc: std.mem.Allocator,
-    transport: host_stream_provider.Transport,
-    bearer: []const u8,
-    gateway_team: ?[]const u8,
-    url: []const u8,
-    cancel_flag: *std.atomic.Value(bool),
-    cooperative_pulse: ?agent_stream_provider.CooperativePulse,
-) !GetResult {
-    const authorization = try alloc.print("Bearer {s}", .{bearer});
-    defer secret.zeroAndFree(alloc, authorization);
-    var headers_buf: [5]std.http.Header = undefined;
-    headers_buf[0] = .{ .name = "authorization", .value = authorization };
-    const extra = usageExtraHeaders(headers_buf[1..5], gateway_team);
-    const response = try host_stream_provider.get(
-        alloc,
-        transport,
-        url,
-        headers_buf[0 .. 1 + extra.len],
-        usage_response_max_bytes,
-        cancel_flag,
-        std.Io.Clock.Timestamp.fromNow(io_mod.getIo(), .{
-            .clock = .awake,
-            .raw = .fromMilliseconds(usage_request_timeout_ms),
-        }),
-        cooperative_pulse,
-    );
-    return .{ .status = response.status, .body = response.body };
-}
-
 /// The headers a usage GET sends besides `authorization`: the AI Gateway
 /// team. Borrows from the arguments.
 fn usageExtraHeaders(buf: *[4]std.http.Header, gateway_team: ?[]const u8) []const std.http.Header {
@@ -633,15 +603,6 @@ pub fn gatewayBaseUrl() []const u8 {
         return default_gateway_base_url;
     }
     return override;
-}
-
-pub fn generationBaseUrl() []const u8 {
-    return std.mem.trimEnd(u8, gatewayBaseUrl(), "/");
-}
-
-pub fn isTrustedGenerationOrigin(origin: []const u8) bool {
-    return std.mem.eql(u8, origin, default_gateway_base_url) or
-        isLoopbackHttpUrl(origin);
 }
 
 pub fn postGatewayCompletion(

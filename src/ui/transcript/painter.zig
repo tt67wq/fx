@@ -3623,10 +3623,6 @@ const TestFooterViewport = struct {
     externally_invalidated: bool = false,
     has_frame: bool = false,
     geometry: TestFooterGeometry = .{},
-
-    fn invalidateAfterExternalClear(self: *TestFooterViewport) void {
-        self.externally_invalidated = true;
-    }
 };
 
 const TestPaintTrace = struct {
@@ -3664,11 +3660,6 @@ const TestTranscriptPainterHost = struct {
 
     fn deinit(self: *TestTranscriptPainterHost) void {
         self.emitted.deinit(self.alloc);
-    }
-
-    fn emit(self: *TestTranscriptPainterHost, _: *Metrics, bytes: []const u8) !void {
-        try self.emitted.appendSlice(self.alloc, bytes);
-        if (self.shadow) |shadow| try shadow.feed(bytes);
     }
 
     fn footerTopRowForExtra(self: *TestTranscriptPainterHost, _: u16) u16 {

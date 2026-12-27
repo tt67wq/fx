@@ -440,20 +440,6 @@ fn statuslineValueColumn(width: u16) usize {
     return @min(indent + widest_label + column_gap, width);
 }
 
-fn formatDuration(buf: anytype, duration_ms: u64) []const u8 {
-    const total_seconds = duration_ms / 1000;
-    const hours = total_seconds / 3600;
-    const minutes = (total_seconds % 3600) / 60;
-    const seconds = total_seconds % 60;
-    if (hours > 0) {
-        return std.mem.print(buf, "{d}h {d}m {d}s", .{ hours, minutes, seconds }) catch "Unavailable";
-    }
-    if (minutes > 0) {
-        return std.mem.print(buf, "{d}m {d}s", .{ minutes, seconds }) catch "Unavailable";
-    }
-    return std.mem.print(buf, "{d}s", .{seconds}) catch "Unavailable";
-}
-
 test "compact status line menu renders toggled items without choose copy" {
     const projection: CompactCommandMenuProjection = .{ .statusline = .{
         .active = true,

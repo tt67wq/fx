@@ -49,20 +49,6 @@ fn selectCatalogModel(
     return if (entries.len > 0) entries[0].id else null;
 }
 
-fn optionalGatewayApiKey(credential: anytype) ?[]const u8 {
-    if (comptime @typeInfo(@TypeOf(credential.api_key)) == .optional) {
-        return credential.api_key;
-    }
-    return credential.api_key;
-}
-
-fn gatewayCredentialSource(credential: anytype) ?credentials.Source {
-    if (comptime @hasField(@TypeOf(credential), "source")) {
-        return credential.source;
-    }
-    return null;
-}
-
 fn hostManagesAuth(app: anytype) bool {
     if (comptime @hasDecl(@TypeOf(app.auth), "isHostManaged")) {
         return app.auth.isHostManaged();
@@ -2498,10 +2484,6 @@ const TestApp = struct {
 
     pub fn startModelCacheWarmup(self: *TestApp) void {
         self.model_cache_warmup_count += 1;
-    }
-
-    fn writeTranscriptClassified(self: *TestApp, text: []const u8, _: bool, _: anytype) !void {
-        try self.transcript.appendSlice(self.alloc, text);
     }
 
     fn writeDomainNotice(self: *TestApp, notice: types.SemanticNotice, _: bool) !void {

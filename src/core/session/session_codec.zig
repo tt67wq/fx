@@ -615,14 +615,6 @@ pub fn turnUsesNotesSchema(turn: session.HistoryTurn) bool {
     };
 }
 
-pub fn turnNamesImages(turn: session.HistoryTurn, stored: ?*const StoredImages) bool {
-    return switch (turn) {
-        .assistant => |entry| namesImages(entry.user, stored) or executionNamesImages(entry.execution, .{}, stored),
-        .interrupted => |entry| namesImages(entry.user, stored) or executionNamesImages(entry.execution, .{}, stored),
-        .compacted_summary => false,
-    };
-}
-
 /// Whether writing the items of `execution` after `from` names a tool image:
 /// one the host stored, when `stored` is given, or one the session dropped.
 pub fn executionNamesImages(execution: session.ExecutionMemory, from: ExecutionCounts, stored: ?*const StoredImages) bool {
@@ -643,11 +635,6 @@ pub fn toolImagesNameImages(images: []const types.ToolImage, stored: ?*const Sto
 
 /// Whether writing `checkpoint` names an image; with `delta`, only the
 /// execution items after it, which is all a delta progress writes.
-pub fn checkpointNamesImages(checkpoint: RecoveryCheckpoint, delta: ?ExecutionCounts, stored: ?*const StoredImages) bool {
-    if (delta == null and namesImages(checkpoint.user, stored)) return true;
-    return executionNamesImages(checkpoint.execution, delta orelse .{}, stored);
-}
-
 /// The images an in-memory session with an image store keeps: its newest, at most
 /// `max_images` of them holding at most `max_bytes`. An open stages these from
 /// the host's store, with the open turn's, which the window leaves out. Older
@@ -768,10 +755,6 @@ pub fn writeHistoryTurnWithImageBlobs(
 
 /// Like `writeHistoryTurn`, but names the images `names.stored` holds
 /// instead of writing their bytes.
-pub fn writeHistoryTurnNamingImages(writer: *std.Io.Writer, turn: session.HistoryTurn, names: ImageNames) !void {
-    return writeHistoryTurnTo(writer, turn, names);
-}
-
 /// `image_blobs` is `void` to embed inline image bytes, `ImageBlobs` to
 /// collect them, or `ImageNames` to name stored ones. The choice is comptime
 /// so durable writers keep their error set.
@@ -1117,10 +1100,6 @@ fn validateStateWithPermissionMigration(
     }
 }
 
-pub fn validateModelPreference(value: []const u8) !void {
-    try validateModel(value);
-}
-
 pub fn parseConversationLanguage(raw: []const u8) !session.ConversationLanguage {
     try validateConversationLanguageBytes(raw);
     return session.ConversationLanguage.fromSlice(raw) catch error.InvalidDurableField;
@@ -1281,10 +1260,6 @@ pub fn writeRecoveryCheckpoint(writer: *std.Io.Writer, checkpoint: RecoveryCheck
 
 /// Like `writeRecoveryCheckpoint`, but names the images `names.stored` holds
 /// instead of writing their bytes.
-pub fn writeRecoveryCheckpointNamingImages(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, names: ImageNames) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, null, names);
-}
-
 /// How many items of each list in an open turn's execution an earlier
 /// progress already holds.
 pub const ExecutionCounts = struct {
@@ -1302,10 +1277,6 @@ pub fn writeRecoveryCheckpointDelta(writer: *std.Io.Writer, checkpoint: Recovery
 
 /// Like `writeRecoveryCheckpointDelta`, but names the tool images the host
 /// stored instead of writing their bytes.
-pub fn writeRecoveryCheckpointDeltaNamingImages(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, from: ExecutionCounts, names: ImageNames) !void {
-    return writeRecoveryCheckpointFrom(writer, checkpoint, from, names);
-}
-
 fn writeRecoveryCheckpointFrom(writer: *std.Io.Writer, checkpoint: RecoveryCheckpoint, delta: ?ExecutionCounts, image_mode: anytype) !void {
     if (checkpoint.disposition == .history_only) return error.InvalidDurableField;
     if (delta) |from| {
@@ -2037,45 +2008,6 @@ pub const ExecutionHashes = struct {
 
 /// The hashes of `checkpoint`'s user turn and execution items. Allocates in
 /// `alloc`, which owns the result; an arena suits it.
-pub fn executionHashes(alloc: Allocator, checkpoint: RecoveryCheckpoint) !ExecutionHashes {
-    var out: std.Io.Writer.Allocating = .init(alloc);
-    defer out.deinit();
-    try writeUserTurn(&out.writer, checkpoint.user, {});
-    const user = std.hash.Wyhash.hash(0, out.written());
-    const execution = checkpoint.execution;
-    const tool_steps = try alloc.alloc(u64, execution.tool_steps.len);
-    errdefer alloc.free(tool_steps);
-    for (execution.tool_steps, tool_steps) |step, *hash| {
-        out.clearRetainingCapacity();
-        // The turn's execution is rebuilt before each progress, and a result
-        // whose message carries no time is stamped again then, so the
-        // comparison leaves the time out: a progress that extends another
-        // keeps the times it recorded.
-        const results = try alloc.dupe(types.PersistedToolResult, step.tool_results);
-        defer alloc.free(results);
-        for (results) |*result| result.created_at_ms = 0;
-        var stable = step;
-        stable.tool_results = results;
-        try writeExecutionToolStep(&out.writer, stable, .durable, {});
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    const files = try alloc.alloc(u64, execution.files.len);
-    errdefer alloc.free(files);
-    for (execution.files, files) |file, *hash| {
-        out.clearRetainingCapacity();
-        try writeExecutionFileEvidence(&out.writer, file, .durable);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    const steering = try alloc.alloc(u64, execution.steering.len);
-    errdefer alloc.free(steering);
-    for (execution.steering, steering) |entry, *hash| {
-        out.clearRetainingCapacity();
-        try writeExecutionSteering(&out.writer, entry, .durable);
-        hash.* = std.hash.Wyhash.hash(0, out.written());
-    }
-    return .{ .user = user, .tool_steps = tool_steps, .files = files, .steering = steering };
-}
-
 fn hasDurableExecutionMemory(execution: session.ExecutionMemory) bool {
     return !execution.isEmpty() or execution.turn_summary != null or execution.runtime_context != null or execution.sent_rules != null;
 }

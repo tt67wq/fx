@@ -174,10 +174,6 @@ pub const UsageSnapshot = struct {
     }
 };
 
-fn writeOptionalCount(writer: *std.Io.Writer, value: ?u64) !void {
-    if (value) |v| try writer.print("{d}", .{v}) else try writer.writeAll("-");
-}
-
 /// `<prefix>08:14 PDT` for a timestamp in milliseconds, in local time.
 fn writeLocalClock(writer: *std.Io.Writer, prefix: []const u8, ms: i64) !void {
     try writer.writeAll(prefix);
@@ -216,11 +212,6 @@ fn writeUsageFailure(writer: *std.Io.Writer, failure: usage.Failure, service: []
 }
 
 /// `$12.50` for an amount in US cents, or `-`.
-fn writeOptionalCents(writer: *std.Io.Writer, value: ?i64) !void {
-    const cents: u64 = @intCast(@max(value orelse return writer.writeAll("-"), 0));
-    try writer.print("${d}.{d:0>2}", .{ cents / 100, cents % 100 });
-}
-
 fn writeUsageTotalsJson(writer: *std.Io.Writer, totals: usage.report.Totals) !void {
     try writer.print(
         "{{\"total_tokens\":{d},\"input_tokens\":{d},\"output_tokens\":{d},\"cache_read_tokens\":{d},\"cache_write_tokens\":{d},\"reasoning_tokens\":{d},\"request_count\":{d},\"spend\":{d}}}",

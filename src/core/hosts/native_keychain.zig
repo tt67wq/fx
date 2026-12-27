@@ -65,13 +65,6 @@ pub fn userDefaultKeychainAvailable(alloc: std.mem.Allocator) Error!bool {
     return userDefaultKeychainAvailableControlled(alloc, null);
 }
 
-pub fn userDefaultKeychainAvailableCancellable(
-    alloc: std.mem.Allocator,
-    cancel_flag: *const std.atomic.Value(bool),
-) Error!bool {
-    return userDefaultKeychainAvailableControlled(alloc, cancel_flag);
-}
-
 fn userDefaultKeychainAvailableControlled(
     alloc: std.mem.Allocator,
     cancel_flag: ?*const std.atomic.Value(bool),
@@ -387,10 +380,6 @@ pub fn storeMcpHostCredentials(value: []const u8) Error!void {
     if (value.len == 0 or value.len > max_mcp_credentials_bytes) return error.KeychainWriteFailed;
     if (comptime builtin.target.os.tag == .macos) return storeMcpValueMac(mcp_host_credentials_service_name, value);
     return error.UnsupportedPlatform;
-}
-
-pub fn deleteMcpHostCredentials(alloc: std.mem.Allocator) Error!bool {
-    return deleteMcpValueMac(alloc, mcp_host_credentials_service_name);
 }
 
 fn writeFailed(step: []const u8, err: anyerror) Error {

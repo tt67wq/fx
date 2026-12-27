@@ -1739,11 +1739,6 @@ const FakeSession = struct {
         types.freeHistoryTurn(alloc, turn);
     }
 
-    fn languageSnapshot(self: *FakeSession) types.ConversationLanguage {
-        _ = self;
-        return types.ConversationLanguage.default();
-    }
-
     pub fn appendHistoryEntry(self: *FakeSession, alloc: std.mem.Allocator, turn: types.HistoryTurn) !void {
         _ = alloc;
         _ = turn;

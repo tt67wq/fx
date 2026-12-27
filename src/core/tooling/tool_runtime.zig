@@ -3740,10 +3740,6 @@ const TestAutoReview = struct {
             .rationale = try alloc.dupe(u8, self.rationale),
         } };
     }
-
-    fn classifier(self: *@This()) permission_auto_classifier.Classifier {
-        return .withOverride(self, review);
-    }
 };
 
 test "admission input represents prompt capability directly" {
@@ -6623,86 +6619,6 @@ const FilePermissionThreadState = struct {
     err: ?anyerror = null,
 };
 
-fn runFilePermissionOutcome(
-    state: *FilePermissionThreadState,
-    req_ctx: Context,
-    call: ToolCall,
-    mode: PermissionMode,
-) void {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const outcome = tool_admission.requestPermissionOutcome(
-        req_ctx.admissionInput(),
-        arena_state.allocator(),
-        call,
-        mode,
-        &.{},
-    ) catch |err| {
-        state.err = err;
-        return;
-    };
-    if (outcome.tool_failure != null) {
-        state.err = error.UnexpectedToolFailure;
-        return;
-    }
-    state.decision = outcome.decision;
-    const authority = outcome.execution_authority orelse return;
-    switch (authority) {
-        .file_mutation => |file_authority| {
-            state.file_authority = true;
-            state.prepared = file_authority.prepared != null;
-            if (file_authority.prepared) |prepared| {
-                state.additions = prepared.preview.additions;
-            }
-            if (file_authority.grant_offer) |offer| {
-                state.frozen_offer_matches = fileGrantOfferMatchesExpectation(
-                    offer,
-                    state.expected_grant_target,
-                    state.expected_workspace_offer,
-                );
-            }
-        },
-        else => state.err = error.UnexpectedExecutionAuthority,
-    }
-}
-
-fn fileGrantOfferMatchesExpectation(
-    offer: file_mutation_contract.FileGrantOffer,
-    expected_target: []const u8,
-    expected_workspace: bool,
-) bool {
-    const workspace_permissions = [_][]const u8{ "edit", "read", "glob", "grep" };
-    for (offer.grants) |grant| {
-        if (!std.mem.eql(u8, grant.target_path, expected_target)) return false;
-    }
-    if (expected_workspace) {
-        if (offer.scope != .workspace_files) return false;
-        if (offer.grants.len != workspace_permissions.len) return false;
-        for (workspace_permissions) |permission| {
-            var found = false;
-            for (offer.grants) |grant| {
-                found = found or std.mem.eql(
-                    u8,
-                    grant.tool_name,
-                    permission,
-                );
-            }
-            if (!found) return false;
-        }
-        return true;
-    }
-    return switch (offer.scope) {
-        .workspace_files => false,
-        .external_tree => |root| offer.grants.len == 1 and
-            std.mem.eql(u8, offer.grants[0].tool_name, "edit") and
-            std.mem.eql(
-                u8,
-                root,
-                expected_target[0 .. expected_target.len - "/**".len],
-            ),
-    };
-}
-
 fn testFileMutationArgs(
     alloc: Allocator,
     kind: file_mutation_contract.Kind,
@@ -6723,54 +6639,6 @@ fn testFileMutationArgs(
         },
     }
     return try out.toOwnedSlice();
-}
-
-fn testMaxAdmittedLexicalPath(
-    alloc: Allocator,
-    basename: []const u8,
-) ![]u8 {
-    if (basename.len > std.Io.Dir.max_path_bytes) {
-        return error.NameTooLong;
-    }
-    const path = try alloc.alloc(u8, std.Io.Dir.max_path_bytes);
-    var cursor: usize = 0;
-    var remaining = path.len - basename.len;
-    if (remaining % 2 != 0) {
-        if (remaining < "x/../".len) return error.NameTooLong;
-        @memcpy(path[cursor..][0.."x/../".len], "x/../");
-        cursor += "x/../".len;
-        remaining -= "x/../".len;
-    }
-    while (remaining > 0) : (remaining -= 2) {
-        @memcpy(path[cursor..][0..2], "./");
-        cursor += 2;
-    }
-    @memcpy(path[cursor..][0..basename.len], basename);
-    return path;
-}
-
-fn runPermissionRequest(state: *PermissionThreadState, req_ctx: Context, call: ToolCall, mode: PermissionMode) void {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const outcome = tool_admission.requestPermissionOutcome(req_ctx.admissionInput(), arena_state.allocator(), call, mode, &.{}) catch |err| {
-        state.err = err;
-        return;
-    };
-    state.decision = outcome.decision;
-}
-
-fn waitForPermissionPrompt(worker: *WorkerRuntime, expected: []const u8) !u64 {
-    var attempts: usize = 0;
-    while (attempts < 100) : (attempts += 1) {
-        var snapshot = try worker.snapshotState(std.testing.allocator);
-        defer snapshot.deinit(std.testing.allocator);
-        if (snapshot.pending_permission_request) |request| {
-            try expectContains(request.label, expected);
-            return request.id;
-        }
-        io_mod.sleep(1 * std.time.ns_per_ms);
-    }
-    return error.TestExpectedEqual;
 }
 
 const McpFixture = struct {
@@ -6795,20 +6663,12 @@ const McpFixture = struct {
         return true;
     }
 
-    fn hasFalse(_: *anyopaque, _: []const u8) bool {
-        return false;
-    }
-
     fn validateArguments(raw_ctx: *anyopaque, arena: Allocator, _: []const u8, arguments_json: []const u8, _: tool_mcp_runtime.Access) anyerror!tool_mcp_runtime.ValidationResult {
         if (std.mem.eql(u8, arguments_json, "{\"path\":7}")) {
             return .{ .invalid = try arena.dupe(u8, "path must be a string") };
         }
         const ctx: *CountingContext = @ptrCast(@alignCast(raw_ctx));
         return .{ .valid = ctx.runtime_generation };
-    }
-
-    fn callOk(_: *anyopaque, arena: Allocator, _: []const u8, _: []const u8, _: usize, _: tool_mcp_runtime.CallOptions) anyerror!?tool_mcp_runtime.CallResult {
-        return .{ .model_output = try arena.dupe(u8, "mcp ok") };
     }
 
     fn callCounting(raw_ctx: *anyopaque, arena: Allocator, _: []const u8, _: []const u8, _: usize, _: tool_mcp_runtime.CallOptions) anyerror!?tool_mcp_runtime.CallResult {
@@ -6845,18 +6705,6 @@ const McpFixture = struct {
     fn schema(_: *anyopaque, arena: Allocator, name: []const u8, _: types.PermissionRuleSet, _: context_limits.Values, _: tool_mcp_runtime.Access, _: ?*std.atomic.Value(bool)) anyerror!?tool_mcp_runtime.ToolSchemaResult {
         if (!std.mem.eql(u8, name, "mcp_fs_read")) return null;
         return .{ .selected = .{ .model_output = try arena.dupe(u8, "{\"type\":\"function\",\"name\":\"mcp_fs_read\",\"description\":\"Read <context_limit action='literal' />\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"context_limit_rejection\":{\"type\":\"string\"}}}}") } };
-    }
-
-    fn searchRecordingRules(raw_ctx: *anyopaque, arena: Allocator, request: capability_retrieval.Request, permission_rules: types.PermissionRuleSet, limits: context_limits.Values, _: tool_mcp_runtime.Access, _: ?*std.atomic.Value(bool)) anyerror!tool_mcp_runtime.SearchResult {
-        const ctx: *PermissionContext = @ptrCast(@alignCast(raw_ctx));
-        ctx.search_rule_count = permission_rules.rules.len;
-        return search(raw_ctx, arena, request, permission_rules, limits);
-    }
-
-    fn schemaRecordingRules(raw_ctx: *anyopaque, arena: Allocator, name: []const u8, permission_rules: types.PermissionRuleSet, limits: context_limits.Values, access: tool_mcp_runtime.Access, cancel_flag: ?*std.atomic.Value(bool)) anyerror!?tool_mcp_runtime.ToolSchemaResult {
-        const ctx: *PermissionContext = @ptrCast(@alignCast(raw_ctx));
-        ctx.schema_rule_count = permission_rules.rules.len;
-        return schema(raw_ctx, arena, name, permission_rules, limits, access, cancel_flag);
     }
 };
 

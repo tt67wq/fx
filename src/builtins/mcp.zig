@@ -574,12 +574,6 @@ const ListFixture = struct {
         self.calls += 1;
         return alloc.dupe(u8, self.text);
     }
-
-    fn summary(raw_ctx: *anyopaque, alloc: Allocator) ![]u8 {
-        const self: *ListFixture = @ptrCast(@alignCast(raw_ctx));
-        self.summary_calls += 1;
-        return alloc.dupe(u8, "MCP: no servers configured. Use /mcp add <name> <command> [args...].");
-    }
 };
 
 fn tmpRoot(alloc: Allocator, tmp: std.testing.TmpDir) ![]u8 {

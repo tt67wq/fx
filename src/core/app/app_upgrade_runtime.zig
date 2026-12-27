@@ -181,10 +181,6 @@ const TestUpgrader = struct {
         return self.state;
     }
 
-    fn stop(self: *TestUpgrader) void {
-        self.stop_count += 1;
-    }
-
     pub fn takeRenderDirty(self: *TestUpgrader) bool {
         const dirty = self.render_dirty;
         self.render_dirty = false;
@@ -198,10 +194,6 @@ const TestWorker = struct {
 
     pub fn queuedPromptCount(self: *const TestWorker) usize {
         return self.queued_count;
-    }
-
-    fn requestShutdown(self: *TestWorker) void {
-        self.shutdown_count += 1;
     }
 };
 
