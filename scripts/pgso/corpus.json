@@ -762,6 +762,18 @@
       "requires_tmux": false
     },
     {
+      "name": "verify-codemode-display",
+      "argv": [
+        "bun",
+        "test",
+        "--max-concurrency",
+        "1",
+        "./codemode-display.test.ts"
+      ],
+      "test_file": "codemode-display.test.ts",
+      "requires_tmux": true
+    },
+    {
       "name": "verify-codemode-engine",
       "argv": [
         "bun",
