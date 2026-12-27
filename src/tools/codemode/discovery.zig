@@ -23,7 +23,7 @@ pub const catalog_hint =
 
 /// Budget notice appended to the tail of the catalog hint when the byte
 /// gate opens. Shape follows the tool_search limit notice in
-/// src/core/mcp/tool_search.zig: observed / effective / source / override.
+/// tool_search: observed / effective / source / override.
 pub const catalog_budget_clause =
     " Budget: observed={d} bytes effective={d} bytes source={s}; " ++
     "override with --context-limit codemode_catalog_bytes=BYTES|off.";
@@ -280,7 +280,7 @@ fn editDistance(alloc: Allocator, a: []const u8, b: []const u8) !usize {
 }
 
 /// Folds a name for whole-name comparison: lowercase, every non-alphanumeric
-/// byte becomes '_'. mcp__x__y and mcp_x_y therefore compare equal.
+/// byte becomes '_'. tool__x__y and tool_x_y therefore compare equal.
 pub fn normalizedName(alloc: Allocator, name: []const u8) ![]u8 {
     const out = try alloc.alloc(u8, name.len);
     var out_len: usize = 0;
@@ -313,12 +313,12 @@ test "tokenize splits on non-alphanumeric bytes and lowercases" {
     try std.testing.expectEqualStrings("y", tokens[3]);
 }
 
-test "normalized names fold separators so mcp__x__y matches mcp_x_y" {
+test "normalized names fold separators so tool__x__y matches tool_x_y" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const a = try normalizedName(arena, "mcp__x__y");
-    const b = try normalizedName(arena, "mcp_x_y");
+    const a = try normalizedName(arena, "tool__x__y");
+    const b = try normalizedName(arena, "tool_x_y");
     try std.testing.expectEqualStrings(a, b);
 }
 

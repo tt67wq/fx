@@ -1782,7 +1782,7 @@ test "chat completions nested builtin additional and dynamic tool wire" {
     defer dynamic_schema.deinit();
     var request = test_tool_request();
     request.tools.additional_functions = &.{.{ .name = "permission_decision", .description = "Decide." }};
-    request.tools.selected_dynamic = &.{.{ .name = "mcp_docs", .description = "Find docs.", .input_schema = dynamic_schema.value }};
+    request.tools.selected_dynamic = &.{.{ .name = "dynamic_docs", .description = "Find docs.", .input_schema = dynamic_schema.value }};
     const body = try build_request(alloc, request, .{});
     defer alloc.free(body);
     var parsed = try std.json.parseFromSlice(std.json.Value, alloc, body, .{});
@@ -1800,13 +1800,13 @@ test "chat completions nested builtin additional and dynamic tool wire" {
     const shell = tools[1].object.get("function").?.object;
     const nested = shell.get("parameters").?.object.get("properties").?.object.get("request").?.object;
     try std.testing.expectEqualStrings("command", nested.get("required").?.array.items[0].string);
-    try std.testing.expectEqualStrings("mcp_docs", tools[3].object.get("function").?.object.get("name").?.string);
+    try std.testing.expectEqualStrings("dynamic_docs", tools[3].object.get("function").?.object.get("name").?.string);
     var reducer = try Reducer.init(alloc, request, .{});
     defer reducer.deinit();
-    try test_accept(&reducer, "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"mcp-1\",\"function\":{\"name\":\"mcp_docs\",\"arguments\":\"{\\\"query\\\":\\\"zig\\\"}\"}}]}}]}");
+    try test_accept(&reducer, "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"dyn-1\",\"function\":{\"name\":\"dynamic_docs\",\"arguments\":\"{\\\"query\\\":\\\"zig\\\"}\"}}]}}]}");
     var result = try test_finish(&reducer, test_tools_finish);
     defer result.deinit(alloc);
-    try std.testing.expectEqualStrings("mcp_docs", result.completed.completion.tool_calls[0].name);
+    try std.testing.expectEqualStrings("dynamic_docs", result.completed.completion.tool_calls[0].name);
 }
 
 test "chat completions bounds dynamic schema traversal before serialization" {

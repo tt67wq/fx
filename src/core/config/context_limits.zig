@@ -225,8 +225,8 @@ test "context limit overrides accept bytes and off" {
     try std.testing.expectEqual(Name.skill_chunk_bytes, bytes.name);
     try std.testing.expectEqual(@as(usize, 4096), bytes.value.bytes);
 
-    const off = try parseOverride("mcp_description_bytes=off");
-    try std.testing.expectEqual(Name.mcp_description_bytes, off.name);
+    const off = try parseOverride("skill_file_bytes=off");
+    try std.testing.expectEqual(Name.skill_file_bytes, off.name);
     try std.testing.expectEqual(emergency_ceiling_bytes, off.value.effectiveBytes());
 }
 

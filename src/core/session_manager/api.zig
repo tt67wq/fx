@@ -2446,7 +2446,7 @@ const api_tests = struct {
         try testing.expectError(error.InvalidArgument, s.append(&.{.{ .set = .{ .key = .client_prompt, .value = "{\"text\":1}" } }}));
         _ = try s.append(&.{
             .{ .set = .{ .key = .client_prompt, .value = "\"You run inside Mini.\"" } },
-            .{ .set = .{ .key = .tool_identities, .value = "{\"mcp_mini_read\":{\"server\":\"mini\",\"tool\":\"read\"}}" } },
+            .{ .set = .{ .key = .tool_identities, .value = "{\"mini_read\":{\"server\":\"mini\",\"tool\":\"read\"}}" } },
         });
         _ = try s.append(&.{ .turn_started, piece, .turn_committed });
         const id = try gpa.dupe(u8, s.id());
@@ -2458,7 +2458,7 @@ const api_tests = struct {
         var st = try r.state(gpa);
         defer st.deinit(gpa);
         try testing.expectEqualStrings("\"You run inside Mini.\"", st.client_prompt.?);
-        try testing.expectEqualStrings("{\"mcp_mini_read\":{\"server\":\"mini\",\"tool\":\"read\"}}", st.tool_identities.?);
+        try testing.expectEqualStrings("{\"mini_read\":{\"server\":\"mini\",\"tool\":\"read\"}}", st.tool_identities.?);
     }
 };
 

@@ -568,7 +568,7 @@ test "agent request builder overlays selected dynamic schemas" {
         .messages = &messages,
         .tool_choice = .auto,
         .tools = .{ .selected_dynamic = &.{.{
-            .name = "mcp_fs_read",
+            .name = "dynamic_fs_read",
             .description = "Read",
             .input_schema = selected_schema.value,
         }} },
@@ -581,7 +581,7 @@ test "agent request builder overlays selected dynamic schemas" {
     });
     defer std.testing.allocator.free(body);
 
-    try std.testing.expect(std.mem.find(u8, body, "\"name\":\"mcp_fs_read\"") != null);
+    try std.testing.expect(std.mem.find(u8, body, "\"name\":\"dynamic_fs_read\"") != null);
     try std.testing.expect(std.mem.find(u8, body, "\"maxOutputTokens\":64000") != null);
 }
 
@@ -636,7 +636,7 @@ test "required vision request contains only the registered vision schema" {
             .registry = .{ .tools = registered_tools[0..] },
             .additional_functions = &.{read_file_schema},
             .selected_dynamic = &.{.{
-                .name = "mcp_fs_read",
+                .name = "dynamic_fs_read",
                 .description = "Read",
                 .input_schema = dynamic_schema.value,
             }},
@@ -657,7 +657,7 @@ test "required vision request contains only the registered vision schema" {
     try std.testing.expect(std.mem.find(u8, body, "\"name\":\"vision\"") != null);
     try std.testing.expect(std.mem.find(u8, body, "registry-owned vision schema sentinel") != null);
     try std.testing.expect(std.mem.find(u8, body, "\"name\":\"read_file\"") == null);
-    try std.testing.expect(std.mem.find(u8, body, "\"name\":\"mcp_fs_read\"") == null);
+    try std.testing.expect(std.mem.find(u8, body, "\"name\":\"dynamic_fs_read\"") == null);
     try std.testing.expect(std.mem.find(u8, body, "\"maxOutputTokens\":128000") != null);
 }
 

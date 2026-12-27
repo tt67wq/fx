@@ -115,7 +115,7 @@ pub fn writeJsonScalar(alloc: std.mem.Allocator, writer: *std.Io.Writer, value: 
 }
 
 /// `value` as it was before `writeScalar` encoded it, for text that leaves
-/// the model's context, such as `fx mcp call list` output. Decodes only the
+/// the model's context, such as `fx status` output. Decodes only the
 /// entities `writeScalar` writes; any other `&` stays as it is. The result can
 /// hold control bytes, so a caller that shows it encodes it for its own
 /// output. Caller owns the result.

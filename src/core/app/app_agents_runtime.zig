@@ -944,7 +944,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         /// Whether any agent has a turn running or waiting: the main
-        /// agent's or a hosted agent's. Every agent uses the same MCP
+        /// agent's or a hosted agent's. Every agent uses the same tool
         /// servers, so a reload of them waits until none has.
         pub fn anyWorkGoing(app: *App) bool {
             if (app.main_agent.worker.isProcessing() or app.main_agent.worker.queuedPromptCount() > 0) return true;

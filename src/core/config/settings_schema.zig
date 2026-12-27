@@ -45,7 +45,7 @@ pub fn write(writer: *std.Io.Writer, file: File) !void {
         try jw.beginObject();
         try jw.objectField("workspace");
         try jw.beginObject();
-        try field(&jw, "description", "Settings for one workspace. fx reads the workspace's directories and project MCP approvals here, and any other preference it holds.");
+        try field(&jw, "description", "Settings for one workspace. fx reads the workspace's directories here, and any other preference it holds.");
         try writeObjectBody(&jw, .workspace);
         try jw.endObject();
         try jw.endObject();

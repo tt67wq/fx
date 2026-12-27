@@ -1044,10 +1044,6 @@ pub fn Runtime(comptime App: type) type {
                     App.startPromptCredentialPrewarm(app);
                 }
             }
-            // MCP servers start once the first frame is on screen, never before.
-            if (comptime @hasDecl(App, "startMcpHostServers")) {
-                if (snapshot.reasons.contains(.first_frame)) App.startMcpHostServers(app);
-            }
             if (comptime @hasDecl(App, "notePendingFrameCommitted")) {
                 if (result.pending_prompt_presented) {
                     App.notePendingFrameCommitted(app, agent);
@@ -4675,7 +4671,7 @@ test "core.app_render_runtime paints a rebased terminal status after cancellatio
     _ = try app.shell.applyToolLifecycle(alloc, .{ .authoritative_started = .{
         .id = id,
         .reconciles_provisional_call_id = null,
-        .tool_name = "mcp_fixture_echo",
+        .tool_name = "fixture_tool",
         .activity_kind = .command,
     } });
     _ = try flushRebasedPublicationFrame(&app, file, &physical, &history, &offset);
@@ -4684,11 +4680,11 @@ test "core.app_render_runtime paints a rebased terminal status after cancellatio
     const cancelled = try rewritePublicationText(alloc, &physical, history.items);
     defer alloc.free(cancelled);
     try std.testing.expect(std.mem.find(u8, cancelled, "Cancelled") != null);
-    try std.testing.expect(std.mem.find(u8, cancelled, "Cancelled mcp_fixture_echo") == null);
+    try std.testing.expect(std.mem.find(u8, cancelled, "Cancelled fixture_tool") == null);
 
     _ = try app.shell.applyToolLifecycle(alloc, .{ .terminal = .{
         .id = id,
-        .outcome = .{ .kind = .cancelled, .summary = "Cancelled mcp_fixture_echo" },
+        .outcome = .{ .kind = .cancelled, .summary = "Cancelled fixture_tool" },
     } });
     _ = try app.shell.applyToolLifecycle(alloc, .{ .turn_finished = .{
         .turn_id = id.turn_id,
@@ -4700,7 +4696,7 @@ test "core.app_render_runtime paints a rebased terminal status after cancellatio
     try std.testing.expectEqual(@as(u32, 0), try flushRebasedPublicationFrame(&app, file, &physical, &history, &offset));
     const finished = try rewritePublicationText(alloc, &physical, history.items);
     defer alloc.free(finished);
-    try std.testing.expect(std.mem.find(u8, finished, "Cancelled mcp_fixture_echo") != null);
+    try std.testing.expect(std.mem.find(u8, finished, "Cancelled fixture_tool") != null);
     try std.testing.expect(app.shell.transcript_commit_state.stable.flow_materialized);
     try std.testing.expectEqual(@as(u32, 0), try flushRebasedPublicationFrame(&app, file, &physical, &history, &offset));
     const quiet = try rewritePublicationText(alloc, &physical, history.items);

@@ -261,7 +261,7 @@ test "captured admission owns independent authority slices" {
 test "admission accepts more integration names than the admission item cap" {
     const alloc = std.testing.allocator;
     var names: [max_admission_items + 1][]const u8 = undefined;
-    for (&names) |*name| name.* = "mcp_fixture_tool";
+    for (&names) |*name| name.* = "fixture_tool";
     var snapshot = try captureAdmission(alloc, .{
         .parent_id = "01J00000000000000000000000",
         .source_id = "01J00000000000000000000000",

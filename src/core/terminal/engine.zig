@@ -4089,7 +4089,7 @@ test "diff re-anchors the cursor after a glyph with a variation selector" {
     defer previous.deinit();
     var target = try Grid.init(testing.allocator, 20, 1);
     defer target.deinit();
-    try target.feed("a \u{26A1}\u{FE0E}\x1b[12G13 MCP");
+    try target.feed("a \u{26A1}\u{FE0E}\x1b[12G13 XYZ");
 
     var diff: std.Io.Writer.Allocating = .init(testing.allocator);
     defer diff.deinit();

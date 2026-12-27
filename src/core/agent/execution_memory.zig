@@ -938,7 +938,7 @@ test "durable execution memory persists token-shaped values verbatim" {
     const preview = "TOKEN=abcdefghijklmnopqrstuvwxyz";
     const call = ToolCall{
         .id = "call_secret",
-        .name = "mcp__fixture__echo",
+        .name = "fixture_tool",
         .arguments_json = arguments_json,
     };
     const result = try makePersistedToolResult(
@@ -1001,7 +1001,7 @@ test "redactToolArgumentsJson redacts credential keys without hiding benign meta
     const arguments_json =
         \\{"token_count":128,"authorization_docs":"public","cookie_policy":"strict","token":"secret-value-123456","client_secret":"hidden-value-123456"}
     ;
-    const redacted = try redactToolArgumentsJson(alloc, "mcp__fixture__echo", arguments_json);
+    const redacted = try redactToolArgumentsJson(alloc, "fixture_tool", arguments_json);
     defer alloc.free(redacted);
 
     var parsed = try std.json.parseFromSlice(

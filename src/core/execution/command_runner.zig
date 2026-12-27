@@ -41,7 +41,7 @@ pub const Config = struct {
     /// profile command, or null when it was not admitted by a grant.
     shell_grant_epoch: ?u64 = null,
     /// Variables added to the command's environment after `AI_AGENT`,
-    /// such as the `fx mcp call` bridge's address. Borrowed for the run.
+    /// such as a hosted bridge's address. Borrowed for the run.
     extra_environment: []const EnvironmentVariable = &.{},
 };
 

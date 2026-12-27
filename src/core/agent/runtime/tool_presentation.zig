@@ -1748,7 +1748,7 @@ test "fallback tool display never exposes provider search backend names" {
     }
     try std.testing.expectEqualStrings("tool call", fallbackToolDisplay(test_tool_registry, "read_file"));
     try std.testing.expectEqualStrings("tool call", fallbackToolDisplay(test_tool_registry, "run_command"));
-    try std.testing.expectEqualStrings("mcp_custom", fallbackToolDisplay(test_tool_registry, "mcp_custom"));
+    try std.testing.expectEqualStrings("custom_tool", fallbackToolDisplay(test_tool_registry, "custom_tool"));
 }
 
 test "provisional lifecycle preflight distinguishes unknown eligible and ineligible tools" {
@@ -2062,7 +2062,7 @@ test "tracked provisional cancellation retains labels without exposing registere
     try statuses.publish(&hooks, alloc, 9, "read_1", "read_file", .read, "Reading", null, null);
     try statuses.publish(&hooks, alloc, 9, "read_1", "read_file", .read, "Reading", "src/main.zig", null);
     try statuses.publish(&hooks, alloc, 9, "command_1", "run_command", .command, "Running", null, null);
-    try statuses.publish(&hooks, alloc, 9, "mcp_1", "mcp_custom", .read, "Running", null, null);
+    try statuses.publish(&hooks, alloc, 9, "dyn_1", "custom_tool", .read, "Running", null, null);
     try statuses.publish(&hooks, alloc, 9, "search_1", "exa_search", .read, "Searching", null, null);
     try statuses.publish(&hooks, alloc, 9, "search_2", "perplexity_search", .read, "Searching", null, null);
     try statuses.publish(&hooks, alloc, 9, "search_3", "exa_search", .read, "Searching", "cmux theme docs", null);
@@ -2077,8 +2077,8 @@ test "tracked provisional cancellation retains labels without exposing registere
             try std.testing.expectEqualStrings("Cancelled src/main.zig", event.terminal.outcome.summary);
         } else if (std.mem.eql(u8, event.terminal.id.call_id, "command_1")) {
             try std.testing.expectEqualStrings("Cancelled tool call", event.terminal.outcome.summary);
-        } else if (std.mem.eql(u8, event.terminal.id.call_id, "mcp_1")) {
-            try std.testing.expectEqualStrings("Cancelled mcp_custom", event.terminal.outcome.summary);
+        } else if (std.mem.eql(u8, event.terminal.id.call_id, "dyn_1")) {
+            try std.testing.expectEqualStrings("Cancelled custom_tool", event.terminal.outcome.summary);
         } else if (std.mem.eql(u8, event.terminal.id.call_id, "search_1")) {
             try std.testing.expectEqualStrings("Cancelled web search", event.terminal.outcome.summary);
         } else if (std.mem.eql(u8, event.terminal.id.call_id, "search_2")) {
@@ -2109,7 +2109,7 @@ test "unmatched recovery starts hide registered names but retain unknown identit
     defer statuses.deinit(alloc);
 
     try statuses.publish(&hooks, alloc, 9, "command_1", "run_command", .command, "Running", null, null);
-    try statuses.publish(&hooks, alloc, 9, "mcp_1", "mcp_custom", .read, "Running", null, null);
+    try statuses.publish(&hooks, alloc, 9, "dyn_1", "custom_tool", .read, "Running", null, null);
     try statuses.finishUnmatchedRecoveryStarts(&hooks, alloc, arena, 9, &.{});
 
     var terminal_count: usize = 0;
@@ -2121,9 +2121,9 @@ test "unmatched recovery starts hide registered names but retain unknown identit
                 "Connection interrupted before tool call ran",
                 event.terminal.outcome.summary,
             );
-        } else if (std.mem.eql(u8, event.terminal.id.call_id, "mcp_1")) {
+        } else if (std.mem.eql(u8, event.terminal.id.call_id, "dyn_1")) {
             try std.testing.expectEqualStrings(
-                "Connection interrupted before mcp_custom ran",
+                "Connection interrupted before custom_tool ran",
                 event.terminal.outcome.summary,
             );
         } else {
@@ -2273,10 +2273,10 @@ test "provisional lifecycle terminal matching prefers final id then provisional 
     }};
     try statuses.finishMalformedProviderToolArguments(&hooks, arena, 1, &provider_calls);
 
-    _ = try statuses.record(alloc, "mcp_invalid");
+    _ = try statuses.record(alloc, "tool_invalid");
     try statuses.finishMalformedToolArguments(&hooks, arena, 1, .{
-        .id = "mcp_invalid",
-        .name = "mcp_lookup",
+        .id = "tool_invalid",
+        .name = "lookup_tool",
         .arguments_json = "{",
     });
 
@@ -2293,8 +2293,8 @@ test "provisional lifecycle terminal matching prefers final id then provisional 
     for (capture.events.items) |event| {
         switch (event) {
             .terminal => |terminal| {
-                if (std.mem.eql(u8, terminal.id.call_id, "mcp_invalid")) {
-                    try std.testing.expectEqualStrings("mcp_lookup failed: invalid JSON arguments", terminal.outcome.summary);
+                if (std.mem.eql(u8, terminal.id.call_id, "tool_invalid")) {
+                    try std.testing.expectEqualStrings("lookup_tool failed: invalid JSON arguments", terminal.outcome.summary);
                 } else if (std.mem.eql(u8, terminal.id.call_id, "provider_search_invalid")) {
                     try std.testing.expectEqualStrings("web search failed: invalid JSON arguments", terminal.outcome.summary);
                 } else {

@@ -777,8 +777,8 @@ pub fn formatPlainAction(alloc: Allocator, input: ToolActionInput) ![]const u8 {
 }
 
 /// Names an earlier call in the row of a later call that reads its saved
-/// output: the command it ran, the path or URL it read, or the name of an MCP
-/// tool. Returns null when the call has none of these, or when its command
+/// output: the command it ran, the path or URL it read, or the name of a
+/// dynamic tool. Returns null when the call has none of these, or when its command
 /// cannot be described, so a label never fails the turn that shows it. The
 /// text is terminal-safe. The caller owns the returned allocation.
 pub fn savedOutputSourceLabel(

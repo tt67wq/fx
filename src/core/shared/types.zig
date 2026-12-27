@@ -289,7 +289,6 @@ pub const StreamState = struct {
     open_count: usize = 0,
     command_count: usize = 0,
     subagent_count: usize = 0,
-    mcp_count: usize = 0,
     token_progress: TurnTokenProgress = .{},
     last_activity_kind: ?ToolActivityKind = null,
     /// When the turn started; 0 hides the elapsed counter and activity blink.
@@ -926,23 +925,6 @@ pub const ToolArgumentDiagnostic = struct {
                 .error_offset = null,
             };
         }
-    }
-};
-
-/// Identifies the server and catalog offered to one model step.
-pub const McpToolBinding = struct {
-    runtime_generation: u64,
-    connection_generation: u64,
-    catalog_generation: u64,
-    auth_generation: u64,
-    authority_id: u64 = 0,
-    definition_digest: [32]u8 = @splat(0),
-
-    /// Transport renewal may change epochs without changing the advertised action.
-    pub fn sameDefinition(self: McpToolBinding, other: McpToolBinding) bool {
-        return self.runtime_generation == other.runtime_generation and
-            self.authority_id == other.authority_id and
-            std.mem.eql(u8, &self.definition_digest, &other.definition_digest);
     }
 };
 
@@ -2733,8 +2715,6 @@ pub const ToolActivityKind = enum {
     command,
     subagent,
     ask,
-    /// A call to an MCP server's tool.
-    mcp,
 };
 
 pub const QuestionOption = struct {

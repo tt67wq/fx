@@ -582,7 +582,7 @@ pub fn isLinkTarget(url: []const u8) bool {
 }
 
 test "a link target is printable ASCII with no space" {
-    try std.testing.expect(isLinkTarget("https://mcp.example.com/authorize?state=a%20b&x=1#y"));
+    try std.testing.expect(isLinkTarget("https://example.com/authorize?state=a%20b&x=1#y"));
     for ([_][]const u8{ "", "https://h/a b", "https://h/a\x1b\\\x1b]8;;evil", "https://h/a\x07", "https://h/\xc3\xa9", "https://h/\x7f" }) |odd| {
         try std.testing.expect(!isLinkTarget(odd));
     }

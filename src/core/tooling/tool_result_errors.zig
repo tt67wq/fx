@@ -318,8 +318,6 @@ pub fn executionErrorMessage(err: anyerror) ?[]const u8 {
 
 pub fn executionErrorSuggestion(err: anyerror) ?[]const u8 {
     return switch (err) {
-        error.McpInputTimedOut => "Tell the user the form timed out with input pending, then retry only if they want to complete it again.",
-        error.McpAuthorityChanged => "Retry the tool on the next model step so fx can validate it against the current MCP runtime.",
         else => null,
     };
 }

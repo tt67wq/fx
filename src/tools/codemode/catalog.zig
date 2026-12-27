@@ -19,7 +19,7 @@ pub const catalog_notice_floor_bytes: usize = 1024;
 /// contract text already names: these four tools are today's existing
 /// behavior and must always be listed regardless of budget. Tier one holds
 /// the mutation tools, tier two everything else (and any future dynamic
-/// tool until MCP groups arrive).
+/// tool until tool groups arrive).
 pub const Tier = enum { t0, t1, t2 };
 
 test "run_script sits in tier two" {
@@ -63,7 +63,7 @@ pub const Selection = struct {
 };
 
 /// A group of schemas placed together. v1 has exactly one group (the whole
-/// face); the parameter exists so MCP servers can become their own groups
+/// face); the parameter exists so dynamic tool groups can become their own groups
 /// without reshaping the selector.
 pub const Group = struct {
     schemas: []const bindings.ToolSchema,
@@ -165,7 +165,7 @@ test "tier classification covers the three tiers in face order" {
     try std.testing.expectEqual(Tier.t2, tierOf("web_fetch"));
     try std.testing.expectEqual(Tier.t2, tierOf("ask_user_question"));
     try std.testing.expectEqual(Tier.t2, tierOf("vision"));
-    try std.testing.expectEqual(Tier.t2, tierOf("mcp_server_tool"));
+    try std.testing.expectEqual(Tier.t2, tierOf("server_tool"));
 }
 
 // Synthetic schema builder: selection counts schema_json bytes only, so

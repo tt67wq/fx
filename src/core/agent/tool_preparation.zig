@@ -501,11 +501,11 @@ const test_classifiers: Classifiers = .{
 test "advertised dynamic calls stay opaque while unsupported calls are terminal" {
     const alloc = std.testing.allocator;
     const empty_registry = tool_dispatch.Registry{ .tools = &.{} };
-    const advertised = [_][]const u8{"mcp_filesystem"};
+    const advertised = [_][]const u8{"dynamic_filesystem"};
 
     var dynamic = try prepareReadyCall(alloc, .{
         .id = "dynamic",
-        .name = "mcp_filesystem",
+        .name = "dynamic_filesystem",
         .arguments_json = "{not parsed by Fx",
     }, .{
         .tool_registry = empty_registry,
@@ -518,7 +518,7 @@ test "advertised dynamic calls stay opaque while unsupported calls are terminal"
     try std.testing.expectEqual(@as(usize, 0), dynamic.candidate.applicable_targets.len);
     try std.testing.expect(try ordinaryApplicableTargetsFresh(
         alloc,
-        .{ .id = "dynamic", .name = "mcp_filesystem", .arguments_json = "{not parsed by Fx" },
+        .{ .id = "dynamic", .name = "dynamic_filesystem", .arguments_json = "{not parsed by Fx" },
         empty_registry,
         "/tmp/workspace",
         &dynamic.candidate,
@@ -541,7 +541,7 @@ test "advertised dynamic calls stay opaque while unsupported calls are terminal"
 test "live deferred dynamic calls reach dispatch while true unknown calls stay terminal" {
     const Fixture = struct {
         fn classify(_: ?*anyopaque, _: Allocator, call: ToolCall) anyerror!bool {
-            return std.mem.eql(u8, call.name, "mcp_reload_tool");
+            return std.mem.eql(u8, call.name, "dynamic_reload_tool");
         }
     };
     var classifiers = test_classifiers;
@@ -554,7 +554,7 @@ test "live deferred dynamic calls reach dispatch while true unknown calls stay t
 
     var deferred = try prepareReadyCall(std.testing.allocator, .{
         .id = "deferred",
-        .name = "mcp_reload_tool",
+        .name = "dynamic_reload_tool",
         .arguments_json = "{}",
     }, config);
     defer deferred.deinit(std.testing.allocator);

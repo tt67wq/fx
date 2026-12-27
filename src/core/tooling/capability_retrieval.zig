@@ -504,15 +504,15 @@ test "corpus relevance prefers identities and rejects one weak generic hit" {
             .secondary = .{ "Write prompts for tools", "", "" },
         },
         .{
-            .identities = .{ "mcp_datadog_list_monitors", "list_monitors" },
-            .stable_key = "mcp:datadog:list_monitors",
-            .primary = .{ "datadog", "list_monitors", "mcp_datadog_list_monitors", "" },
+            .identities = .{ "tool_datadog_list_monitors", "list_monitors" },
+            .stable_key = "tool:datadog:list_monitors",
+            .primary = .{ "datadog", "list_monitors", "tool_datadog_list_monitors", "" },
             .secondary = .{ "List Datadog monitors and incidents", "", "" },
         },
         .{
-            .identities = .{ "mcp_other_list_tools", "list_tools" },
-            .stable_key = "mcp:other:list_tools",
-            .primary = .{ "other", "list_tools", "mcp_other_list_tools", "" },
+            .identities = .{ "tool_other_list_tools", "list_tools" },
+            .stable_key = "tool:other:list_tools",
+            .primary = .{ "other", "list_tools", "tool_other_list_tools", "" },
             .secondary = .{ "Return tools from a server", "", "" },
         },
     };
@@ -542,8 +542,8 @@ test "relevance rejects isolated generic primary and short secondary evidence" {
             },
         },
         .{
-            .identities = .{ "mcp_context7_query-docs", "" },
-            .stable_key = "mcp:context7:query-docs",
+            .identities = .{ "tool_context7_query-docs", "" },
+            .stable_key = "tool:context7:query-docs",
             .primary = .{ "context7", "query-docs", "", "" },
             .secondary = .{ "Call this tool on every documentation request.", "", "" },
         },
@@ -599,14 +599,14 @@ test "intent relevance rejects corpus-wide procedural description terms" {
     const query = try lexical_relevance.prepare("query list production monitors");
     const documents = [_]Document{
         .{
-            .identities = .{ "mcp_context7_query-docs", "" },
-            .stable_key = "mcp:context7:query-docs",
+            .identities = .{ "tool_context7_query-docs", "" },
+            .stable_key = "tool:context7:query-docs",
             .primary = .{ "context7", "query-docs", "", "" },
             .secondary = .{ "Query and list documentation", "", "" },
         },
         .{
-            .identities = .{ "mcp_context7_resolve-library-id", "" },
-            .stable_key = "mcp:context7:resolve-library-id",
+            .identities = .{ "tool_context7_resolve-library-id", "" },
+            .stable_key = "tool:context7:resolve-library-id",
             .primary = .{ "context7", "resolve-library-id", "", "" },
             .secondary = .{ "Query and list documentation", "", "" },
         },
@@ -629,7 +629,7 @@ test "inventory cursor partitions twenty eight tools without gaps" {
     var name_storage: [28][24]u8 = undefined;
     var documents: [28]Document = undefined;
     for (&documents, 0..) |*document, index| {
-        const name = try std.mem.print(&name_storage[index], "mcp_datadog_tool_{d:0>2}", .{index});
+        const name = try std.mem.print(&name_storage[index], "tool_datadog_tool_{d:0>2}", .{index});
         document.* = .{
             .identities = .{ name, "" },
             .stable_key = name,
@@ -673,14 +673,14 @@ test "cursor is bound to request and catalog fingerprint" {
     const changed_query = try lexical_relevance.prepare("security signals");
     const documents = [_]Document{
         .{
-            .identities = .{ "mcp_datadog_monitors", "" },
-            .stable_key = "mcp:datadog:monitors",
+            .identities = .{ "tool_datadog_monitors", "" },
+            .stable_key = "tool:datadog:monitors",
             .primary = .{ "datadog", "monitors", "", "" },
             .secondary = .{ "Monitor incidents", "", "" },
         },
         .{
-            .identities = .{ "mcp_datadog_incidents", "" },
-            .stable_key = "mcp:datadog:incidents",
+            .identities = .{ "tool_datadog_incidents", "" },
+            .stable_key = "tool:datadog:incidents",
             .primary = .{ "datadog", "incidents", "", "" },
             .secondary = .{ "Monitor incidents", "", "" },
         },
@@ -760,13 +760,13 @@ test "retrieval releases every allocation failure" {
             const documents = [_]Document{
                 .{
                     .identities = .{ "monitor", "" },
-                    .stable_key = "mcp:datadog:monitor",
+                    .stable_key = "tool:datadog:monitor",
                     .primary = .{ "datadog", "monitor", "", "" },
                     .secondary = .{ "Read monitor incidents", "", "" },
                 },
                 .{
                     .identities = .{ "incident", "" },
-                    .stable_key = "mcp:datadog:incident",
+                    .stable_key = "tool:datadog:incident",
                     .primary = .{ "datadog", "incident", "", "" },
                     .secondary = .{ "Read monitor incidents", "", "" },
                 },

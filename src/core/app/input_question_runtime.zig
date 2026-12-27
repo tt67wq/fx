@@ -65,7 +65,6 @@ pub fn QuestionRuntime(comptime App: type) type {
                 if (try app.answerLentQuestion(cancelQuestionPrompt)) return;
             }
             const route_recovery = isRouteRecoveryPrompt(agent);
-            const mcp_elicitation = isMcpElicitationPrompt(agent);
             interrupt.traceInterruptRequested(app, agent, "input_question");
             if (!route_recovery) {
                 if (comptime @hasDecl(App, "noteUserStop")) app.noteUserStop(agent);
@@ -76,7 +75,7 @@ pub fn QuestionRuntime(comptime App: type) type {
                 }
             }
             app.pacer.clear(app.alloc);
-            if (!route_recovery and !mcp_elicitation) try finalizeQuestionTranscript(app, agent, true);
+            if (!route_recovery) try finalizeQuestionTranscript(app, agent, true);
             try agent.worker.submitQuestionBatchAnswer(std.heap.c_allocator, null, null);
             agent.question_prompt.discard(app.alloc, "cancelled");
             app.input_runtime.input_limit_rejection = input_limit_rejection.clear();
@@ -105,7 +104,7 @@ pub fn QuestionRuntime(comptime App: type) type {
                 labels.appendAssumeCapacity(entry.answer.?);
             }
 
-            if (!isRouteRecoveryPrompt(agent) and !isMcpElicitationPrompt(agent)) {
+            if (!isRouteRecoveryPrompt(agent)) {
                 try finalizeQuestionTranscript(app, agent, false);
             }
             try agent.worker.submitQuestionBatchAnswer(std.heap.c_allocator, labels.items, if (comptime @hasDecl(App, "reportWorking")) .{
@@ -130,14 +129,6 @@ pub fn QuestionRuntime(comptime App: type) type {
             const Worker = @TypeOf(agent.worker);
             if (comptime @hasDecl(Worker, "pendingQuestionBatchSource")) {
                 return agent.worker.pendingQuestionBatchSource() == worker_runtime.QuestionPromptSource.route_recovery;
-            }
-            return false;
-        }
-
-        fn isMcpElicitationPrompt(agent: *AppAgent) bool {
-            const Worker = @TypeOf(agent.worker);
-            if (comptime @hasDecl(Worker, "pendingQuestionBatchSource")) {
-                return agent.worker.pendingQuestionBatchSource() == worker_runtime.QuestionPromptSource.mcp_elicitation;
             }
             return false;
         }
