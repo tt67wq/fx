@@ -1,6 +1,6 @@
 # ISSUE-79: codemode 展示对齐 pi 风格（脚本高亮 + 嵌套调用行 + 完成摘要）
 
-状态: open
+状态: closed（live 批落地 1530d67266；resume 批暂缓，重开条件：用户要 resume 详情可见嵌套段）
 优先级: P2（codemode-only 已是唯一 TUI 形态，codemode 块是用户最高频看到的输出；纯展示层改进，无行为风险）
 来源: 2026-12-27 用户提供 pi 的 codemode 展示截图，要求 fx 模仿该风格
 
@@ -58,3 +58,11 @@
 ## 备注
 
 - 改动量未校准（估 200–400 行级，含 record 字段扩面 + UI 渲染 + 测试）；实施前建议先开讨论轮定折叠态默认形态（脚本全文默认展开还是折叠）。
+
+## 落地记录（2026-12-27）
+
+- live 批合入 main `1530d67266`（impl `0af68e6a68`，+1054 行纯新增）：Ctrl+O codemode 详情四段（lua 高亮脚本 / ✓✗嵌套行含参数摘要与耗时 / Script completed+Wall time / Output 预览），折叠态与模型文本未动。
+- 数据管道三跳：tool_runtime 快照 → applyToolResultMemory 透传 → worker_runtime 跨线程克隆，三次扩面均裁决批准。
+- 验收：E2E codemode-display 4/0（conductor worktree+main 各亲跑一遍 EXIT=0）；窄单测全绿含 ISSUE-65 streak 回归门；corpus/shards 注册过；两主题真机截屏证据在 .agents/tasks/T-79-ui/。
+- 已知限制：resume 详情不显示嵌套段/Wall time（不编造）；要 resume 可见需 PersistedToolResult+codec 扩面，单独开轮。
+- 既有失败备案：codemode-admission 7 fail 为权限波遗留（基线复现，非本改动）；command help 单测 1 条基线即 fail。
