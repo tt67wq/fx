@@ -1223,7 +1223,7 @@ pub fn Runtime(comptime App: type) type {
                 debug_trace.logf("recovery", "event=resume_check_failed err={s}", .{@errorName(err)});
                 return;
             }) orelse return;
-            const now_ms = @as(u64, @intCast(io_mod.milliTimestamp()));
+            const now_ms = io_mod.milliTimestamp();
             const stale = resumeIsStale(now_ms, found.saved_ms);
             agent.session_persistence.pending_request_resume = .{ .record = found.record, .stale = stale };
             debug_trace.logf("recovery", "event=resume_pending record={} stale={} saved_ms={d} now_ms={d}", .{ found.record != null, stale, found.saved_ms, now_ms });
