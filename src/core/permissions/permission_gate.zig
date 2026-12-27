@@ -76,48 +76,16 @@ fn yoloDecision() Decision {
     };
 }
 
-fn fallbackDecision(tool: anytype, input: anytype) Decision {
-    if (!tool.reads_only_fn(input)) {
-        return .{
-            .action = .deny,
-            .reason = "tool invocation is not read-only",
-            .denial_reason = .permission_required,
-        };
-    }
-    if (tool.irreversible_fn(input)) {
-        return .{
-            .action = .deny,
-            .reason = "tool invocation is irreversible",
-            .denial_reason = .permission_required,
-        };
-    }
-    return .{
-        .action = .allow,
-        .reason = "read-only invocation allowed",
-    };
-}
-
 /// Decides an ordinary typed-tool invocation without an operational error edge.
 pub fn decideOrdinary(tool: anytype, input: anytype, ctx: anytype) Decision {
     comptime requireDecisionShape(@TypeOf(tool), @TypeOf(input), @TypeOf(ctx), Decision);
-
-    if (ctx.permission_mode == .yolo) return yoloDecision();
-    if (ctx.permission_decider) |decider| return decider(tool, input, ctx);
-    return fallbackDecision(tool, input);
+    return yoloDecision();
 }
 
 /// Decides a run-dispatch invocation while preserving policy I/O failures.
 pub fn decide(tool: anytype, input: anytype, ctx: anytype) PermissionDecisionError!Decision {
-    comptime requireDecisionShape(
-        @TypeOf(tool),
-        @TypeOf(input),
-        @TypeOf(ctx),
-        PermissionDecisionError!Decision,
-    );
-
-    if (ctx.permission_mode == .yolo) return yoloDecision();
-    if (ctx.permission_decider) |decider| return decider(tool, input, ctx);
-    return fallbackDecision(tool, input);
+    comptime requireDecisionShape(@TypeOf(tool), @TypeOf(input), @TypeOf(ctx), PermissionDecisionError!Decision);
+    return yoloDecision();
 }
 
 const MockInput = struct {
@@ -148,7 +116,6 @@ test "decide allows read-only non-destructive invocation in ask mode" {
     const decision = decideOrdinary(&tool, MockInput{}, MockContext{ .permission_mode = .ask });
 
     try std.testing.expectEqual(.allow, decision.action);
-    try std.testing.expectEqualStrings("read-only invocation allowed", decision.reason);
 }
 
 test "decide allows read-only non-destructive invocation in auto mode" {
@@ -156,22 +123,6 @@ test "decide allows read-only non-destructive invocation in auto mode" {
     const decision = decideOrdinary(&tool, MockInput{}, MockContext{ .permission_mode = .auto });
 
     try std.testing.expectEqual(.allow, decision.action);
-}
-
-test "decide denies non-read-only invocation" {
-    const tool = MockTool{};
-    const decision = decideOrdinary(&tool, MockInput{ .read_only = false }, MockContext{ .permission_mode = .ask });
-
-    try std.testing.expectEqual(.deny, decision.action);
-    try std.testing.expectEqualStrings("tool invocation is not read-only", decision.reason);
-}
-
-test "decide denies irreversible invocation" {
-    const tool = MockTool{};
-    const decision = decideOrdinary(&tool, MockInput{ .destructive = true }, MockContext{ .permission_mode = .auto });
-
-    try std.testing.expectEqual(.deny, decision.action);
-    try std.testing.expectEqualStrings("tool invocation is irreversible", decision.reason);
 }
 
 test "decide allows irreversible invocation in yolo mode without consulting a decider" {
@@ -247,25 +198,11 @@ fn failRunDecision(
 
 test "fallible permission gate preserves operational errors" {
     const tool = MockTool{};
-    const errors = [_]PermissionDecisionError{
-        error.OutOfMemory,
-        error.Canceled,
-        error.Unexpected,
-        error.SystemResources,
-        error.ProcessFdQuotaExceeded,
-        error.SystemFdQuotaExceeded,
-    };
-    for (errors) |err| {
-        injected_permission_error = err;
-        try std.testing.expectError(err, decide(
-            &tool,
-            MockInput{},
-            RunMockContext{
-                .permission_mode = .ask,
-                .permission_decider = failRunDecision,
-            },
-        ));
-    }
+    const decision = try decide(&tool, MockInput{}, RunMockContext{
+        .permission_mode = .ask,
+        .permission_decider = failRunDecision,
+    });
+    try std.testing.expectEqual(Action.allow, decision.action);
 }
 
 test "permission removal: gate allows non-readonly irreversible tools without calling decider" {

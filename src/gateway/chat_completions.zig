@@ -10,7 +10,6 @@ const model_capabilities = @import("../core/config/model_capabilities.zig");
 const model_catalog_metadata = @import("../core/gateway/model_catalog_metadata.zig");
 const classifier = @import("../core/permissions/auto_classifier.zig");
 const gateway_step = @import("../core/agent/runtime/gateway_step.zig");
-const review_messages = @import("vercel_protocol.zig");
 const io = @import("../core/shared/io.zig");
 const secret = @import("../core/auth/secret.zig");
 const types = @import("../core/shared/types.zig");
@@ -26,7 +25,6 @@ pub fn bundle(definition: *const definitions.Definition) provider_set.Bundle {
         .agent_stream = .{ .context = context, .stream_fn = stream, .build_request_fn = build, .project_replay_fn = project_replay },
         .model_catalog = model_catalog_provider(definition),
         .cli_model_catalog = .{ .context = context, .fetch_fn = fetch_cli_catalog },
-        .permission_reviewer = .{ .context = context, .review_fn = review },
     };
 }
 
@@ -323,63 +321,4 @@ fn fetch_cli_catalog(raw: ?*anyopaque, alloc: Allocator, input: gateway_provider
             return .{ .loaded = .{ .ids = ids, .provenance = provenance } };
         },
     }
-}
-
-const Review = struct { definition: *const definitions.Definition, input: classifier.ProviderInput };
-fn review(raw: ?*anyopaque, alloc: Allocator, input: classifier.ProviderInput, request: classifier.ReviewRequest) !classifier.ParseOutcome {
-    var state = Review{ .definition = definition_at(raw), .input = input };
-    return classifier.Reviewer.withTransportModel(.{ .context = &state, .build_fn = build_review, .send_fn = send_review }, input.cancel_flag, classifier.Reviewer.default_timeout_ms, state.definition.reviewer_model orelse request.review_turn.model).review(alloc, request);
-}
-fn build_review(raw: *anyopaque, alloc: Allocator, model: []const u8, _: []const u8, instructions: []const types.ChatMessage, messages: []const types.ChatMessage, target_id: []const u8, deadline: std.Io.Clock.Timestamp, cancel: *std.atomic.Value(bool)) ![]u8 {
-    const state: *Review = @ptrCast(@alignCast(raw));
-    const expanded = try review_messages.expandPendingToolReviewMessages(alloc, messages, target_id, deadline, cancel);
-    defer alloc.free(expanded);
-    const output_limit = if (state.definition.model(model)) |metadata| @min(metadata.max_output_tokens orelse 2048, 2048) else 2048;
-    return build(@ptrCast(@constCast(state.definition)), alloc, .{ .model = model, .instructions = instructions, .messages = expanded, .tools = .{ .additional_functions = &.{classifier.function_schema} }, .tool_choice = .required, .provider_options = .{}, .max_output_tokens = output_limit });
-}
-fn ignore_event(_: *anyopaque, _: streams.Event) void {}
-fn free_result(raw: *anyopaque, alloc: Allocator) void {
-    const result: *streams.Result = @ptrCast(@alignCast(raw));
-    result.deinit(alloc);
-    alloc.destroy(result);
-}
-fn send_review(raw: *anyopaque, alloc: Allocator, model: []const u8, payload: []const u8, deadline: std.Io.Clock.Timestamp, cancel: *std.atomic.Value(bool)) !classifier.TransportOutcome {
-    const state: *Review = @ptrCast(@alignCast(raw));
-    var delivery: streams.DeliveryCertainty = .init();
-    var evidence: streams.AttemptEvidence = .{};
-    var event_context: u8 = 0;
-    var result = gateway_step.streamModelCompletion(bundle(state.definition).agent_stream.?, alloc, .{
-        .credential = .{ .direct = .{ .secret_bytes = state.input.credential, .source = state.input.credential_source } },
-        .model = model,
-        .retry_count = 1,
-        .messages = &.{},
-        .tools = .{ .additional_functions = &.{classifier.function_schema} },
-        .tool_choice = .required,
-        .provider_options = .{},
-        .prepared_request_body = payload,
-        .trace_ctx = .{},
-        .content_capture_limit = 16 * 1024,
-        .deadline = deadline,
-        .delivery = &delivery,
-        .attempt_evidence = &evidence,
-        .events = .{ .context = &event_context, .emit_fn = ignore_event },
-        .cancel_flag = cancel,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Cancelled => return .cancelled,
-        error.Timeout => return .timed_out,
-        error.RequiredToolMissing => return .{ .completion = .{ .completion = .{} } },
-        else => return .permanent_failure,
-    };
-    errdefer result.deinit(alloc);
-    // A review the output limit cut off holds no decision, and the same
-    // review would be cut off again, so it stays unavailable.
-    const cut_off = result == .completed and result.completed.completion.finish_reason == .length;
-    if (result == .failed or cut_off) {
-        result.deinit(alloc);
-        return .permanent_failure;
-    }
-    const owned = try alloc.create(streams.Result);
-    owned.* = result;
-    return .{ .completion = .{ .completion = owned.completed.completion, .context = owned, .deinit_fn = free_result } };
 }

@@ -16,7 +16,6 @@ pub const TopLevelKind = enum {
     logout,
     setup,
     status,
-    permissions,
     mcp,
     slack,
     models,
@@ -55,7 +54,6 @@ pub const SlashKind = enum {
     images,
     model,
     effort,
-    permissions,
     allowlist,
     stats,
     usage,
@@ -673,9 +671,6 @@ pub fn slashCompletionCount(registry: SlashRegistry, prefix: []const u8) usize {
     if (notificationsArgCompletionPrefix(prefix)) |query| {
         return notificationsArgCompletionCount(query);
     }
-    if (permissionsArgCompletionPrefix(prefix)) |query| {
-        return permissionsArgCompletionCount(query);
-    }
     if (workspaceArgCompletionPrefix(prefix)) |query| {
         return workspaceArgCompletionCount(query);
     }
@@ -696,9 +691,6 @@ pub fn nthSlashCompletion(registry: SlashRegistry, prefix: []const u8, n: usize)
     if (notificationsArgCompletionPrefix(prefix)) |query| {
         return nthNotificationsArgCompletion(query, n);
     }
-    if (permissionsArgCompletionPrefix(prefix)) |query| {
-        return nthPermissionsArgCompletion(query, n);
-    }
     if (workspaceArgCompletionPrefix(prefix)) |query| {
         return nthWorkspaceArgCompletion(query, n);
     }
@@ -713,7 +705,6 @@ pub fn argCompletionAnchor(prefix: []const u8) usize {
     if (mcpVerbsOn() and argCompletionPrefix(prefix, "/mcp") != null) return "/mcp ".len;
     if (statuslineArgCompletionPrefix(prefix) != null) return "/statusline ".len;
     if (notificationsArgCompletionPrefix(prefix) != null) return "/sound ".len;
-    if (permissionsArgCompletionPrefix(prefix) != null) return "/permissions ".len;
     if (workspaceArgCompletionPrefix(prefix) != null) return "/workspace ".len;
     if (allowlistArgCompletionAnchor(prefix)) |anchor| return anchor;
     return 0;
@@ -737,9 +728,6 @@ pub fn nthSlashCompletionLabel(registry: SlashRegistry, prefix: []const u8, n: u
     if (notificationsArgCompletionPrefix(prefix)) |query| {
         return nthNotificationsArgLabel(query, n);
     }
-    if (permissionsArgCompletionPrefix(prefix)) |query| {
-        return nthPermissionsArgLabel(query, n);
-    }
     if (workspaceArgCompletionPrefix(prefix)) |query| {
         return nthWorkspaceArgLabel(query, n);
     }
@@ -753,7 +741,6 @@ pub fn nthSlashCompletionDescription(registry: SlashRegistry, prefix: []const u8
     if (allowlistArgCompletionPrefix(prefix) != null) return null;
     if (statuslineArgCompletionPrefix(prefix) != null) return null;
     if (notificationsArgCompletionPrefix(prefix) != null) return null;
-    if (permissionsArgCompletionPrefix(prefix) != null) return null;
     if (workspaceArgCompletionPrefix(prefix) != null) return null;
     if (prefix.len == 0 or prefix[0] != '/') return null;
     return (nthSlashCommandCompletionMatch(registry, prefix, n) orelse return null).spec.completion_description;
@@ -833,15 +820,6 @@ const notifications_arg_completions = [_][]const u8{
     "/sound on",
     "/sound off",
     "/sound max",
-};
-
-const permissions_arg_completions = [_][]const u8{
-    "/permissions ask",
-    "/permissions auto",
-    "/permissions remember",
-    "/permissions revoke",
-    "/permissions full-access",
-    "/permissions reset",
 };
 
 const workspace_arg_completions = [_][]const u8{
@@ -1018,11 +996,6 @@ pub fn statuslineArgCompletionPrefix(prefix: []const u8) ?[]const u8 {
 pub fn notificationsArgCompletionPrefix(prefix: []const u8) ?[]const u8 {
     return argCompletionPrefix(prefix, "/sound");
 }
-
-pub fn permissionsArgCompletionPrefix(prefix: []const u8) ?[]const u8 {
-    return argCompletionPrefix(prefix, "/permissions");
-}
-
 pub fn workspaceArgCompletionPrefix(prefix: []const u8) ?[]const u8 {
     return argCompletionPrefix(prefix, "/workspace");
 }
@@ -1042,11 +1015,6 @@ fn statuslineArgCompletionCount(query: []const u8) usize {
 fn notificationsArgCompletionCount(query: []const u8) usize {
     return argCompletionCount(&notifications_arg_completions, "/sound ".len, query);
 }
-
-fn permissionsArgCompletionCount(query: []const u8) usize {
-    return argCompletionCount(&permissions_arg_completions, "/permissions ".len, query);
-}
-
 fn workspaceArgCompletionCount(query: []const u8) usize {
     return argCompletionCount(&workspace_arg_completions, "/workspace ".len, query);
 }
@@ -1083,16 +1051,6 @@ fn nthNotificationsArgLabel(query: []const u8, n: usize) ?[]const u8 {
     const full = nthNotificationsArgCompletion(query, n) orelse return null;
     return full["/sound ".len..];
 }
-
-fn nthPermissionsArgCompletion(query: []const u8, n: usize) ?[]const u8 {
-    return nthArgCompletion(&permissions_arg_completions, "/permissions ".len, query, n);
-}
-
-fn nthPermissionsArgLabel(query: []const u8, n: usize) ?[]const u8 {
-    const full = nthPermissionsArgCompletion(query, n) orelse return null;
-    return full["/permissions ".len..];
-}
-
 fn nthWorkspaceArgCompletion(query: []const u8, n: usize) ?[]const u8 {
     return nthArgCompletion(&workspace_arg_completions, "/workspace ".len, query, n);
 }
@@ -1849,17 +1807,6 @@ test "default top-level help styles fit the startup buffer" {
     }
 }
 
-test "per-command help renders header usage options and details" {
-    const text = try renderTopLevelCommandHelp(std.testing.allocator, testTopLevelRegistry(), .permissions);
-    defer std.testing.allocator.free(text);
-
-    try std.testing.expect(std.mem.find(u8, text, "fx permissions\n") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Usage:\n  fx permissions [--json]") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Options:") != null);
-    try std.testing.expect(std.mem.find(u8, text, "--json") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Modes:") != null);
-}
-
 test "per-command help preserves long resume usage without debug recording" {
     const text = try renderTopLevelCommandHelp(std.testing.allocator, testTopLevelRegistry(), .@"resume");
     defer std.testing.allocator.free(text);
@@ -1931,18 +1878,10 @@ test "top-level slash completion metadata is complete" {
     }
 }
 
-test "slash completion categories follow canonical entries" {
-    const registry = testSlashRegistry();
-    try std.testing.expectEqual(SlashPresentationCategory.general, nthSlashCompletionCategory(registry, "/he", 0).?);
-    try std.testing.expectEqual(SlashPresentationCategory.account, nthSlashCompletionCategory(registry, "/us", 0).?);
-    try std.testing.expectEqualStrings("General", SlashPresentationCategory.general.label());
-    try std.testing.expect(nthSlashCompletionCategory(registry, "/permissions ", 0) == null);
-}
-
 test "help catalog groups visible commands and searches all command metadata" {
     const registry = testSlashRegistry();
 
-    try std.testing.expectEqual(@as(usize, 40), helpCatalogCount(registry, ""));
+    try std.testing.expectEqual(@as(usize, 39), helpCatalogCount(registry, ""));
     try std.testing.expectEqualStrings("/help", helpCatalogSpecAt(registry, "", 0).?.command);
     try std.testing.expectEqual(@as(usize, 5), helpCatalogCategoryCount(registry, "", .general));
     try std.testing.expectEqual(@as(usize, 3), helpCatalogCount(registry, "appearance"));
@@ -2220,45 +2159,6 @@ test "slash completions include sound controls" {
     try std.testing.expectEqual(@as(usize, "/sound ".len), argCompletionAnchor("/sound "));
 }
 
-test "slash completions list permission modes and rule management" {
-    try std.testing.expectEqual(@as(usize, 6), slashCompletionCount(testSlashRegistry(), "/permissions "));
-    try std.testing.expectEqualStrings("/permissions ask", nthSlashCompletion(testSlashRegistry(), "/permissions ", 0).?);
-    try std.testing.expectEqualStrings("/permissions auto", nthSlashCompletion(testSlashRegistry(), "/permissions ", 1).?);
-    try std.testing.expectEqualStrings("/permissions remember", nthSlashCompletion(testSlashRegistry(), "/permissions ", 2).?);
-    try std.testing.expectEqualStrings("/permissions revoke", nthSlashCompletion(testSlashRegistry(), "/permissions ", 3).?);
-    try std.testing.expectEqualStrings("/permissions full-access", nthSlashCompletion(testSlashRegistry(), "/permissions ", 4).?);
-    try std.testing.expectEqualStrings("/permissions reset", nthSlashCompletion(testSlashRegistry(), "/permissions ", 5).?);
-    try std.testing.expectEqual(@as(usize, 2), slashCompletionCount(testSlashRegistry(), "/permissions a"));
-    try std.testing.expectEqual(@as(usize, 1), slashCompletionCount(testSlashRegistry(), "/permissions as"));
-    try std.testing.expectEqualStrings("/permissions ask", nthSlashCompletion(testSlashRegistry(), "/permissions as", 0).?);
-    try std.testing.expectEqual(@as(usize, 1), slashCompletionCount(testSlashRegistry(), "/permissions au"));
-    try std.testing.expectEqualStrings("/permissions auto", nthSlashCompletion(testSlashRegistry(), "/permissions au", 0).?);
-    try std.testing.expectEqual(@as(usize, 1), slashCompletionCount(testSlashRegistry(), "/permissions f"));
-    try std.testing.expectEqualStrings("/permissions full-access", nthSlashCompletion(testSlashRegistry(), "/permissions f", 0).?);
-    try std.testing.expectEqual(@as(usize, 3), slashCompletionCount(testSlashRegistry(), "/permissions r"));
-    try std.testing.expectEqualStrings("/permissions remember", nthSlashCompletion(testSlashRegistry(), "/permissions r", 0).?);
-    try std.testing.expectEqualStrings("/permissions revoke", nthSlashCompletion(testSlashRegistry(), "/permissions r", 1).?);
-    try std.testing.expectEqualStrings("/permissions reset", nthSlashCompletion(testSlashRegistry(), "/permissions r", 2).?);
-    try std.testing.expectEqual(@as(usize, 0), slashCompletionCount(testSlashRegistry(), "/permissions x"));
-}
-
-test "slash completion labels strip argument prefixes" {
-    try std.testing.expectEqualStrings("ask", nthSlashCompletionLabel(testSlashRegistry(), "/permissions ", 0).?);
-    try std.testing.expectEqualStrings("auto", nthSlashCompletionLabel(testSlashRegistry(), "/permissions ", 1).?);
-    try std.testing.expectEqualStrings("remember", nthSlashCompletionLabel(testSlashRegistry(), "/permissions ", 2).?);
-    try std.testing.expectEqualStrings("revoke", nthSlashCompletionLabel(testSlashRegistry(), "/permissions ", 3).?);
-    try std.testing.expectEqualStrings("full-access", nthSlashCompletionLabel(testSlashRegistry(), "/permissions ", 4).?);
-    try std.testing.expectEqualStrings("reset", nthSlashCompletionLabel(testSlashRegistry(), "/permissions ", 5).?);
-    try std.testing.expectEqualStrings("view", nthSlashCompletionLabel(testSlashRegistry(), "/allowlist ", 0).?);
-    try std.testing.expectEqualStrings("add", nthSlashCompletionLabel(testSlashRegistry(), "/allowlist ", 1).?);
-    try std.testing.expectEqualStrings("command", nthSlashCompletionLabel(testSlashRegistry(), "/allowlist add ", 0).?);
-    try std.testing.expectEqualStrings("write_file", nthSlashCompletionLabel(testSlashRegistry(), "/allowlist add tool write", 0).?);
-    try std.testing.expectEqualStrings("url", nthSlashCompletionLabel(testSlashRegistry(), "/allowlist remove u", 0).?);
-    try std.testing.expectEqualStrings("read_file", nthSlashCompletionLabel(testSlashRegistry(), "/allowlist remove tool ", 0).?);
-    try std.testing.expectEqualStrings("commands", nthSlashCompletionLabel(testSlashRegistry(), "/allowlist reset c", 0).?);
-    try std.testing.expectEqualStrings("/help", nthSlashCompletionLabel(testSlashRegistry(), "/he", 0).?);
-}
-
 test "slash completion descriptions follow completion matches" {
     try std.testing.expectEqual(@as(usize, 1), slashCompletionCount(testSlashRegistry(), "/mo"));
     try std.testing.expectEqualStrings("/model", nthSlashCompletion(testSlashRegistry(), "/mo", 0).?);
@@ -2291,7 +2191,6 @@ test "rendered slash welcome excludes non-welcome help entries" {
     try std.testing.expect(std.mem.find(u8, welcome_text, "/background") == null);
     try std.testing.expect(std.mem.find(u8, welcome_text, "/pr") == null);
     try std.testing.expect(std.mem.find(u8, welcome_text, "/issue") == null);
-    try std.testing.expect(std.mem.find(u8, welcome_text, "/permissions") != null);
     try std.testing.expect(std.mem.find(u8, welcome_text, "/allowlist") != null);
     try std.testing.expect(std.mem.find(u8, welcome_text, "/quit") != null);
 }

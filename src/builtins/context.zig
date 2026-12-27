@@ -3508,7 +3508,7 @@ const PromptContextFixture = struct {
     session: SessionRuntime = .{ .max_history_turns = 8 },
     workspace_root: []const u8 = "/tmp",
     project_context: []const u8 = "",
-    permission_mode: types.PermissionMode = .ask,
+    permission_mode: types.PermissionMode = .yolo,
     interactive: bool = true,
 
     fn deinit(self: *PromptContextFixture, alloc: Allocator) void {

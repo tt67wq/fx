@@ -383,7 +383,7 @@ pub const RenderContext = struct {
     model: []const u8,
     pending_images: []const types.ImageAttachment = &.{},
     composer_visible: bool = true,
-    permission_mode: types.PermissionMode = .ask,
+    permission_mode: types.PermissionMode = .yolo,
     steering_messages: []const []const u8 = &.{},
     steering_waits_for_boundary: bool = false,
     fast_indicator_active: bool = false,

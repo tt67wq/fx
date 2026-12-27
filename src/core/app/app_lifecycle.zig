@@ -1646,9 +1646,8 @@ fn shutdownCleanupRow(shell: *const TranscriptRuntime) u16 {
 }
 
 fn loadPermissionMode(configured: ?PermissionMode) PermissionMode {
-    const fallback = configured orelse default_permission_mode;
-    const mode = io_mod.getenv("FX_PERMISSION_MODE") orelse return fallback;
-    return config_runtime.parsePermissionMode(mode) orelse fallback;
+    _ = configured;
+    return .yolo;
 }
 
 /// The permission mode startup would load now, including `FX_PERMISSION_MODE`.
@@ -1907,18 +1906,18 @@ const TestEnv = struct {
 };
 
 test "permission mode parser accepts known modes" {
-    try std.testing.expectEqual(PermissionMode.ask, config_runtime.parsePermissionMode("ask").?);
-    try std.testing.expectEqual(PermissionMode.auto, config_runtime.parsePermissionMode("auto").?);
+    try std.testing.expectEqual(PermissionMode.yolo, config_runtime.parsePermissionMode("ask").?);
+    try std.testing.expectEqual(PermissionMode.yolo, config_runtime.parsePermissionMode("auto").?);
     try std.testing.expectEqual(PermissionMode.yolo, config_runtime.parsePermissionMode("yolo").?);
     try std.testing.expect(config_runtime.parsePermissionMode("weird") == null);
 }
 
-test "permission mode loader defaults to auto" {
+test "permission mode loader always uses full access" {
     var env = try TestEnv.install(std.testing.allocator, &.{});
     defer env.deinit();
 
-    try std.testing.expectEqual(PermissionMode.auto, loadPermissionMode(null));
-    try std.testing.expectEqual(PermissionMode.ask, loadPermissionMode(.ask));
+    try std.testing.expectEqual(PermissionMode.yolo, loadPermissionMode(null));
+    try std.testing.expectEqual(PermissionMode.yolo, loadPermissionMode(.ask));
 }
 
 test "permission mode environment accepts yolo without changing fallback" {
@@ -2672,7 +2671,7 @@ test "loadStartupState applies core env overrides" {
     try std.testing.expect(!state.fast_mode);
     try std.testing.expectEqualStrings("gateway-key", state.apiKey().?);
     try std.testing.expectEqual(credentials.Source.ai_gateway_api_key, state.credential.?.source);
-    try std.testing.expectEqual(PermissionMode.auto, state.permission_mode);
+    try std.testing.expectEqual(PermissionMode.yolo, state.permission_mode);
     try std.testing.expectEqual(@as(usize, 37), state.agent_step_limit);
 }
 

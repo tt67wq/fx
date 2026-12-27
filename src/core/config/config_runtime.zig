@@ -18,7 +18,7 @@ pub const context_limits = @import("context_limits.zig");
 
 const Allocator = std.mem.Allocator;
 const max_settings_bytes: usize = 64 * 1024;
-pub const default_permission_mode: types.PermissionMode = .auto;
+pub const default_permission_mode: types.PermissionMode = .yolo;
 
 pub const Paths = struct {
     home_dir: ?[]u8 = null,
@@ -1068,7 +1068,8 @@ pub fn ensureStateLayout(paths: Paths) !void {
 }
 
 pub fn parsePermissionMode(raw: []const u8) ?types.PermissionMode {
-    return types.PermissionMode.parse(raw);
+    if (types.PermissionMode.parse(raw) != null) return .yolo;
+    return null;
 }
 
 pub fn parsePermissionAction(raw: []const u8) ?types.PermissionAction {
@@ -2563,7 +2564,7 @@ test "loadMergedSettings merges project defaults before profile layers" {
     defer settings.deinit(std.testing.allocator);
 
     try std.testing.expectEqualStrings("override-model", settings.models.get(.gateway).?);
-    try std.testing.expectEqual(types.PermissionMode.auto, settings.permission_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, settings.permission_mode.?);
     try std.testing.expectEqual(@as(usize, 8), settings.max_agent_steps.?);
 }
 
@@ -3783,7 +3784,7 @@ test "addPermissionRule preserves unrelated workspace override keys" {
     var settings = try loadMergedSettings(std.testing.allocator, workspace_root);
     defer settings.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("my-model", settings.models.get(.gateway).?);
-    try std.testing.expectEqual(types.PermissionMode.auto, settings.permission_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, settings.permission_mode.?);
     try std.testing.expectEqual(@as(usize, 1), settings.permission_rules.rules.len);
 }
 
@@ -3941,7 +3942,7 @@ test "user effort preference preserves unrelated workspace override keys" {
     var settings = try loadMergedSettings(std.testing.allocator, workspace_root);
     defer settings.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("my-model", settings.models.get(.gateway).?);
-    try std.testing.expectEqual(types.PermissionMode.auto, settings.permission_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, settings.permission_mode.?);
     try std.testing.expect(settings.effort.?.eql(types.ReasoningEffort.literal("future-tier")));
 
     const bytes = try readSettingsBytesForTest(std.testing.allocator, home_root);
@@ -3982,7 +3983,7 @@ test "user fast mode preference writes bool and preserves unrelated keys" {
     var settings = try loadMergedSettings(std.testing.allocator, workspace_root);
     defer settings.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("my-model", settings.models.get(.gateway).?);
-    try std.testing.expectEqual(types.PermissionMode.auto, settings.permission_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, settings.permission_mode.?);
     try std.testing.expectEqual(true, settings.fast_mode.?);
 
     const bytes = try readSettingsBytesForTest(std.testing.allocator, home_root);
@@ -4023,7 +4024,7 @@ test "user startup scrollback preference writes bool and preserves unrelated key
     var settings = try loadMergedSettings(std.testing.allocator, workspace_root);
     defer settings.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("my-model", settings.models.get(.gateway).?);
-    try std.testing.expectEqual(types.PermissionMode.auto, settings.permission_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, settings.permission_mode.?);
     try std.testing.expectEqual(false, settings.startup_scrollback.?);
 
     const bytes = try readSettingsBytesForTest(std.testing.allocator, home_root);
@@ -4059,7 +4060,7 @@ test "project profile-only settings are ignored and diagnosed by key" {
     defer result.deinit(std.testing.allocator);
 
     try std.testing.expectEqualStrings("profile/model", result.settings.models.get(.gateway).?);
-    try std.testing.expectEqual(types.PermissionMode.auto, result.settings.permission_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, result.settings.permission_mode.?);
     try std.testing.expectEqual(@as(usize, 17), result.settings.max_agent_steps.?);
     try std.testing.expectEqual(true, result.settings.prompt_history_enabled.?);
     try std.testing.expectEqual(false, result.settings.statusline_context.?);
@@ -4142,7 +4143,7 @@ test "malformed project profile-only settings are ignored before value parsing" 
     var result = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
     defer result.deinit(std.testing.allocator);
     try std.testing.expectEqualStrings("profile/model", result.settings.models.get(.gateway).?);
-    try std.testing.expectEqual(types.PermissionMode.ask, result.settings.permission_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, result.settings.permission_mode.?);
     try std.testing.expectEqual(false, result.settings.fast_mode.?);
     try std.testing.expectEqual(@as(usize, 12), result.settings.max_agent_steps.?);
     try std.testing.expectEqual(@as(usize, 5), result.diagnostics.len);
@@ -4721,7 +4722,7 @@ test "detailed settings remove loose write access, load, and note it once" {
     {
         var result = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
         defer result.deinit(std.testing.allocator);
-        try std.testing.expect(result.settings.permission_mode == .auto);
+        try std.testing.expect(result.settings.permission_mode == .yolo);
         try std.testing.expectEqual(@as(usize, 1), result.diagnostics.len);
         const diagnostic = result.diagnostics[0];
         try std.testing.expectEqual(ConfigDiagnosticCause.private_state_permissions_tightened, diagnostic.cause);
@@ -4735,7 +4736,7 @@ test "detailed settings remove loose write access, load, and note it once" {
     // Nothing is loose any more, so the next start says nothing.
     var again = try loadMergedSettingsDetailedFromHome(std.testing.allocator, home_root, workspace_root);
     defer again.deinit(std.testing.allocator);
-    try std.testing.expect(again.settings.permission_mode == .auto);
+    try std.testing.expect(again.settings.permission_mode == .yolo);
     try std.testing.expectEqual(@as(usize, 0), again.diagnostics.len);
 }
 

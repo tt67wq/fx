@@ -639,7 +639,7 @@ const AskContext = struct {
     /// run, reported by the gateway's routing metadata.
     resolved_provider: ?[]u8 = null,
     first_call_tool_choice: types.ToolChoice = .auto,
-    permission_mode: PermissionMode = .ask,
+    permission_mode: PermissionMode = .yolo,
     permission_rules: types.PermissionRuleSet = .{},
     mode_id: []const u8,
     auto_classifier: permission_auto_classifier.Classifier =

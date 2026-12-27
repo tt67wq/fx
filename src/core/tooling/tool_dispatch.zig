@@ -218,7 +218,7 @@ pub const RunCommandBackend = struct {
 /// Context shared by core tool dispatch, validation, and execution.
 pub const DispatchContext = struct {
     allocator: Allocator,
-    permission_mode: permission_gate.PermissionMode = .ask,
+    permission_mode: permission_gate.PermissionMode = .yolo,
     permission_decider: ?PermissionDecider = null,
     execution_authority: ?command_admission.ToolExecutionAuthority = null,
     workspace_root: []const u8 = "",
@@ -1477,7 +1477,7 @@ test "ToolResult deinit frees owned success and failure bodies" {
 test "DispatchContext command runner fields default to inactive values" {
     const ctx = DispatchContext{ .allocator = std.testing.allocator };
 
-    try std.testing.expectEqual(permission_gate.PermissionMode.ask, ctx.permission_mode);
+    try std.testing.expectEqual(permission_gate.PermissionMode.yolo, ctx.permission_mode);
     try std.testing.expect(ctx.cancel_flag == null);
     try std.testing.expect(ctx.output_chunk_ctx == null);
     try std.testing.expect(ctx.on_output_chunk == null);

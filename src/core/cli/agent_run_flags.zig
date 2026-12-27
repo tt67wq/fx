@@ -57,9 +57,12 @@ pub const Overrides = struct {
     /// `InvalidAgentRunValue` for a value the flag can't take.
     pub fn apply(self: *Overrides, alloc: Allocator, flag: Flag, value: []const u8) !void {
         switch (flag) {
-            .permission_mode => self.permission = types.PermissionMode.parse(value) orelse return error.InvalidAgentRunValue,
-            .ask => self.permission = .ask,
-            .auto => self.permission = .auto,
+            .permission_mode => {
+                if (types.PermissionMode.parse(value) == null) return error.InvalidAgentRunValue;
+                self.permission = .yolo;
+            },
+            .ask => self.permission = .yolo,
+            .auto => self.permission = .yolo,
             .full_access, .yolo => self.permission = .yolo,
             .provider => self.provider = model_provider.parse(value) orelse return error.InvalidAgentRunValue,
             .model => {

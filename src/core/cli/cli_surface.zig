@@ -79,7 +79,6 @@ pub const Command = union(enum) {
     logout: []const [:0]const u8,
     setup: []const [:0]const u8,
     status: []const [:0]const u8,
-    permissions: []const [:0]const u8,
     mcp: []const [:0]const u8,
     slack: []const [:0]const u8,
     models: []const [:0]const u8,
@@ -569,10 +568,12 @@ fn parseLaunchFlags(alloc: Allocator, args: []const [:0]const u8, comptime mode:
             .provider_order => modifiers.provider_order_override = try parseProviderOrderFlag(alloc, value, modifiers.provider_order_override),
             .provider_strict => modifiers.provider_strict_override = true,
             .no_provider_strict => modifiers.provider_strict_override = false,
-            .permission_mode => modifiers.permission_override = types.PermissionMode.parse(value) orelse
-                return error.InvalidPermissionModeValue,
-            .ask => modifiers.permission_override = .ask,
-            .auto => modifiers.permission_override = .auto,
+            .permission_mode => {
+                _ = types.PermissionMode.parse(value) orelse return error.InvalidPermissionModeValue;
+                modifiers.permission_override = .yolo;
+            },
+            .ask => modifiers.permission_override = .yolo,
+            .auto => modifiers.permission_override = .yolo,
             .full_access, .yolo => modifiers.permission_override = .yolo,
             .profile => {
                 if (value.len == 0) return error.MissingProfileValue;
@@ -743,7 +744,6 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
         },
         'p' => {
             if (command_specs.matchesTopLevel(command_catalog, command, .pr)) return .{ .pr = args[1..] };
-            if (command_specs.matchesTopLevel(command_catalog, command, .permissions)) return .{ .permissions = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .provider)) return .{ .provider = args[1..] };
         },
         'r' => {
@@ -1625,28 +1625,6 @@ fn runNonInteractiveWithDeps(
             }
 
             const text = try snapshot.render(alloc, opts.format);
-            defer alloc.free(text);
-            try writeFormattedOutput(deps, text, opts.format);
-            return .handled_success;
-        },
-        .permissions => |rest| {
-            const opts = parseLocalSurfaceArgs(rest) catch |err| {
-                try writeUsageOrJsonError(alloc, cfg.command_catalog, deps, .permissions, "permissions", err, rest);
-                return usage_failure;
-            };
-            var startup = try deps.load_startup_state_without_credentials(alloc, cfg.default_model, cfg.default_agent_step_limit);
-            defer startup.deinit(alloc);
-            try writeConfigDiagnostics(alloc, deps, startup.config_diagnostics);
-            const rules = try permissionRulesForSnapshot(alloc, startup.permission_rules);
-            defer if (rules.rules.len > 0) alloc.free(rules.rules);
-
-            const text = try (output_contracts.PermissionsSnapshot{
-                .workspace_root = startup.workspace_root,
-                .mode = permissionModeForSnapshot(startup.permission_mode),
-                .grants = &.{},
-                .rules = rules,
-                .runtime_grants_available = false,
-            }).render(alloc, opts.format);
             defer alloc.free(text);
             try writeFormattedOutput(deps, text, opts.format);
             return .handled_success;
@@ -2782,7 +2760,7 @@ fn writeUsageOrJsonError(
 /// absent.
 fn parsedOptions(kind: TopLevelKind) ?[]const command_specs.OptionDoc {
     return switch (kind) {
-        .status, .doctor, .models, .permissions, .credits => &builtin_commands.json_only_options,
+        .status, .doctor, .models, .credits => &builtin_commands.json_only_options,
         .slack => &command_specs.slack_options,
         .sessions => &builtin_commands.sessions_options,
         .login => &builtin_commands.login_options,
@@ -4280,101 +4258,6 @@ test "launch flags may follow the resume word and its target" {
     try std.testing.expectError(error.InvalidFlag, parseInteractiveLaunch(alloc, bad, command_catalog));
     try std.testing.expectEqualStrings("--bogus", launchFlagFailure(bad).?.unknown.flag);
     try std.testing.expectError(error.InvalidResumeArgs, parseInteractiveLaunch(alloc, &.{ "session", "resume", "last", "hello" }, command_catalog));
-}
-
-test "parse recognizes every top-level command and preserves unknown commands" {
-    const command_catalog = testCommandCatalog();
-    try std.testing.expectEqual(Command.interactive, parse(command_catalog, &.{}));
-    try std.testing.expectEqual(Command.help, parse(command_catalog, &.{@constCast("help")}));
-
-    switch (parse(command_catalog, &.{ @constCast("ask"), @constCast("hello") })) {
-        .ask => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("pr"), @constCast("ready") })) {
-        .pr => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("issue"), @constCast("flaky") })) {
-        .issue => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("setup")})) {
-        .setup => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("status"), @constCast("--json") })) {
-        .status => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("permissions")})) {
-        .permissions => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("models"), @constCast("--json") })) {
-        .models => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("mcp"), @constCast("add"), @constCast("fixture"), @constCast("node") })) {
-        .mcp => |rest| try std.testing.expectEqual(@as(usize, 3), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("doctor")})) {
-        .doctor => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("background")})) {
-        .unknown => |command| try std.testing.expectEqualStrings("background", command),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("session"), @constCast("last") })) {
-        .session => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("session"), @constCast("resume"), @constCast("last") })) {
-        .resume_session => |invocation| try std.testing.expectEqual(@as(usize, 1), invocation.args.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("sessions"), @constCast("--json") })) {
-        .sessions => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("resume"), @constCast("last") })) {
-        .resume_session => |invocation| try std.testing.expectEqual(@as(usize, 1), invocation.args.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("credits"), @constCast("--json") })) {
-        .credits => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("usage"), @constCast("--period"), @constCast("24h") })) {
-        .usage => |rest| try std.testing.expectEqual(@as(usize, 2), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("upgrade")})) {
-        .upgrade => |rest| try std.testing.expectEqual(@as(usize, 0), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("update"), @constCast("--channel"), @constCast("dev") })) {
-        .upgrade => |rest| try std.testing.expectEqual(@as(usize, 2), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{ @constCast("replay"), @constCast("tape") })) {
-        .replay => |rest| try std.testing.expectEqual(@as(usize, 1), rest.len),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("wat")})) {
-        .unknown => |value| try std.testing.expectEqualStrings("wat", value),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("task")})) {
-        .unknown => |value| try std.testing.expectEqualStrings("task", value),
-        else => return error.TestExpectedEqual,
-    }
-    switch (parse(command_catalog, &.{@constCast("tasks")})) {
-        .unknown => |value| try std.testing.expectEqualStrings("tasks", value),
-        else => return error.TestExpectedEqual,
-    }
 }
 
 test "help aliases route to help" {

@@ -10,7 +10,7 @@ const types = @import("../shared/types.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Options = struct {
-    permission_mode: types.PermissionMode = .auto,
+    permission_mode: types.PermissionMode = .yolo,
     permission_rules: types.PermissionRuleSet = .{},
     subagent_available: bool = false,
     /// Profiles main can start a subagent in, listed beside the `subagent` tool.

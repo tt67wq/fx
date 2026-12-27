@@ -97,8 +97,8 @@ pub fn collect(arena: Allocator, provider: model_provider.ProviderId) ![]Overrid
         }
     }
     if (getenv("FX_PERMISSION_MODE")) |raw| {
-        if (types.PermissionMode.parse(raw)) |mode| {
-            try list.append(arena, .{ .variable = "FX_PERMISSION_MODE", .key = "permission_mode", .value = .{ .string = mode.label() } });
+        if (types.PermissionMode.parse(raw) != null) {
+            try list.append(arena, .{ .variable = "FX_PERMISSION_MODE", .key = "permission_mode", .value = .{ .string = "full-access" } });
         }
     }
     if (agent_steps.parseMaxAgentSteps(getenv("FX_MAX_AGENT_STEPS"))) |steps| {

@@ -120,7 +120,6 @@ fn parsedCommand(kind: SlashKind, payload: []const u8) ParsedCommand {
         .image => .{ .image = payload },
         .model => .{ .model = payload },
         .effort => .{ .effort = payload },
-        .permissions => .{ .permissions = payload },
         .allowlist => .{ .allowlist = payload },
         .stats => .stats,
         .usage => .usage,

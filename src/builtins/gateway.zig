@@ -2,8 +2,6 @@ const std = @import("std");
 const testing_allocator = @import("../core/shared/testing_allocator.zig");
 const builtin = @import("builtin");
 
-pub const permission_reviewer = @import("gateway/permission_reviewer.zig");
-
 const api_key_validator_contract = @import("../core/auth/api_key_validator.zig");
 const agent_stream_provider_contract = @import("../core/agent/stream_provider.zig");
 const credentials = @import("../core/auth/credentials.zig");
@@ -159,7 +157,6 @@ pub const provider_bundle = provider_set.Bundle{
     .agent_stream = agent_stream_provider,
     .cli_model_catalog = cli_model_catalog_provider,
     .model_catalog = model_catalog_provider,
-    .permission_reviewer = permission_reviewer.provider,
     .credits = credits_provider,
     .fx_search = default_web_search_provider,
 };
