@@ -312,7 +312,13 @@ pub fn decodeSessionMetadata(
     if (bytes.len == 0 or bytes.len > max_session_metadata_bytes) {
         return error.SessionMetadataTooLarge;
     }
-    var parsed = json_decode.parseFromSlice(SessionMetadata, alloc, bytes, .{
+    // Sessions saved before the fast removal named fast_mode/ultrafast_mode
+    // here. Drop just those two keys from a copy so old headers keep loading
+    // while every other unknown key still fails the strict typed parse.
+    var retired_arena = std.heap.ArenaAllocator.init(alloc);
+    defer retired_arena.deinit();
+    const source = stripRetiredMetadataKeys(retired_arena.allocator(), bytes) catch bytes;
+    var parsed = json_decode.parseFromSlice(SessionMetadata, alloc, source, .{
         .allocate = .alloc_always,
         .ignore_unknown_fields = false,
         .max_value_len = max_session_metadata_bytes,
@@ -370,6 +376,25 @@ pub fn encodeRecoveryCheckpoint(
         return error.RecoveryCheckpointTooLarge;
     }
     return out.toOwnedSlice() catch return error.OutOfMemory;
+}
+
+/// Re-encodes a metadata header without the retired fast keys, or returns
+/// an error when the bytes hold no object or no retired key, so the caller
+/// parses the original bytes unchanged.
+fn stripRetiredMetadataKeys(arena: Allocator, bytes: []const u8) ![]const u8 {
+    var raw = try std.json.parseFromSlice(std.json.Value, arena, bytes, .{});
+    if (raw.value != .object) return error.NotObject;
+    var removed = false;
+    inline for (.{ "fast_mode", "ultrafast_mode" }) |key| {
+        if (raw.value.object.contains(key)) {
+            _ = raw.value.object.orderedRemove(key);
+            removed = true;
+        }
+    }
+    if (!removed) return error.NoRetiredKeys;
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try std.json.Stringify.value(raw.value, .{}, &out.writer);
+    return out.written();
 }
 
 fn validateSessionMetadata(metadata: SessionMetadata) !void {
@@ -4554,6 +4579,18 @@ test "durable session IDs reject unsafe basenames" {
     var too_long: [256]u8 = undefined;
     @memset(&too_long, 'a');
     try std.testing.expectError(error.InvalidDurableField, validateSessionId(&too_long));
+}
+
+test "session metadata keeps loading with retired fast keys and rejects others" {
+    const alloc = std.testing.allocator;
+    const base = "\"id\":\"good\",\"origin_workspace_root\":\"/tmp/a\",\"workspace_root\":\"/tmp/a\",\"created_at_ms\":1,\"updated_at_ms\":1,\"conversation_language\":\"en\",\"provider\":\"gateway\",\"model\":\"m\",\"effort\":\"auto\"";
+    // Sessions saved before the fast removal named these keys in session.json.
+    const legacy = "{" ++ base ++ ",\"fast_mode\":true,\"ultrafast_mode\":false}";
+    var parsed = try decodeSessionMetadata(alloc, legacy);
+    parsed.deinit();
+    // Any other unknown key still fails closed.
+    const unknown = "{" ++ base ++ ",\"surprise\":1}";
+    try std.testing.expectError(error.InvalidSessionMetadata, decodeSessionMetadata(alloc, unknown));
 }
 
 test "durable state rejects invalid metadata fields before returning" {
