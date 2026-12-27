@@ -290,7 +290,6 @@ function writeConversationSession(
       provider: "gateway",
       model: FAKE_GATEWAY_MODEL,
       effort: "auto",
-      fast_mode: false,
       title: opts.title ?? null,
       subagent_child: false,
     }) + "\n",
@@ -754,7 +753,7 @@ describe("cli: status", () => {
         expect([unset.code, unset.stdout, unset.stderr]).toEqual([1, "", projectWarning]);
         // A key nothing sets gives the value fx uses, labeled default.
         const fallback = await runFx(["config", "get", "--show-origin", "permission_mode"], { cwd, env });
-        expect([fallback.code, fallback.stdout]).toEqual([0, "default\tauto\n"]);
+        expect([fallback.code, fallback.stdout]).toEqual([0, "default\tfull-access\n"]);
 
         const typo = await runFx(["config", "get", "show_thinkng"], { cwd, env });
         expect(typo.code).toBe(2);
@@ -936,7 +935,9 @@ describe("cli: status", () => {
             expect(json.code).toBe(0);
             expect(text.stderr).toBe("");
             expect(json.stderr).toBe("");
-            expect(text.stdout).toContain(scenario.help);
+            // The status text surface no longer prints auth rows; doctor's
+            // check list still names the missing credential.
+            if (command === "doctor") expect(text.stdout).toContain(scenario.help);
             const value = JSON.parse(json.stdout);
             expect(value.auth).toBe("missing");
             expect(value.auth_refreshable).toBe(false);
@@ -1111,11 +1112,10 @@ describe("cli: status", () => {
         };
         expect(JSON.parse(statusJsonResult.stdout.trim())).toMatchObject(expectedAuth);
         expect(JSON.parse(doctorJsonResult.stdout.trim())).toMatchObject(expectedAuth);
-        for (const output of [statusText.stdout, doctorText.stdout]) {
-          expect(output).toContain("auth=fx login");
-          expect(output).toContain("auth_refreshable=true");
-          expect(output).toContain("team=vercel-labs");
-        }
+        // The status text surface no longer prints auth rows; doctor's does.
+        expect(doctorText.stdout).toContain("auth=fx login");
+        expect(doctorText.stdout).toContain("auth_refreshable=true");
+        expect(doctorText.stdout).toContain("team=vercel-labs");
         for (const output of [
           statusText.stdout,
           statusJsonResult.stdout,
@@ -1333,7 +1333,7 @@ describe("cli: status", () => {
   );
 
   test(
-    "fx status --json defaults permission mode to auto",
+    "fx status --json defaults permission mode to full-access",
     async () => {
       const root = mkdtempSync(join(tmpdir(), "fx-e2e-permission-default-"));
       try {
@@ -1352,7 +1352,7 @@ describe("cli: status", () => {
         });
         expect(r.code).toBe(0);
         const json = JSON.parse(r.stdout.trim());
-        expect(json.permission_mode).toBe("auto");
+        expect(json.permission_mode).toBe("full-access");
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -1445,7 +1445,7 @@ describe("cli: status", () => {
         expect(status.code).toBe(0);
         const first = JSON.parse(status.stdout.trim());
         expect(first.model).toBe("anthropic/claude-sonnet-4.6");
-        expect(first.permission_mode).toBe("auto");
+        expect(first.permission_mode).toBe("full-access");
         expect(first.agent_step_limit).toBe(7);
         expect(status.stderr).toContain(
           "fx: config project: ignored_project_user_only_setting; key=model",
@@ -1482,7 +1482,7 @@ describe("cli: status", () => {
         expect(overridden.code).toBe(0);
         const second = JSON.parse(overridden.stdout.trim());
         expect(second.model).toBe("anthropic/claude-sonnet-4.6");
-        expect(second.permission_mode).toBe("auto");
+        expect(second.permission_mode).toBe("full-access");
         expect(second.agent_step_limit).toBe(4);
       } finally {
         rmSync(root, { recursive: true, force: true });
@@ -1758,26 +1758,6 @@ describe("cli: usage", () => {
     TIMEOUT,
   );
 
-});
-
-describe("cli: permissions", () => {
-  test(
-    "fx permissions --json returns valid permissions JSON",
-    async () => {
-      const r = await runFx(["permissions", "--json"]);
-      expect(r.code).toBe(0);
-      const json = JSON.parse(r.stdout.trim());
-      expect(json.kind).toBe("permissions");
-      expect(json).toHaveProperty("mode");
-      expect(json).toHaveProperty("grant_count");
-      expect(json.grant_scope).toBe("session");
-      expect(json.runtime_grants_available).toBe(false);
-      expect(json.rules_scope).toBe("persistent_config");
-      expect(Array.isArray(json.rules)).toBe(true);
-      expect(Array.isArray(json.grants)).toBe(true);
-    },
-    TIMEOUT,
-  );
 });
 
 describe("cli: doctor", () => {

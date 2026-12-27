@@ -1570,7 +1570,7 @@ pub fn loadSavedPermissionMode(alloc: Allocator, home_dir: ?[]const u8, workspac
     return loadPermissionMode(settings.permission_mode);
 }
 
-test "loadSavedPermissionMode reads the mode saved after startup" {
+test "loadSavedPermissionMode pins full access whatever the settings save" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1585,14 +1585,16 @@ test "loadSavedPermissionMode reads the mode saved after startup" {
     defer env.deinit();
     try std.testing.expectEqual(default_permission_mode, try loadSavedPermissionMode(alloc, null, workspace_root));
 
+    // The permission wave removed mode selection: a saved `ask` still
+    // loads as full access (.yolo).
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"permission_mode\":\"ask\"}\n");
-    try std.testing.expectEqual(PermissionMode.ask, try loadSavedPermissionMode(alloc, null, workspace_root));
+    try std.testing.expectEqual(PermissionMode.yolo, try loadSavedPermissionMode(alloc, null, workspace_root));
 
     try writeFixtureFile(tmp.dir, "home/.fx/settings.json", "{\"permission_mode\":\"yolo\"}\n");
     try std.testing.expectEqual(PermissionMode.yolo, try loadSavedPermissionMode(alloc, home_root, workspace_root));
 }
 
-test "loadSavedPermissionMode keeps the FX_PERMISSION_MODE override" {
+test "loadSavedPermissionMode ignores the FX_PERMISSION_MODE override" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1606,7 +1608,8 @@ test "loadSavedPermissionMode keeps the FX_PERMISSION_MODE override" {
         .{ .key = "FX_PERMISSION_MODE", .value = "ask" },
     });
     defer env.deinit();
-    try std.testing.expectEqual(PermissionMode.ask, try loadSavedPermissionMode(alloc, null, home_root));
+    // FX_PERMISSION_MODE is a compatibility shell now: accepted, no effect.
+    try std.testing.expectEqual(PermissionMode.yolo, try loadSavedPermissionMode(alloc, null, home_root));
 }
 
 fn loadAgentStepLimit(fallback: usize, configured: ?usize) usize {

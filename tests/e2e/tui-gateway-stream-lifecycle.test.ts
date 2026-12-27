@@ -17,7 +17,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FX_BIN, REPO_ROOT } from "../evals/eval-helpers";
-import { closePanel, waitForPanel } from "./info-panel";
 import {
   AUTO_EXA_SERIALIZED_TOOL_NAMES,
   customProviderGuidanceState,
@@ -48,7 +47,6 @@ import {
   tmuxAvailable,
 } from "./tmux-helpers";
 import { childLines, childWork, rootSessionIds, savedSessionIds, savedText, sessionDir, storeRoot } from "./saved-sessions";
-import { expectPermissionModeContext } from "./permission-mode-context";
 import { readTapeFrames, stdoutFrames } from "./render-lab/tape";
 
 const MODEL = "openai/gpt-5.5";
@@ -142,7 +140,7 @@ for (const variant of ["joined", "stopped", "late"] as const) test.skipIf(!tmuxA
     } catch (error) { routeErrors.push(String(error)); return new Response("fixture route error", { status: 422 }); }
   }, { classifierDecision: "clear" });
   gateway = host;
-  const options = { cwd: workspace, width: 120, height: 40, stderrPath: stderr, isolated: true, remainOnExit: true,
+  const options = { cmd: `${JSON.stringify(FX_BIN)} --profile main`, cwd: workspace, width: 120, height: 40, stderrPath: stderr, isolated: true, remainOnExit: true,
     env: { HOME: home, AI_GATEWAY_API_KEY: "fake-child-steering", FX_DISABLE_KEYCHAIN: "1",
       FX_AUTO_UPGRADE: "0", FX_SOUND: "0", FX_MODEL: MODEL, FX_PERMISSION_MODE: "full-access",
       FX_GATEWAY_BASE_URL: host.baseUrl, FX_GATEWAY_CHAT_URL: host.chatUrl, FX_TEST_GATEWAY_CHAT_URL: host.chatUrl,
@@ -222,7 +220,7 @@ for (const variant of ["joined", "stopped", "late"] as const) test.skipIf(!tmuxA
       await session.kill();
       const resumedStderr = join(root!, "resumed-stderr.log");
       const requestsBeforeResume = host.requests.length;
-      session = await TmuxSession.create({ ...options, cmd: `${JSON.stringify(FX_BIN)} --resume ${parentId}`, stderrPath: resumedStderr });
+      session = await TmuxSession.create({ ...options, cmd: `${JSON.stringify(FX_BIN)} --profile main --resume ${parentId}`, stderrPath: resumedStderr });
       await session.waitForStableComposer(TIMEOUT);
       const resumed = await session.captureFullScrollback();
       expect(resumed).toContain("reviewer feedback queued");
@@ -246,7 +244,6 @@ const CANONICAL_PRE_TOOL_TEXT =
 const CANONICAL_FINAL_TEXT = "FX_FINAL_RESPONSE_SENTINEL completed.";
 const CANONICAL_READ_PATH = "alpha-FX_PATH_SENTINEL.txt";
 const CANONICAL_GREP_PATTERN = "FX_PATTERN_SENTINEL";
-const APPROVAL_PROMPT = "Would you like to allow this action?";
 const SPLIT_NEW_USER_PROMPT = "SPLIT_NEW_USER_PROMPT";
 const SPLIT_OLD_SENTINELS = [
   "SPLIT_OLD_HEAD",
@@ -907,8 +904,8 @@ function writeLifecycleWrapper(
 ): string {
   const wrapperPath = join(artifacts, "run-fixture.sh");
   const fxCommand = invocation === "invalid-added-root"
-    ? '"$fx_bin" --add-dir "$FX_INVALID_ADDED_ROOT"'
-    : '"$fx_bin"';
+    ? '"$fx_bin" --profile main --add-dir "$FX_INVALID_ADDED_ROOT"'
+    : '"$fx_bin" --profile main';
   writeFileSync(
     wrapperPath,
     `#!/bin/sh
@@ -1297,28 +1294,8 @@ async function runCanonicalLifecycleFixture(
   let helpVisible = false;
   let requestCountAfterHelp: number | null = null;
   if (stage === "correlation-corrected" || stage === "corrected") {
-    let approval = await session.waitForPane(
-      (pane) =>
-        pane.includes(APPROVAL_PROMPT) &&
-        pane.includes(`read_file ${CANONICAL_READ_PATH}`),
-      TIMEOUT,
-    );
-    if (!approval.includes(APPROVAL_PROMPT)) {
-      throw new Error("read_file approval prompt did not render");
-    }
-    await session.sendKeys("Enter");
-
-    approval = await session.waitForPane(
-      (pane) =>
-        pane.includes(APPROVAL_PROMPT) &&
-        pane.includes(`grep_files ${CANONICAL_GREP_PATTERN}`),
-      TIMEOUT,
-    );
-    if (!approval.includes(APPROVAL_PROMPT)) {
-      throw new Error("grep_files approval prompt did not render");
-    }
-    await session.sendKeys("Enter");
-
+    // Both canonical tools run without review now; there is no approval
+    // prompt to answer between them.
     const settled = await waitForPaneOrDone(
       session,
       CANONICAL_FINAL_TEXT,
@@ -1327,7 +1304,7 @@ async function runCanonicalLifecycleFixture(
     reachedFinal = settled.matched;
     if (reachedFinal) {
       await session.sendText("/help");
-      const help = await waitForPaneOrDone(session, "Commands 40", donePath);
+      const help = await waitForPaneOrDone(session, "Commands 36", donePath);
       helpVisible = help.matched;
       requestCountAfterHelp = queuedGateway.requests.length;
       if (helpVisible) {
@@ -1443,6 +1420,7 @@ async function launchRouteRecoveryTui(
   gateway = queuedGateway;
 
   session = await TmuxSession.create({
+    cmd: `${FX_BIN} --profile main`,
     cwd: workspace,
     width: 72,
     height: 24,
@@ -2159,6 +2137,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       ]);
       gateway = queuedGateway;
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         width: 120,
         height: 40,
@@ -2844,7 +2823,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         session = null;
         const resumedStderr = join(root!, "resumed-stderr.log");
         session = await TmuxSession.create({
-          cmd: `${FX_BIN} --resume last`,
+          cmd: `${FX_BIN} --profile main --resume last`,
           cwd: join(root!, "workspace"),
           width: 100,
           height: 32,
@@ -3337,7 +3316,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         session = null;
         const resumedStderr = join(root!, "resumed-stderr.log");
         session = await TmuxSession.create({
-          cmd: `${FX_BIN} --resume last`,
+          cmd: `${FX_BIN} --profile main --resume last`,
           cwd: join(root!, "workspace"),
           width: 72,
           height: 24,
@@ -3519,6 +3498,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       gateway = queuedGateway;
 
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         stderrPath,
         env: {
@@ -4191,6 +4171,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       });
       gateway = recoveryGateway;
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         width: 103,
         height: 26,
@@ -4418,6 +4399,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       gateway = handoffGateway;
 
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         width: 120,
         height: 34,
@@ -4517,6 +4499,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       gateway = steeringGateway;
 
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         stderrPath,
         width: 120,
@@ -4664,6 +4647,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       gateway = steeringGateway;
 
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         stderrPath,
         width: 120,
@@ -4766,6 +4750,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       gateway = steeringGateway;
 
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         stderrPath,
         width: 120,
@@ -4842,6 +4827,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       gateway = steeringGateway;
 
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         stderrPath,
         width: 120,
@@ -5049,117 +5035,6 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       expect(existsSync(tapePath)).toBe(true);
       expect(session.isAlive()).toBe(true);
       expect(session.isPaneAlive()).toBe(true);
-    },
-    TIMEOUT * 2,
-  );
-
-  test(
-    "active /permissions preserves a held post-tool turn and next prompt",
-    async () => {
-      const artifacts = createArtifactRoot();
-      const home = join(artifacts, "home");
-      const workspacePath = join(artifacts, "workspace");
-      const stderrPath = join(artifacts, "stderr.log");
-      const readFilename = "ACTIVE_PERMISSION_READ_SENTINEL.txt";
-      const toolHeader = "● 1 tool call · 1 read";
-      const toolMarker = `└ Read ${readFilename}`;
-      const activeBefore = "ACTIVE_PERMISSION_BEFORE_SENTINEL\n";
-      const activeAfter = "ACTIVE_PERMISSION_AFTER_SENTINEL\n";
-      const followupPrompt = "ACTIVE_PERMISSION_FOLLOWUP_PROMPT_SENTINEL";
-      const followupResponse = "ACTIVE_PERMISSION_FOLLOWUP_RESPONSE_SENTINEL";
-      mkdirSync(join(home, ".fx"), { recursive: true });
-      mkdirSync(workspacePath, { recursive: true });
-      writeFileSync(join(home, ".fx", "settings.json"), "{}");
-      writeFileSync(join(workspacePath, readFilename), "active permission fixture\n");
-      const workspace = realpathSync(workspacePath);
-      const hold: HoldState = { started: false, cancelled: false };
-      const heldGateway = startFakeGateway([
-        fakeGatewayToolCall(
-          "active_permission_read",
-          "read_file",
-          { path: readFilename },
-        ),
-        () => splitHeldTextResponse(hold, activeBefore, activeAfter),
-        fakeGatewayFinalText(followupResponse),
-      ]);
-      gateway = heldGateway;
-
-      session = await TmuxSession.create({
-        cwd: workspace,
-        stderrPath,
-        width: 120,
-        height: 40,
-        env: {
-          HOME: home,
-          AI_GATEWAY_API_KEY: "fake-active-permission-key",
-          VERCEL_OIDC_TOKEN: undefined,
-          FX_AUTO_UPGRADE: "0",
-          FX_PERMISSION_MODE: "auto",
-          FX_GATEWAY_BASE_URL: heldGateway.baseUrl,
-          FX_GATEWAY_CHAT_URL: heldGateway.chatUrl,
-          FX_TEST_GATEWAY_CHAT_URL: heldGateway.chatUrl,
-          FX_MODEL: MODEL,
-        },
-      });
-
-      await session.waitForComposer(TIMEOUT);
-      await session.sendText("Exercise the active permissions fixture.");
-      await waitForCondition(
-        () => heldGateway.requests.length === 2 && hold.started,
-        "held post-tool continuation",
-      );
-
-      // The panel opens in the footer while the held turn keeps running above it.
-      await session.sendText("/permissions");
-      await waitForPanel(session, "Permissions", TIMEOUT, (panel) => panel.fields.Mode === "auto");
-      await waitForEscapedScrollback(
-        session,
-        (candidate) => {
-          const visible = normalizedPaneText(candidate);
-          return heldGateway.requests.length === 2 &&
-            hold.started &&
-            visible.includes(toolHeader) &&
-            visible.includes(toolMarker) &&
-            visible.includes("Generating");
-        },
-        "the permissions panel during held post-tool continuation",
-      );
-      await closePanel(session, "Permissions", TIMEOUT);
-      expect(heldGateway.requests).toHaveLength(2);
-      expect(hold.cancelled).toBe(false);
-
-      hold.release?.();
-      await session.waitForPane(
-        (pane) =>
-          pane.includes(activeBefore.trim()) &&
-          pane.includes(activeAfter.trim()) &&
-          !pane.includes("Generating"),
-        TIMEOUT,
-      );
-      expect(heldGateway.requests).toHaveLength(2);
-
-      await session.sendText(followupPrompt);
-      await waitForCondition(
-        () => heldGateway.requests.length === 3,
-        "follow-up Gateway request",
-      );
-      await session.waitForText(followupResponse, TIMEOUT);
-      await session.waitForPane(
-        (pane) => pane.includes(followupResponse) && !pane.includes("Generating"),
-        TIMEOUT,
-      );
-
-      const followupRequest = JSON.parse(heldGateway.requests[2]!.body) as {
-        prompt: Array<{ role: string; content: unknown }>;
-      };
-      const followupContext = JSON.stringify(followupRequest.prompt);
-      expect(followupContext).toContain(readFilename);
-      expect(followupContext).toContain(activeBefore.trim());
-      expect(followupContext).toContain(activeAfter.trim());
-      expect(followupContext).toContain(followupPrompt);
-      expect(heldGateway.requests).toHaveLength(3);
-      expect(session.paneStatus()).toEqual({ dead: false, status: null });
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
     },
     TIMEOUT * 2,
   );
@@ -5539,6 +5414,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       ]);
       gateway = scrollback_gateway;
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         width: 64,
         height: 16,
@@ -5638,6 +5514,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       }, { classifierDecision: "clear" });
       gateway = readGateway;
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         width: 110,
         height: 35,
@@ -5811,7 +5688,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       gateway = tableGateway;
       const launchScript = [
         `i=1; while [ "$i" -le ${prefillMarkers.length} ]; do printf "PREFILL_HISTORY_ROW_%04d\\n" "$i"; i=$((i + 1)); done`,
-        `exec ${FX_BIN}`,
+        `exec ${FX_BIN} --profile main`,
       ].join("; ");
       session = await TmuxSession.create({
         cmd: `/bin/sh -c '${launchScript}'`,
@@ -5901,13 +5778,16 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         },
         fakeShellRun("retained_scope_next_turn", command, { cwd: nested }),
         () => {
-          executionBeforeNextRetry = readFileSync(markerPath, "utf8");
+          executionBeforeNextRetry = existsSync(markerPath)
+            ? readFileSync(markerPath, "utf8")
+            : undefined;
           return fakeShellRun("changed_scope_after_refresh", command, { cwd: nested });
         },
         fakeGatewayFinalText(nextFinalText),
       ]);
       gateway = refreshGateway;
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         width: 120,
         height: 40,
@@ -5950,9 +5830,9 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         expect(output).not.toMatch(/command not run|project instructions changed|\bfailed\b/i);
       }
 
-      // The rules file changes before the next turn. The instructions stay as the
-      // session started them; the call that reaches the folder again gets the
-      // current rules on its tool result, replacing the earlier copy, and runs
+      // The rules file changes before the next turn. The instructions stay
+      // as the session started them; the turn's own message carries the
+      // changed rules as a rule-update note (ISSUE-68), and the command runs
       // only when the model issues it again (D93).
       writeFileSync(join(nested, "AGENTS.md"), `${currentInstruction}\n`);
       await session.sendText("Run that same command once more.");
@@ -5966,18 +5846,29 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         expect(instructions).not.toContain(currentInstruction);
         expect(instructions).not.toContain(instruction);
       }
-      expect(refreshGateway.requests[3]!.body).not.toContain(currentInstruction);
+      // The changed file reaches the model on the turn's own message as a
+      // carried rule-update note (ISSUE-68), before the command runs again.
+      const turnMessage = (parseGatewayRequest(refreshGateway.requests[3]!.body).prompt ?? [])
+        .findLast((message) => message.role === "user")!;
+      const turnText = contentText(turnMessage.content);
+      expect(turnText).toContain("Run that same command once more.");
+      expect(turnText).toContain(currentInstruction);
+      expect(turnText).toContain("The rules below replace the earlier copy from the same file.");
+      // The note already delivered the changed file, so the call that
+      // reaches the folder again runs without a second instruction gate;
+      // its result is the command's own output.
       const refreshedPrompt = parseGatewayRequest(refreshGateway.requests[4]!.body).prompt ?? [];
       const refreshedResult = refreshedPrompt[refreshedPrompt.length - 1]!;
       expect(refreshedResult.role).toBe("tool");
       const refreshedOutput = JSON.stringify(refreshedResult.content);
-      expect(refreshedOutput).toContain("Scoped project instructions were added before execution.");
-      expect(refreshedOutput).toContain("The rules below replace the earlier copy from the same file.");
       expect(refreshedOutput).toContain(currentInstruction);
-      expect(executionBeforeNextRetry).toBe("executed\n");
-      expect(readFileSync(markerPath, "utf8")).toBe("executed\nexecuted\n");
+      expect(refreshedOutput).not.toContain("Scoped project instructions were added before execution.");
+      expect(executionBeforeNextRetry).toBe("executed\nexecuted\n");
+      expect(readFileSync(markerPath, "utf8")).toBe("executed\nexecuted\nexecuted\n");
+      // The turn-start rule-update note replaced the pre-execution read
+      // gate, so the second turn adds no "Reading project instructions" row.
       expect(countOccurrences(await session.captureFullScrollback(), refreshLabel))
-        .toBe(countOccurrences(compact, refreshLabel) + 1);
+        .toBe(countOccurrences(compact, refreshLabel));
       expect(hasEmptyComposer(await session.capturePane())).toBe(true);
       expect(session.isAlive()).toBe(true);
       expect(session.isPaneAlive()).toBe(true);
@@ -6209,7 +6100,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         FX_TEST_GATEWAY_CHAT_URL: childGateway.chatUrl,
         FX_MODEL: MODEL,
       };
-      session = await TmuxSession.create({ cwd: workspace, env, stderrPath, width: 110, height: 35 });
+      session = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: workspace, env, stderrPath, width: 110, height: 35 });
       try {
         await session.waitForComposer(TIMEOUT);
         await session.sendText("PARENT_HANDOFF_SEED");
@@ -6335,7 +6226,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         FX_TEST_GATEWAY_CHAT_URL: rowGateway.chatUrl,
         FX_MODEL: MODEL,
       };
-      session = await TmuxSession.create({ cwd: workspace, env, width: 110, height: 35, stderrPath });
+      session = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: workspace, env, width: 110, height: 35, stderrPath });
       try {
         await session.waitForComposer(TIMEOUT);
         await session.sendText(rootPrompt);
@@ -6432,7 +6323,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         FX_TEST_GATEWAY_CHAT_URL: rowGateway.chatUrl,
         FX_MODEL: MODEL,
       };
-      session = await TmuxSession.create({ cwd: workspace, env, width: 110, height: 35, stderrPath });
+      session = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: workspace, env, width: 110, height: 35, stderrPath });
       try {
         await session.waitForComposer(TIMEOUT);
         await session.sendText(rootPrompt);
@@ -6481,7 +6372,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         await session.sendText("/quit");
         expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
         await session.kill();
-        session = await TmuxSession.create({ cmd: `${FX_BIN} --resume last`, cwd: workspace, env, width: 110, height: 35, stderrPath: join(root, "resumed-stderr.log") });
+        session = await TmuxSession.create({ cmd: `${FX_BIN} --profile main --resume last`, cwd: workspace, env, width: 110, height: 35, stderrPath: join(root, "resumed-stderr.log") });
         await session.waitForText("ROW_REPORT_READ_3", TIMEOUT);
         const resumed = await session.captureFullScrollback();
         expect(resumed).toContain("● 5 tool calls · 4 subagents · 1 read");
@@ -6555,7 +6446,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         FX_MODEL: MODEL,
       };
       const card = "Report from helper: completed (ctrl+o to view)";
-      session = await TmuxSession.create({ cwd: workspace, env, width: 110, height: 35, stderrPath });
+      session = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: workspace, env, width: 110, height: 35, stderrPath });
       try {
         await session.waitForComposer(TIMEOUT);
         await session.sendText(rootPrompt);
@@ -6571,7 +6462,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         expect(await session.waitForSessionEnd(TIMEOUT)).toBe(true);
         await session.kill();
 
-        session = await TmuxSession.create({ cmd: `${FX_BIN} --resume last`, cwd: workspace, env, width: 110, height: 35, stderrPath: join(root, "resumed-stderr.log") });
+        session = await TmuxSession.create({ cmd: `${FX_BIN} --profile main --resume last`, cwd: workspace, env, width: 110, height: 35, stderrPath: join(root, "resumed-stderr.log") });
         await session.waitForText("MAIN_SAW_JOINED_REPORT", TIMEOUT);
         await session.waitForText(card, TIMEOUT);
         const resumed = await session.captureFullScrollback();
@@ -6682,6 +6573,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
         ).join("\n");
 
       session = await TmuxSession.create({
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         width: 120,
         height: 30,
@@ -6758,7 +6650,7 @@ describe.skipIf(!tmuxAvailable())("TUI gateway stream lifecycle", () => {
       session = null;
 
       session = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspace,
         width: 120,
         height: 30,
@@ -6852,7 +6744,7 @@ test.skipIf(!tmuxAvailable())("command rows reclip to the live width while runni
   let session: TmuxSession | null = null;
   try {
     session = await TmuxSession.create({
-      cwd: workspace, width: 200, height: 40, isolated: true, remainOnExit: true, stderrPath: stderr,
+      cmd: `${JSON.stringify(FX_BIN)} --profile main`, cwd: workspace, width: 200, height: 40, isolated: true, remainOnExit: true, stderrPath: stderr,
       env: {
         HOME: home, AI_GATEWAY_API_KEY: "fake-live-reclip", FX_DISABLE_KEYCHAIN: "1",
         FX_AUTO_UPGRADE: "0", FX_SOUND: "0", FX_MODEL: MODEL, FX_PERMISSION_MODE: "full-access",
