@@ -115,6 +115,87 @@ test "lua host refuses a tool outside the injected face" {
     try std.testing.expectEqual(@as(usize, 0), backend.calls);
 }
 
+// ISSUE-78: tools.call on an unknown name reuses the did-you-mean raise the
+// describeTool path uses, so the model gets the same self-correction hint
+// on both faces. The backend is never called for an unknown name.
+test "lua host unknown tools.call name suggests the closest tool" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var backend = EchoBackend{};
+    defer backend.deinit(std.testing.allocator);
+    withBackend(&host, &backend);
+    host.setToolSchemas(&.{
+        .{ .name = "read_file", .schema_json = "{\"description\":\"Read a file\",\"inputSchema\":{\"type\":\"object\"}}" },
+        .{ .name = "grep_files", .schema_json = "{\"description\":\"Search files\",\"inputSchema\":{\"type\":\"object\"}}" },
+    });
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\return tools.call("read_fil", {})
+    ));
+    try std.testing.expectEqual(@as(usize, 0), backend.calls);
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "unknown codemode tool: read_fil") != null);
+    try std.testing.expect(std.mem.find(u8, msg, "did you mean: read_file") != null);
+    try std.testing.expect(std.mem.find(u8, msg, "use searchTools(\"read_fil\") to discover tools") != null);
+}
+
+// ISSUE-78: an InvalidToolArguments rejection carries the backend's
+// field-level detail so the model can fix the key itself. Other errors
+// keep the plain error-name message, and a backend without a detail
+// keeps it too.
+const RejectBackend = struct {
+    detail: ?[]const u8 = null,
+    fn call(_: ?*anyopaque, _: Allocator, _: bindings.Tool, _: []const u8) anyerror![]u8 {
+        return error.InvalidToolArguments;
+    }
+    fn callOther(_: ?*anyopaque, _: Allocator, _: bindings.Tool, _: []const u8) anyerror![]u8 {
+        return error.FileNotFound;
+    }
+    fn argumentError(raw_ctx: ?*anyopaque) ?[]const u8 {
+        const self: *RejectBackend = @ptrCast(@alignCast(raw_ctx.?));
+        return self.detail;
+    }
+};
+
+test "lua host argument rejection appends the backend field detail" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var backend = RejectBackend{ .detail = "run_command requires field \"command\"; received fields: cmd" };
+    host.setToolBackend(.{ .ctx = &backend, .call = RejectBackend.call, .argument_error = RejectBackend.argumentError });
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\return tools.call("run_command", { cmd = "echo nope" })
+    ));
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "codemode tool run_command failed: InvalidToolArguments: run_command requires field \"command\"; received fields: cmd") != null);
+}
+
+test "lua host argument rejection without detail keeps the plain error" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    var backend = RejectBackend{ .detail = null };
+    host.setToolBackend(.{ .ctx = &backend, .call = RejectBackend.call, .argument_error = RejectBackend.argumentError });
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\return tools.call("run_command", {})
+    ));
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "codemode tool run_command failed: InvalidToolArguments") != null);
+    try std.testing.expect(std.mem.find(u8, msg, "InvalidToolArguments: ") == null);
+}
+
+test "lua host non-argument failure never reads the argument detail" {
+    var host = Host.init(std.testing.allocator, .{});
+    defer host.deinit();
+    // A stale detail from an earlier rejection must not annotate a
+    // different error: only InvalidToolArguments reads the hook.
+    var backend = RejectBackend{ .detail = "stale detail" };
+    host.setToolBackend(.{ .ctx = &backend, .call = RejectBackend.callOther, .argument_error = RejectBackend.argumentError });
+    try std.testing.expectError(error.ScriptError, host.eval(
+        \\return tools.call("read_file", { path = "missing.txt" })
+    ));
+    const msg = host.lastExceptionMessage() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.find(u8, msg, "codemode tool read_file failed: FileNotFound") != null);
+    try std.testing.expect(std.mem.find(u8, msg, "stale detail") == null);
+}
+
 test "lua host syntax error is ScriptError at compile stage" {
     var host = Host.init(std.testing.allocator, .{});
     defer host.deinit();

@@ -747,11 +747,8 @@ fn toolsCallCallback(state: ?*c.lua_State) callconv(.c) c_int {
     var name_len: usize = 0;
     const name_ptr = c.luaL_checklstring(l, 1, &name_len);
     const name = name_ptr[0..name_len];
-    const tool = bindings.findIn(host.tool_face, name) orelse {
-        var buf: [256]u8 = undefined;
-        const msg = std.mem.print(&buf, "unknown tool: {s}", .{name}) catch "unknown tool";
-        raiseError(l, msg);
-    };
+    const tool = bindings.findIn(host.tool_face, name) orelse
+        raiseUnknownTool(host, l, name);
 
     const backend = host.tool_backend orelse raiseError(l, "codemode tool has no backend");
 
@@ -770,9 +767,27 @@ fn toolsCallCallback(state: ?*c.lua_State) callconv(.c) c_int {
     };
 
     const result = backend.call(backend.ctx, host.allocator, tool, args_json) catch |err| {
-        var buf: [512]u8 = undefined;
-        const msg = std.mem.print(&buf, "codemode tool {s} failed: {s}", .{ tool.name, @errorName(err) }) catch "codemode tool call failed";
-        raiseError(l, msg);
+        // ISSUE-78: an argument rejection carries the backend's field-level
+        // detail (which field it wanted, which fields arrived). The detail
+        // text is valid until the next backend call; the message is built in
+        // the host-owned conversion arena so the raise leaks nothing.
+        var message: std.ArrayList(u8) = .empty;
+        message.appendSlice(arena, "codemode tool ") catch {};
+        message.appendSlice(arena, tool.name) catch {};
+        message.appendSlice(arena, " failed: ") catch {};
+        message.appendSlice(arena, @errorName(err)) catch {};
+        if (err == error.InvalidToolArguments) {
+            if (backend.argument_error) |argumentError| {
+                if (argumentError(backend.ctx)) |detail| {
+                    if (detail.len > 0) {
+                        message.appendSlice(arena, ": ") catch {};
+                        message.appendSlice(arena, detail) catch {};
+                    }
+                }
+            }
+        }
+        if (message.items.len == 0) raiseError(l, "codemode tool call failed");
+        raiseError(l, message.items);
     };
     // Move the result into the host-owned arena so a later Lua raise cannot
     // leak this separate host allocation.
