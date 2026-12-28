@@ -1766,7 +1766,7 @@ test "command help lists subcommands under Commands, nested words with their par
     try std.testing.expect(std.mem.find(u8, text,
         \\Commands:
         \\  list                List entries
-        \\  trust approve NAME  Approve a server
+        \\  trust approve NAME  Approve an entry
         \\  trust reset         Forget approvals
         \\
     ) != null);
