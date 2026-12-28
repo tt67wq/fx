@@ -1,6 +1,6 @@
 # ISSUE-80: 去掉启动登录引导（onboarding picker）
 
-状态: open
+状态: closed（5303be9971 落地，合并见 main）
 优先级: P3（fork 只用 magpie 自定义 provider，Vercel 登录/API key 引导对本 fork 无意义；误触发时挡住整个 TUI）
 来源: 2026-12-28 用户实测——T-78 worker 隔离 HOME 配置摆错位置时掉进登录引导屏，用户拍板「这个登录引导对我也没用，立个issue后面去掉」
 
@@ -32,3 +32,12 @@
 
 - 不动 provider 解析与凭据 inventory 本身（magpie auth none 路径必须不受影响）。
 - 纯去除 + 提示替代，不新增配置键。
+
+## 落地记录（2026-12-28）
+
+- 实现走契约最小路径：无凭据启动直接进 TUI，writeMissingCredentialStartupNotice 报 settings 路径 + /provider（displayText 正确改写 $FX_HOME 语义）；Welcome 引导渲染、onboarding_skipped 状态面、esc-skip 分支全删。
+- /login 斜杠 + fx login CLI 一并删（解析、流程、picker 目的地、FX_TEST_SKIP_ONBOARDING 测试钩子）；fx teams/logout 保留，文案改指 /provider。"Sign in with Vercel" 作为 oauth 设备码流程标题保留（/provider 手动路径仍用）。
+- 71 files +290/-1228；越界部分全是 stale 测试/夹具/注册表对齐（沿 fast/MCP 波先例），报告逐条列明。
+- 验收：红绿证据齐（bootstrap 单测红→绿、E2E 空 HOME 红→绿、/login 删除红→绿）；conductor 亲跑 bootstrap+auth_runtime 192/192、tui-startup 21 pass/3 skip/0 fail（35.8s）、main 合并后 build 0、真机空 FX_HOME tmux 三验（无 Welcome、composer 可输入、/login Unknown command）。
+- worker 基线复跑归因一批既有失败（cli_surface 2、command_specs 1、picker_presentation 1、output_contracts 3、render 宽扫 12 fail+7 crash、若干宽 filter 编译错），全部基线同样失败，非本轮引入——这是下一笔 stale 尾账（含 fast 波漏改的 composer_deletion/orchestrator/recovery 测试调用点）。
+- 静态门全过：fmt/public-surface/cli-shape/recovery+agents boundary/corpus/ci-shards 11/0。
