@@ -35,6 +35,7 @@ pub const std_options: std.Options = .{
 };
 
 const app_lifecycle = @import("core/app/app_lifecycle.zig");
+const record_tape = @import("core/workspace/record_tape.zig");
 const provider_runtime = @import("core/app/provider_runtime.zig");
 const auth_runtime = @import("core/auth/auth_runtime.zig");
 const api_key_validator = @import("core/auth/api_key_validator.zig");
@@ -1070,17 +1071,25 @@ const App = struct {
         );
     }
 
+    /// Hands the terminal to an external interactive program, waits for it to
+    /// exit, then rebuilds fx's terminal state. The input-loop thread blocks on
+    /// the child here, the same thread that suspends for Ctrl-Z; no render or
+    /// worker thread waits on it. The restore sequence clears fx's program
+    /// status record, so report it again on resume.
     pub fn runExternalInteractive(self: *App, argv: []const []const u8) !void {
         try self.flushBeforeBlockingExternalWork();
+        defer self.program_status.invalidate();
 
-        self.terminal.disableRawMode();
+        app_lifecycle.handoffToExternalInteractive(&self.terminal, &self.shell, &self.metrics);
         var raw_restored = false;
         defer if (!raw_restored) {
             self.terminal.enableRawMode() catch {};
         };
 
         const io = io_mod.getIo();
-        try std.Io.File.stdout().writeStreamingAll(io, "\n");
+        // The tape records fx's own bytes; the editor writes the fd directly,
+        // so mark the gap rather than leave an unexplained hole in the replay.
+        record_tape.recordMarker("editor");
         var child = std.process.spawn(io, .{
             .argv = argv,
             .stdin = .inherit,
@@ -1088,14 +1097,11 @@ const App = struct {
             .stderr = .inherit,
         }) catch return error.ExternalInteractiveFailed;
         const term = child.wait(io) catch return error.ExternalInteractiveFailed;
-        try std.Io.File.stdout().writeStreamingAll(io, "\n");
 
-        try self.terminal.captureOriginalTermios();
-        try self.terminal.enableRawMode();
+        try app_lifecycle.resumeFromExternalInteractive(&self.terminal, &self.shell, &self.metrics, footer_rows);
+        // The editor may have changed the palette; re-query the background.
+        self.terminal_input_runtime.terminal_theme_monitor.theme_dirty = true;
         raw_restored = true;
-        self.shell.layout = self.terminal.queryLayout(footer_rows) catch self.shell.layout;
-        try self.shell.requestTerminalReset(&self.metrics);
-        self.shell.render_requests.request(.first_frame);
 
         switch (term) {
             .exited => |code| if (code != 0) return error.ExternalInteractiveFailed,
@@ -1231,6 +1237,12 @@ const App = struct {
 
     pub fn handleCommand(self: *App, cmd: []const u8) !void {
         try app_commands.Handlers(App).route(self, cmd);
+    }
+
+    /// The trailing-token `/editor` submit path calls the editor handler
+    /// directly, keeping the draft in the composer.
+    pub fn commandEditDraft(self: *App) !void {
+        try app_commands.editDraft(self);
     }
 
     pub fn clearPendingImages(self: *App, agent: *agents.Agent) void {

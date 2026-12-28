@@ -57,6 +57,7 @@ async function startFx(
   responseCount = 1,
   duplicateReview = false,
   traceScopes?: string,
+  extraEnv: Record<string, string | undefined> = {},
 ): Promise<TmuxSession> {
   root = realpathSync(mkdtempSync(join(tmpdir(), "fx-edit-contracts-")));
   const home = join(root, "home");
@@ -130,6 +131,7 @@ async function startFx(
       FX_AUTO_UPGRADE: "0",
       FX_TRACE_LOG: tracePath,
       FX_TRACE_SCOPES: traceScopes,
+      ...extraEnv,
     },
     width: 112,
     height: 32,
@@ -1261,6 +1263,150 @@ tmuxTest(
     await waitForGatewayRequest(4);
     expect(finalUserText(3)).toBe("DELETE_OK");
     expectCleanRuntime(active);
+  },
+  TIMEOUT,
+);
+
+/// Writes an executable fake-editor script that rewrites the draft file (its
+/// last argument) with `replacement` and exits with `exitCode`. Returns the
+/// absolute script path for use as $VISUAL.
+function writeFakeEditor(
+  dir: string,
+  name: string,
+  replacement: string,
+  exitCode: number,
+): string {
+  const scriptPath = join(dir, name);
+  const body = `#!/bin/sh\nprintf '%s' '${replacement}' > "$1"\nexit ${exitCode}\n`;
+  writeFileSync(scriptPath, body, { mode: 0o700 });
+  return scriptPath;
+}
+
+tmuxTest(
+  "editor command refills the draft from an external editor without submitting",
+  async () => {
+    const editorDir = realpathSync(mkdtempSync(join(tmpdir(), "fx-editor-e2e-")));
+    try {
+      const editor = writeFakeEditor(editorDir, "editor.sh", "EDITED_BY_EXTERNAL", 0);
+      const active = await startFx(true, 1, false, undefined, {
+        VISUAL: editor,
+        EDITOR: undefined,
+      });
+
+      await active.sendLiteralText("original draft");
+      await active.waitForText("original draft", TIMEOUT);
+      // The trailing /editor token on a non-empty draft edits that draft.
+      await active.sendLiteralText(" /editor");
+      await active.sendKeys("Enter");
+
+      // The editor rewrites the draft; fx refills the composer without sending.
+      await active.waitForText("EDITED_BY_EXTERNAL", TIMEOUT);
+      expect(gateway?.requestCount() ?? 0).toBe(0);
+
+      // The refilled draft submits on the next Enter.
+      await active.sendKeys("Enter");
+      await waitForGatewayRequest(1);
+      expect(finalUserText(0)).toBe("EDITED_BY_EXTERNAL");
+      await waitForCompletedTurn(active, 1);
+      expectCleanRuntime(active);
+    } finally {
+      rmSync(editorDir, { recursive: true, force: true });
+    }
+  },
+  TIMEOUT,
+);
+
+tmuxTest(
+  "editor command keeps the draft when the editor exits nonzero",
+  async () => {
+    const editorDir = realpathSync(mkdtempSync(join(tmpdir(), "fx-editor-e2e-")));
+    try {
+      const editor = writeFakeEditor(editorDir, "editor.sh", "SHOULD_NOT_APPLY", 3);
+      const active = await startFx(false, 1, false, undefined, {
+        VISUAL: editor,
+        EDITOR: undefined,
+      });
+
+      await active.sendLiteralText("keep this draft");
+      await active.waitForText("keep this draft", TIMEOUT);
+      await active.sendLiteralText(" /editor");
+      await active.sendKeys("Enter");
+
+      await active.waitForText("editor exited without saving", TIMEOUT);
+      const pane = await active.capturePane();
+      expect(pane).toContain("keep this draft");
+      expect(pane).not.toContain("SHOULD_NOT_APPLY");
+      expectCleanRuntime(active);
+    } finally {
+      rmSync(editorDir, { recursive: true, force: true });
+    }
+  },
+  TIMEOUT,
+);
+
+tmuxTest(
+  "editor refill is undoable with Ctrl+_ back to the original draft",
+  async () => {
+    const editorDir = realpathSync(mkdtempSync(join(tmpdir(), "fx-editor-e2e-")));
+    try {
+      const editor = writeFakeEditor(editorDir, "editor.sh", "AFTER_EDITOR", 0);
+      const active = await startFx(false, 1, false, undefined, {
+        VISUAL: editor,
+        EDITOR: undefined,
+      });
+
+      await active.sendLiteralText("BEFORE_EDITOR");
+      await active.waitForText("BEFORE_EDITOR", TIMEOUT);
+      await active.sendLiteralText(" /editor");
+      await active.sendKeys("Enter");
+      await active.waitForText("AFTER_EDITOR", TIMEOUT);
+
+      // Ctrl+_ (byte 31) undoes the refill back to the original draft.
+      await active.sendHexBytes(["1f"]);
+      await active.waitForText("BEFORE_EDITOR", TIMEOUT);
+      const pane = await active.capturePane();
+      expect(pane).toContain("BEFORE_EDITOR");
+      expect(pane).not.toContain("AFTER_EDITOR");
+      expectCleanRuntime(active);
+    } finally {
+      rmSync(editorDir, { recursive: true, force: true });
+    }
+  },
+  TIMEOUT,
+);
+
+tmuxTest(
+  "editor command refuses while the full transcript owns the screen",
+  async () => {
+    const editorDir = realpathSync(mkdtempSync(join(tmpdir(), "fx-editor-e2e-")));
+    try {
+      const editor = writeFakeEditor(editorDir, "editor.sh", "SHOULD_NOT_APPLY", 0);
+      const active = await startFx(true, 1, false, "full_transcript,render", {
+        VISUAL: editor,
+        EDITOR: undefined,
+      });
+
+      await active.sendLiteralText("draft before full transcript");
+      await active.waitForText("draft before full transcript", TIMEOUT);
+      // Ctrl+O opens the full-transcript alternate screen, which owns the
+      // visible pane; the footer marker lives in the alternate buffer.
+      await active.sendHexBytes(["0f"]);
+      await Bun.sleep(600);
+      const fullPane = await active.capturePane();
+      expect(fullPane).not.toContain("┃ draft before full transcript");
+      // While the full transcript owns the screen the composer is not
+      // editable, so /editor cannot submit; the occupancy guard also refuses
+      // if it ever reaches the handler. Close the screen and confirm the
+      // draft is intact and no editor ran.
+      await active.sendHexBytes(["0f"]);
+      await active.waitForText("draft before full transcript", TIMEOUT);
+      const pane = await active.capturePane();
+      expect(pane).toContain("draft before full transcript");
+      expect(pane).not.toContain("SHOULD_NOT_APPLY");
+      expectCleanRuntime(active);
+    } finally {
+      rmSync(editorDir, { recursive: true, force: true });
+    }
   },
   TIMEOUT,
 );

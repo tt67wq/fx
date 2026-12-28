@@ -36,6 +36,7 @@ pub const ParsedCommand = union(enum) {
     settings: []const u8,
     credits,
     paste,
+    editor,
     statusline: []const u8,
     notifications: []const u8,
     workspace: []const u8,
@@ -78,6 +79,7 @@ pub const CommandHandlers = struct {
     handle_settings: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     show_credits: *const fn (ctx: *anyopaque) anyerror!void,
     paste_clipboard: *const fn (ctx: *anyopaque) anyerror!void,
+    edit_draft: *const fn (ctx: *anyopaque) anyerror!void,
     handle_statusline: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     rename_session: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     handle_notifications: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
@@ -123,6 +125,7 @@ fn parsedCommand(kind: SlashKind, payload: []const u8) ParsedCommand {
         .settings => .{ .settings = payload },
         .credits => .credits,
         .paste => .paste,
+        .editor => .editor,
         .statusline => .{ .statusline = payload },
         .notifications => .{ .notifications = payload },
         .workspace => .{ .workspace = payload },
@@ -189,6 +192,7 @@ pub fn route(registry: SlashRegistry, handlers: *const CommandHandlers, cmd: []c
         .settings => |rest| try handlers.handle_settings(handlers.ctx, rest),
         .credits => try handlers.show_credits(handlers.ctx),
         .paste => try handlers.paste_clipboard(handlers.ctx),
+        .editor => try handlers.edit_draft(handlers.ctx),
         .statusline => |rest| try handlers.handle_statusline(handlers.ctx, rest),
         .notifications => |rest| try handlers.handle_notifications(handlers.ctx, rest),
         .workspace => |rest| try handlers.handle_workspace(handlers.ctx, rest),
@@ -495,6 +499,7 @@ fn testHandlers(ctx: *TestContext) CommandHandlers {
         .handle_settings = unexpectedPayload,
         .show_credits = unexpectedNoPayload,
         .paste_clipboard = unexpectedNoPayload,
+        .edit_draft = unexpectedNoPayload,
         .handle_statusline = unexpectedPayload,
         .rename_session = unexpectedPayload,
         .handle_notifications = unexpectedPayload,
@@ -637,4 +642,30 @@ test "route propagates callback errors" {
     handlers.show_status = failStatus;
 
     try std.testing.expectError(error.TestRouteFailure, route(testSlashRegistry(), &handlers, "/status"));
+}
+
+fn recordEditor(ctx: *anyopaque) anyerror!void {
+    testContext(ctx).called = "editor";
+}
+
+test "route calls editor handler without payload" {
+    var ctx: TestContext = .{};
+    var handlers = testHandlers(&ctx);
+    handlers.edit_draft = recordEditor;
+
+    try route(testSlashRegistry(), &handlers, "/editor");
+
+    try std.testing.expectEqualStrings("editor", ctx.called);
+    try std.testing.expectEqualStrings("", ctx.payload);
+}
+
+test "editor command takes no payload" {
+    var ctx: TestContext = .{};
+    var handlers = testHandlers(&ctx);
+    handlers.edit_draft = recordEditor;
+    handlers.unknown = recordUnknown;
+
+    try route(testSlashRegistry(), &handlers, "/editor extra");
+
+    try std.testing.expectEqualStrings("unknown", ctx.called);
 }
