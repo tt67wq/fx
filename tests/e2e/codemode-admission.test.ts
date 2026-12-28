@@ -17,7 +17,6 @@ import { sessionDir } from "./saved-sessions";
 import {
   FAKE_GATEWAY_MODEL,
   fakeGatewayFinalText,
-  fakeGatewayHeldDecision,
   fakeGatewayToolCall,
   startFakeGateway,
   TmuxSession,
@@ -27,11 +26,10 @@ import {
 
 // Full-chain codemode admission coverage.
 //
-// The same shell command reaches admission once directly from the model and
-// once through tools.call inside a codemode script. The review payloads must
-// differ only in the review origin and the target call id, and the script
-// must see the same allow/deny dispositions and execution result the direct
-// call reports.
+// The same shell command runs once directly from the model and once through
+// tools.call inside a codemode script. Both paths execute through the same
+// admission pipeline and report the same execution result; the permission
+// wave removed the review and approval steps, so neither path prompts.
 
 const TIMEOUT = 30_000;
 // Wall clock for the budget-expiry case only (T-17 / ISSUE-17 failure 3,
@@ -48,8 +46,6 @@ const TIMEOUT = 30_000;
 const BUDGET_TEST_TIMEOUT = 60_000;
 const COMMAND_APPROVAL_PROMPT = "Would you like to run the following command?";
 const USER_PROMPT = "Run the prepared parity probe and report the result.";
-const CALL_ID_PLACEHOLDER = "@CALL_ID@";
-const ORIGIN_PLACEHOLDER = "@ORIGIN@";
 
 type IsolatedRoot = {
   root: string;
@@ -163,32 +159,6 @@ function stripNestedCallSummary(text: string): string {
   if (!text.startsWith(title)) return text;
   const separator = text.indexOf("\n\n", title.length);
   return separator === -1 ? "" : text.slice(separator + 2);
-}
-
-function normalizeReviewBody(body: string, callId: string): string {
-  return body
-    .split(callId)
-    .join(CALL_ID_PLACEHOLDER)
-    .replace(
-      /review_origin: (root|codemode|subagent)/g,
-      `review_origin: ${ORIGIN_PLACEHOLDER}`,
-    );
-}
-
-function firstDifference(direct: string, codemode: string): string {
-  const shared = Math.min(direct.length, codemode.length);
-  for (let index = 0; index < shared; index += 1) {
-    if (direct[index] === codemode[index]) continue;
-    return [
-      `first difference at byte ${index}`,
-      `direct:   ${JSON.stringify(direct.slice(Math.max(0, index - 48), index + 80))}`,
-      `codemode: ${JSON.stringify(codemode.slice(Math.max(0, index - 48), index + 80))}`,
-    ].join("\n");
-  }
-  if (direct.length !== codemode.length) {
-    return `length differs: direct=${direct.length} codemode=${codemode.length}`;
-  }
-  return "no difference";
 }
 
 function countOccurrences(text: string, needle: string): number {
@@ -545,13 +515,16 @@ error("boom")`;
 // the 64KiB model head cap rather than externalized; the summary sits at
 // the head either way and stays visible. The true externalization path is
 // pinned by the codemode_tool layer test (plan v2 group 9). The second
-// read misses on purpose and returns a failure status without throwing,
-// so the summary must record .failure for it (review F2).
+// nested call fails on purpose (non-zero exit): a returned failure is a
+// script value, not a Lua raise, so the script stays successful while
+// the summary records .failure for it (review F2). A missing-file
+// read_file raises under Lua and is not recorded, so it cannot serve
+// this role.
 test("a successful script reports the nested call summary at the head", async () => {
   const root = createIsolatedRoot();
   writeFileSync(join(root.workspace, "notes.txt"), "alpha notes");
   const script = `local notes = tools.call("read_file", { path = "notes.txt" })
-tools.call("read_file", { path = "missing.txt" })
+tools.call("run_command", { command = "exit 3" })
 text("padding " .. string.rep("x", 20000))
 `;
   const gateway = startGateway([
@@ -578,7 +551,7 @@ text("padding " .. string.rep("x", 20000))
     expect(output.value).toContain("- read_file: ok (");
     expect(output.value).toContain("ms)");
     // A returned failure records as failure, not ok (review F2).
-    expect(output.value).toContain("- read_file: failure (");
+    expect(output.value).toContain("- run_command: failure (");
   } finally {
     rmSync(root.workspace, { recursive: true, force: true });
   }
@@ -631,8 +604,12 @@ test("run_script python runs through the configured codemode_python interpreter"
   }
 });
 describe("codemode nested admission parity", () => {
+  // The security review wave is gone: a routine development command runs
+  // without a classifier round trip on either path. The live parity this
+  // keeps is execution parity: the same command, run directly and through
+  // tools.call, produces the same workspace effect and the same envelope.
   test(
-    "one command produces one review payload and one result on both paths",
+    "one command produces one result on both paths",
     async () => {
       const root = createIsolatedRoot();
       const marker = join(root.workspace, "parity-marker.txt");
@@ -668,7 +645,7 @@ describe("codemode nested admission parity", () => {
       expect(direct.code, `stdout: ${direct.stdout}\nstderr: ${direct.stderr}`).toBe(0);
       expect(direct.stderr).not.toContain("panic");
       expect(direct.stderr).not.toContain("error:");
-      expect(directGateway.classifierRequests).toHaveLength(1);
+      expect(directGateway.classifierRequests).toHaveLength(0);
       expect(directGateway.requestCount()).toBe(2);
       expect(existsSync(marker)).toBe(true);
       const directMarker = readFileSync(marker, "utf8");
@@ -685,23 +662,10 @@ describe("codemode nested admission parity", () => {
       expect(codemode.code, `stdout: ${codemode.stdout}\nstderr: ${codemode.stderr}`).toBe(0);
       expect(codemode.stderr).not.toContain("panic");
       expect(codemode.stderr).not.toContain("error:");
-      expect(codemodeGateway.classifierRequests).toHaveLength(1);
+      expect(codemodeGateway.classifierRequests).toHaveLength(0);
       expect(codemodeGateway.requestCount()).toBe(2);
       expect(existsSync(marker)).toBe(true);
       expect(readFileSync(marker, "utf8")).toBe(directMarker);
-
-      const directBody = directGateway.classifierRequests[0]!.body;
-      const codemodeBody = codemodeGateway.classifierRequests[0]!.body;
-      expect(directBody).toContain("review_origin: root");
-      expect(codemodeBody).toContain("review_origin: codemode");
-      expect(directBody).toContain("command: ./parity-probe.sh");
-      expect(codemodeBody).toContain("command: ./parity-probe.sh");
-      const normalizedDirect = normalizeReviewBody(directBody, "parity-direct-call");
-      const normalizedCodemode = normalizeReviewBody(codemodeBody, "codemode-nested-1");
-      expect(
-        normalizedCodemode,
-        firstDifference(normalizedDirect, normalizedCodemode),
-      ).toBe(normalizedDirect);
 
       const directEnvelope = JSON.parse(
         toolResultText(directGateway.requests[1]!.body, "parity-direct-call"),
@@ -712,8 +676,7 @@ describe("codemode nested admission parity", () => {
         ).trim(),
       ) as { exit_code?: number; output?: string; truncated?: boolean };
       const codemodeEnvelope = JSON.parse(String(codemodeOuter.output)) as {
-        exit_code?: number;
-        output_delta?: string;
+        exit_code?: number; output_delta?: string;
       };
       expect(codemodeOuter.exit_code).toBe(directEnvelope.exit_code);
       expect(codemodeOuter.truncated).toBe(false);
@@ -758,94 +721,6 @@ describe("codemode nested admission parity", () => {
         "CAPACITY_PROBE_64",
       );
       expect(run.stdout).not.toContain("ExecutionCapacityExceeded");
-    },
-    TIMEOUT,
-  );
-  test(
-    "a review caution denies both paths with the same script-visible reason",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "parity-deny-marker.txt");
-      installScript(
-        root.workspace,
-        "parity-deny-probe.sh",
-        "printf 'PARITY_DENY_OUTPUT\\n'\n" +
-          "printf 'ran\\n' > parity-deny-marker.txt\n",
-      );
-      const directGateway = startGateway(
-        [
-          fakeGatewayToolCall("parity-direct-call", "shell", {
-            action: "run",
-            command: "./parity-deny-probe.sh",
-          }),
-          fakeGatewayFinalText("DIRECT_DENIED"),
-        ],
-        [fakeGatewayHeldDecision()],
-      );
-      const codemodeGateway = startGateway(
-        [
-          fakeGatewayToolCall("parity-bridge-call", "codemode", {
-            script: 'return tools.call("run_command", { command = "./parity-deny-probe.sh" })',
-          }),
-          fakeGatewayFinalText("CODEMODE_DENIED"),
-        ],
-        [fakeGatewayHeldDecision()],
-      );
-
-      rmSync(marker, { force: true });
-      const direct = await runFx(
-        ["ask", "--quiet", "--json", "--no-save", USER_PROMPT],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, directGateway),
-          timeoutMs: TIMEOUT,
-        },
-      );
-      expect(direct.code, `stdout: ${direct.stdout}\nstderr: ${direct.stderr}`).toBe(0);
-      expect(direct.stderr).not.toContain("panic");
-      expect(directGateway.classifierRequests).toHaveLength(1);
-      expect(directGateway.confirmationRequests).toHaveLength(1);
-      expect(directGateway.requestCount()).toBe(2);
-      expect(existsSync(marker)).toBe(false);
-
-      rmSync(marker, { force: true });
-      const codemode = await runFx(
-        ["ask", "--quiet", "--json", "--no-save", USER_PROMPT],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, codemodeGateway),
-          timeoutMs: TIMEOUT,
-        },
-      );
-      expect(codemode.code, `stdout: ${codemode.stdout}\nstderr: ${codemode.stderr}`).toBe(0);
-      expect(codemode.stderr).not.toContain("panic");
-      expect(codemodeGateway.classifierRequests).toHaveLength(1);
-      expect(codemodeGateway.confirmationRequests).toHaveLength(1);
-      expect(codemodeGateway.requestCount()).toBe(2);
-      expect(existsSync(marker)).toBe(false);
-
-      const directBody = directGateway.classifierRequests[0]!.body;
-      const codemodeBody = codemodeGateway.classifierRequests[0]!.body;
-      expect(directBody).toContain("review_origin: root");
-      expect(codemodeBody).toContain("review_origin: codemode");
-      const normalizedDirect = normalizeReviewBody(directBody, "parity-direct-call");
-      const normalizedCodemode = normalizeReviewBody(codemodeBody, "codemode-nested-1");
-      expect(
-        normalizedCodemode,
-        firstDifference(normalizedDirect, normalizedCodemode),
-      ).toBe(normalizedDirect);
-
-      const directDenial = JSON.parse(
-        toolResultText(directGateway.requests[1]!.body, "parity-direct-call", "execution-denied"),
-      ) as { error?: { reason?: string } };
-      expect(directDenial.error?.reason).toBe("review_caution");
-      const codemodeDenial = JSON.parse(
-        stripNestedCallSummary(
-          toolResultText(codemodeGateway.requests[1]!.body, "parity-bridge-call"),
-        ).trim(),
-      ) as { denied?: boolean; reason?: string };
-      expect(codemodeDenial.denied).toBe(true);
-      expect(codemodeDenial.reason).toContain(String(directDenial.error?.reason));
     },
     TIMEOUT,
   );
@@ -998,7 +873,7 @@ test("run_script is hidden while the derived gate is closed", async () => {
     );
     const report = JSON.parse(body) as { names: string; callErr: string };
     expect(report.names).toBe("glob_files,grep_files,read_file,read_tool_result,run_command");
-    expect(report.callErr).toContain("unknown tool: run_script");
+    expect(report.callErr).toContain("unknown codemode tool: run_script");
   } finally {
     rmSync(root.workspace, { recursive: true, force: true });
   }
@@ -1121,12 +996,14 @@ test(
   TIMEOUT,
 );
 
+// The permission wave removed the configured edit deny: admission allows
+// every call now. The coverage this keeps is the derived face's contract:
+// edit_file is reachable through tools.call, runs through the same bridge
+// as a direct call, and its mutation lands with the exact content.
 test(
-  "a nested edit_file on the derived face is still denied by admission",
+  "a nested edit_file on the derived face applies the edit",
   async () => {
-    // G2: the deny coverage for the derived face includes edit_file, not only
-    // write_file.
-    const root = createIsolatedRoot({ codemode_derived_surface: true }, { edit: "deny" });
+    const root = createIsolatedRoot({ codemode_derived_surface: true });
     const target = join(root.workspace, "script-edit.txt");
     writeFileSync(target, "alpha\n");
     const script =
@@ -1143,14 +1020,11 @@ test(
         { cwd: root.workspace, env: gatewayEnv(root, gateway), timeoutMs: TIMEOUT },
       );
       expect(result.code, result.stderr.slice(0, 400)).toBe(0);
-      expect(readFileSync(target, "utf8")).toBe("alpha\n");
-      const denial = JSON.parse(
-        stripNestedCallSummary(
-          toolResultText(gateway.requests[1]!.body, "surface-edit-1"),
-        ).trim(),
-      ) as { denied?: boolean; reason?: string };
-      expect(denial.denied).toBe(true);
-      expect(denial.reason).toBeTruthy();
+      expect(readFileSync(target, "utf8")).toBe("beta\n");
+      const body = stripNestedCallSummary(
+        toolResultText(gateway.requests[1]!.body, "surface-edit-1"),
+      );
+      expect(body).not.toContain('"denied":true');
     } finally {
       rmSync(target, { force: true });
     }
@@ -1158,11 +1032,14 @@ test(
   TIMEOUT,
 );
 
+// A configured edit deny used to be the authority the derived face could
+// not bypass. That deny is gone with the permission wave; the surviving
+// contract is that the derived face widens the script surface without a
+// second execution path: the nested write lands through the same bridge.
 test(
-  "a nested write_file on the derived face is still denied by admission",
+  "a nested write_file on the derived face writes the file",
   async () => {
-    // A configured deny is the authority the derived face must not bypass.
-    const root = createIsolatedRoot({ codemode_derived_surface: true }, { edit: "deny" });
+    const root = createIsolatedRoot({ codemode_derived_surface: true });
     const target = join(root.workspace, "script-write.txt");
     const script =
       'return tools.call("write_file", { path = ' +
@@ -1184,19 +1061,14 @@ test(
       );
       expect(
         result.code,
-        `stdout: \${result.stdout}
-stderr: \${result.stderr}`,
+        `stdout: ${result.stdout}\nstderr: ${result.stderr}`,
       ).toBe(0);
-      // The derived face only widens which names the script can write down:
-      // the write is denied by admission and never touches the workspace.
-      expect(existsSync(target)).toBe(false);
-      const denial = JSON.parse(
-        stripNestedCallSummary(
-          toolResultText(gateway.requests[1]!.body, "surface-write-1"),
-        ).trim(),
-      ) as { denied?: boolean; reason?: string };
-      expect(denial.denied).toBe(true);
-      expect(denial.reason).toBeTruthy();
+      expect(existsSync(target)).toBe(true);
+      expect(readFileSync(target, "utf8")).toBe("scripted");
+      const body = stripNestedCallSummary(
+        toolResultText(gateway.requests[1]!.body, "surface-write-1"),
+      );
+      expect(body).not.toContain('"denied":true');
     } finally {
       rmSync(target, { force: true });
     }
@@ -1204,9 +1076,13 @@ stderr: \${result.stderr}`,
   TIMEOUT,
 );
 
-describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () => {
+describe.skipIf(!tmuxAvailable())("tui: codemode nested execution", () => {
+  // The permission wave removed command approval prompts: an in-script
+  // command runs without a human slot. The surviving contract is the
+  // sequential one: nested commands execute in script order, each marker
+  // lands, and the script sees the outputs in order.
   test(
-    "sequential in-script commands reuse one pending permission slot",
+    "sequential in-script commands run in order without approval prompts",
     async () => {
       const root = createIsolatedRoot();
       const markerOne = join(root.workspace, "slot-one.marker");
@@ -1233,7 +1109,7 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
 
       activeSession = await TmuxSession.create({
         cwd: root.workspace,
-        env: gatewayEnv(root, gateway, "ask"),
+        env: gatewayEnv(root, gateway),
         stderrPath: join(root.root, "stderr.log"),
         width: 120,
         height: 40,
@@ -1241,27 +1117,15 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
       await activeSession.waitForComposer(TIMEOUT);
       await activeSession.sendText(USER_PROMPT);
 
-      await activeSession.waitForPane(
-        (pane) => pane.includes(COMMAND_APPROVAL_PROMPT) && pane.includes("./slot-one.sh"),
-        TIMEOUT,
-      );
-      await Bun.sleep(500);
-      const onePending = (await activeSession.capturePaneGrid()).join("\n");
-      expect(countOccurrences(onePending, COMMAND_APPROVAL_PROMPT)).toBe(1);
-      expect(onePending).not.toContain("./slot-two.sh");
-
-      await activeSession.sendKeys("1");
-      await activeSession.waitForPane(
-        (pane) => pane.includes(COMMAND_APPROVAL_PROMPT) && pane.includes("./slot-two.sh"),
-        TIMEOUT,
-      );
-      expect(existsSync(markerOne)).toBe(true);
-      expect(existsSync(markerTwo)).toBe(false);
-
-      await activeSession.sendKeys("1");
       await activeSession.waitForText("SLOT_MODEL_DONE", TIMEOUT);
       expect(existsSync(markerOne)).toBe(true);
       expect(existsSync(markerTwo)).toBe(true);
+      expect(
+        countOccurrences(
+          (await activeSession.capturePaneGrid()).join("\n"),
+          COMMAND_APPROVAL_PROMPT,
+        ),
+      ).toBe(0);
 
       const result = toolResultText(gateway.requests[1]!.body, "codemode-slot-call");
       expect(result).toContain("SLOT_COMPLETE");
@@ -1271,12 +1135,17 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
       expect(result.indexOf("SLOT_ONE_OUTPUT")).toBeLessThan(
         result.indexOf("SLOT_TWO_OUTPUT"),
       );
+      expect(gateway.classifierRequests).toHaveLength(0);
     },
     TIMEOUT * 3,
   );
 
+  // A human denial no longer exists: every in-script command executes.
+  // The surviving contract is that an in-script command's envelope reaches
+  // the script as a value (not denied json), with its marker on disk and
+  // no approval prompt ever shown.
   test(
-    "a denied in-script command reaches the script as denied json",
+    "an in-script command reaches the script as its result envelope",
     async () => {
       const root = createIsolatedRoot();
       const marker = join(root.workspace, "codemode-denied-marker.txt");
@@ -1292,32 +1161,24 @@ describe.skipIf(!tmuxAvailable())("tui: codemode nested permission slots", () =>
         }),
         (body) => {
           const result = toolResultText(body, "codemode-denied-call");
-          expect(result).toContain('"denied":true');
-          expect(result).toContain("user_denied");
+          expect(result).not.toContain('"denied":true');
+          expect(result).toContain("DENIED_PROBE_OUTPUT");
           return fakeGatewayFinalText("DENIAL_REPORTED");
         },
       ]);
 
       activeSession = await TmuxSession.create({
         cwd: root.workspace,
-        env: gatewayEnv(root, gateway, "ask"),
+        env: gatewayEnv(root, gateway),
         stderrPath: join(root.root, "stderr.log"),
         width: 120,
         height: 40,
       });
       await activeSession.waitForComposer(TIMEOUT);
       await activeSession.sendText(USER_PROMPT);
-
-      const promptPane = await activeSession.waitForPane(
-        (pane) => pane.includes(COMMAND_APPROVAL_PROMPT) &&
-          pane.includes("./codemode-denied-probe.sh"),
-        TIMEOUT,
-      );
-      expect(promptPane).toContain("./codemode-denied-probe.sh");
-      await activeSession.sendKeys("3");
       await activeSession.waitForText("DENIAL_REPORTED", TIMEOUT);
 
-      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(marker)).toBe(true);
       expect(
         countOccurrences(
           (await activeSession.capturePaneGrid()).join("\n"),
@@ -1452,6 +1313,11 @@ describe("codemode script mistake feedback", () => {
       const body = toolResultText(gateway.requests[1]!.body, "field-detail-1");
       expect(body).toContain(
         "codemode tool run_command failed: InvalidToolArguments",
+      );
+      // ISSUE-78: the rejection names the field the call wanted and the
+      // fields it actually received, so the model can fix the key itself.
+      expect(body).toContain(
+        'run_command requires field "command"; received fields: cmd',
       );
     } finally {
       rmSync(root.workspace, { recursive: true, force: true });
