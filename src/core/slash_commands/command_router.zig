@@ -16,7 +16,6 @@ pub const ParsedCommand = union(enum) {
     rename_session: []const u8,
     fork_session,
     help,
-    login,
     logout: []const u8,
     provider,
     status,
@@ -57,7 +56,6 @@ pub const CommandHandlers = struct {
     resume_session: *const fn (ctx: *anyopaque) anyerror!void,
     fork_session: *const fn (ctx: *anyopaque) anyerror!void,
     show_help: *const fn (ctx: *anyopaque) anyerror!void,
-    login: *const fn (ctx: *anyopaque) anyerror!void,
     logout: *const fn (ctx: *anyopaque, rest: []const u8) anyerror!void,
     provider: *const fn (ctx: *anyopaque) anyerror!void,
     /// `/setup`, the deprecated alias of `/provider`: warn, then run `/provider`.
@@ -106,7 +104,6 @@ fn parsedCommand(kind: SlashKind, payload: []const u8) ParsedCommand {
         .rename_session => .{ .rename_session = payload },
         .fork_session => .fork_session,
         .help => .help,
-        .login => .login,
         .logout => .{ .logout = payload },
         .provider => .provider,
         .status => .status,
@@ -169,7 +166,6 @@ pub fn route(registry: SlashRegistry, handlers: *const CommandHandlers, cmd: []c
         .rename_session => |rest| try handlers.rename_session(handlers.ctx, rest),
         .fork_session => try handlers.fork_session(handlers.ctx),
         .help => try handlers.show_help(handlers.ctx),
-        .login => try handlers.login(handlers.ctx),
         .logout => |rest| try handlers.logout(handlers.ctx, rest),
         .provider => if (typedSetupAlias(registry, cmd))
             try handlers.setup_alias(handlers.ctx)
@@ -478,7 +474,6 @@ fn testHandlers(ctx: *TestContext) CommandHandlers {
         .resume_session = unexpectedNoPayload,
         .fork_session = unexpectedNoPayload,
         .show_help = unexpectedNoPayload,
-        .login = unexpectedNoPayload,
         .logout = unexpectedPayload,
         .provider = unexpectedNoPayload,
         .setup_alias = unexpectedNoPayload,

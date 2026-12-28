@@ -491,7 +491,7 @@ fn retryingStatus(state: *const State) Status {
 
 fn needStatus(need: Status.Need) Status {
     return switch (need) {
-        .sign_in => needOf(need, "Sign-in expired · opening /login", ""),
+        .sign_in => needOf(need, "Sign-in expired · opening sign-in", ""),
         .quota => needOf(need, "Out of credits", ""),
         .content_filter => needOf(
             need,
@@ -914,7 +914,7 @@ test "sign-in waits, then names the retry" {
     var state: State = .{};
     _ = startNew(&state, 0);
     const ask = fail(&state, .sign_in, 1_000);
-    try testing.expectEqualStrings("Sign-in expired · opening /login", ask.status.?.text.slice());
+    try testing.expectEqualStrings("Sign-in expired · opening sign-in", ask.status.?.text.slice());
     try testing.expectEqual(@as(u8, 0), ask.status.?.short.len);
     const resumed = step(&state, .user_continue, 64_000);
     try testing.expectEqualStrings("Signed in · retrying · attempt 2", resumed.status.?.text.slice());

@@ -23,12 +23,8 @@ const json_option = command_specs.OptionDoc{ .flag = "--json", .description = "E
 /// Options for local commands that only take `--json`.
 pub const json_only_options = [_]command_specs.OptionDoc{json_option};
 
-const login_providers = [_]command_specs.SubcommandDoc{
-    .{ .usage = "vercel", .description = "Vercel AI Gateway (the default)", .options = &login_options },
-};
-
-pub const login_options = [_]command_specs.OptionDoc{
-    .{ .flag = "--api-key", .description = "Paste a Vercel AI Gateway API key instead of signing in through the browser" },
+const logout_providers = [_]command_specs.SubcommandDoc{
+    .{ .usage = "vercel", .description = "Vercel AI Gateway (the default)" },
 };
 
 pub const sessions_options = [_]command_specs.OptionDoc{
@@ -193,28 +189,20 @@ pub const top_level_specs = [_]TopLevelSpec{
         .options = &issue_options,
     },
     .{
-        .kind = .login,
-        .token = "login",
-        .usage = "login [vercel] [--api-key]",
-        .summary = "Sign in to Vercel or a selected provider",
-        .subcommands = &login_providers,
-        .options = &login_options,
-    },
-    .{
         .kind = .logout,
         .token = "logout",
         .usage = "logout [vercel]",
         .summary = "Sign out of Vercel or a selected provider session",
-        .subcommands = &login_providers,
+        .subcommands = &logout_providers,
     },
     .{
         .kind = .setup,
         .token = "setup",
         // Warns until it is removed.
         .hidden_from_top_level_help = true,
-        .replaced_by = "fx login vercel --api-key",
+        .replaced_by = "/provider in an fx session",
         .usage = "setup",
-        .summary = "Paste an AI Gateway API key (deprecated: use fx login vercel --api-key)",
+        .summary = "Paste an AI Gateway API key (deprecated: use /provider in an fx session)",
     },
     .{
         .kind = .status,
@@ -372,7 +360,6 @@ pub const top_level_help_groups = [_]TopLevelHelpGroup{
         .{ .usage = "session slim <id>", .summary = "Copy the latest compaction of a session into a smaller new session" },
     } },
     .{ .entries = &.{
-        .{ .kind = .login, .usage = "login [vercel] [--api-key]", .summary = "Sign in to a model provider" },
         .{ .kind = .logout, .usage = "logout [vercel]", .summary = "Sign out of a model provider" },
         .{ .kind = .provider, .usage = "provider <name>", .summary = "Choose the active model provider" },
         .{ .kind = .models, .usage = "models" },
@@ -575,7 +562,6 @@ pub const slash_specs = [_]SlashSpec{
     .{ .kind = .show_agents, .command = "/agents", .help_entry = "/agents", .completion_description = "list the open agents and switch to one", .presentation_category = .session },
     .{ .kind = .rename_session, .command = "/rename", .help_entry = "/rename <title>", .completion_description = "rename the current session", .presentation_category = .session, .has_args = true, .accepts_payload = true },
     .{ .kind = .fork_session, .command = "/fork", .help_entry = "/fork", .completion_description = "fork the session before a prompt", .presentation_category = .session },
-    .{ .kind = .login, .command = "/login", .help_entry = "/login", .completion_description = "choose the model provider and how it signs in", .presentation_category = .account, .has_args = true },
     .{ .kind = .logout, .command = "/logout", .help_entry = "/logout [vercel]", .completion_description = "sign out of a provider session", .presentation_category = .account, .has_args = true, .accepts_payload = true },
     .{ .kind = .provider, .command = "/provider", .aliases = &.{"/setup"}, .show_aliases_in_completion = false, .help_entry = "/provider", .completion_description = "choose the model provider and how it signs in", .presentation_category = .account, .has_args = true },
     .{ .kind = .stats, .command = "/stats", .help_entry = "/stats", .completion_description = "show token and turn statistics", .presentation_category = .account },
@@ -685,7 +671,6 @@ test "built-in slash commands register exact active order" {
         "/agents",
         "/rename",
         "/fork",
-        "/login",
         "/logout",
         "/provider",
         "/stats",

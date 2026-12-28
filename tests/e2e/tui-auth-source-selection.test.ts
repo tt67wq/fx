@@ -121,7 +121,6 @@ async function startFx(
       AI_GATEWAY_API_KEY: ENV_TOKEN,
       VERCEL_OIDC_TOKEN: undefined,
       FX_DISABLE_KEYCHAIN: "1",
-      FX_TEST_SKIP_ONBOARDING: "1",
       FX_GATEWAY_BASE_URL: fakeGateway.baseUrl,
       FX_GATEWAY_CHAT_URL: fakeGateway.chatUrl,
       FX_TEST_GATEWAY_MODELS_URL: `${fakeGateway.baseUrl}/coding-agent/v1/models`,
@@ -435,63 +434,6 @@ tmuxTest("pending Gateway prompt waits for valid saved preferences and a repaire
   expect(readFileSync(stderrPath, "utf8")).toBe("");
 }, TIMEOUT);
 
-test("Vercel CLI keeps an issuer authorization denial distinct from persistence failure", async () => {
-  home = mkdtempSync(join(tmpdir(), "fx-vercel-authorization-denied-"));
-  oauth = startFakeOAuth("unused-token", undefined, 3600, Number.POSITIVE_INFINITY, {
-    deviceError: "access_denied",
-    rejectAllDeviceClients: true,
-  });
-  const result = await runFx(["login", "vercel"], { env: {
-    HOME: home,
-    AI_GATEWAY_API_KEY: undefined,
-    VERCEL_OIDC_TOKEN: undefined,
-    FX_DISABLE_KEYCHAIN: "1",
-    FX_AUTO_UPGRADE: "0",
-    FX_NO_OPEN_BROWSER: "1",
-    FX_OAUTH_CLIENT_ID: "test-client",
-    FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
-  }, timeoutMs: TIMEOUT });
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain("authorization denied");
-  expect(result.stderr).not.toContain("Credential could not be saved");
-  expect(existsSync(join(home, ".fx", "auth.json"))).toBe(false);
-  expect(oauth.requests.filter((request) => request.path === "/oauth/token")).toHaveLength(0);
-}, TIMEOUT);
-
-test("Vercel CLI reports a post-authorization save failure without claiming authorization was denied", async () => {
-  home = mkdtempSync(join(tmpdir(), "fx-vercel-save-failure-"));
-  gateway = startFakeGateway([]);
-  oauth = startFakeOAuth("new-token", undefined, 3600, Number.POSITIVE_INFINITY, {
-    tokenDelayMs: 300,
-    teams: [{ id: "team_fixture", slug: "fixture", name: "Fixture" }],
-  });
-  writeSeededFxLogin(home, Date.now() + 3_600_000, oauth.issuerUrl, "team_fixture");
-  const authPath = join(home, ".fx", "auth.json");
-  const previous = readFileSync(authPath, "utf8");
-  const login = runFx(["login", "vercel"], { env: {
-    HOME: home,
-    AI_GATEWAY_API_KEY: ENV_TOKEN,
-    VERCEL_OIDC_TOKEN: undefined,
-    FX_DISABLE_KEYCHAIN: "1",
-    FX_AUTO_UPGRADE: "0",
-    FX_NO_OPEN_BROWSER: "1",
-    FX_OAUTH_CLIENT_ID: "test-client",
-    FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
-    FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
-  }, timeoutMs: TIMEOUT });
-  const deadline = Date.now() + 10_000;
-  while (!oauth.requests.some((request) => request.path === "/oauth/token") && Date.now() < deadline) await Bun.sleep(5);
-  expect(oauth.requests.some((request) => request.path === "/oauth/token")).toBe(true);
-  chmodSync(authPath, 0o400);
-  const result = await login;
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain("Credential could not be saved");
-  expect(result.stderr).not.toContain("authorization denied");
-  expect(result.stdout).not.toContain("Signed in");
-  expect(readFileSync(authPath, "utf8")).toBe(previous);
-  expect(gateway.requests).toHaveLength(0);
-}, TIMEOUT);
-
 tmuxTest(
   "malformed sessions and read-only locks never become missing authentication",
   async () => {
@@ -526,7 +468,7 @@ tmuxTest(
   60_000,
 );
 
-for (const command of ["/provider", "/login", "/setup"]) {
+for (const command of ["/provider", "/setup"]) {
   tmuxTest(`provider picker retains type-ahead after ${command} Enter`, async () => {
     home = mkdtempSync(join(tmpdir(), "fx-provider-typeahead-"));
     stderrPath = join(home, "stderr.log");
@@ -535,7 +477,7 @@ for (const command of ["/provider", "/login", "/setup"]) {
     await session.waitForComposer(TIMEOUT);
 
     await session.sendLiteral(`${command}\rvercel`);
-    const prefix = command === "/login" ? "/login" : "/provider";
+    const prefix = "/provider";
     await session.waitForPane(
       (pane) => pane.split("\n").some((line) => line.trim() === `┃ ${prefix} vercel`) && /^\s+vercel( · current)?\s*$/m.test(pane),
       TIMEOUT,
@@ -578,7 +520,6 @@ tmuxTest("provider picker consumes selection keys while inventory is pending", a
 for (const scenario of [
   { name: "bare provider", command: "/provider" },
   { name: "setup alias", command: "/setup" },
-  { name: "login alias", command: "/login" },
   { name: "typed provider query", command: "/provider " },
 ]) {
   tmuxTest(`first Enter reports busy provider flow for ${scenario.name}`, async () => {
@@ -698,11 +639,6 @@ tmuxTest(
       FX_OAUTH_CLIENT_ID: "test-client",
       FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
     };
-    const aliased = await runFx(["login", "vercel"], { env, timeoutMs: 3000 });
-    expect(aliased.timedOut).toBe(false);
-    expect(aliased.code).toBe(1);
-    expect(aliased.stderr).toContain("Saved credential storage is unavailable");
-    expect(aliased.stdout).not.toContain("http");
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl, undefined, env);
     await session.waitForComposer(TIMEOUT);
     await openProviderPicker(session);
@@ -712,12 +648,6 @@ tmuxTest(
     await session.waitForText("Saved credential storage is unavailable", TIMEOUT);
     expect(await session.captureFullScrollback()).not.toContain("Sign in with Vercel");
     unlinkSync(join(home, "auth.json.alias"));
-    chmodSync(join(home, ".fx", "auth.json"), 0o400);
-    const locked = await runFx(["login", "vercel"], { env, timeoutMs: 3000 });
-    expect(locked.timedOut).toBe(false);
-    expect(locked.code).toBe(1);
-    expect(locked.stderr).toContain("Saved credential storage is unavailable");
-    expect(locked.stdout).not.toContain("http");
     expect(oauth.requests).toHaveLength(0);
     expect(session.isAlive()).toBe(true);
     expect(readFileSync(stderrPath, "utf8")).toBe("");
@@ -756,7 +686,7 @@ tmuxTest(
       (pane) => pane.includes("Choose a team to finish setup"),
       TIMEOUT,
     );
-    expect(waiting).toContain("Sign-in expired · opening /login");
+    expect(waiting).toContain("Sign-in expired · opening sign-in");
     expect(gateway.requests).toHaveLength(1);
     // The team list shows while the request waits.
     await session.waitForText("› Vercel Labs", TIMEOUT);
@@ -854,7 +784,7 @@ tmuxTest(
     await session.sendText("Stop while I would sign in.");
     await session.waitForPane(
       (pane) => pane.includes("Sign in with Vercel") && pane.includes("TEST-CODE") &&
-        pane.includes("Sign-in expired · opening /login"),
+        pane.includes("Sign-in expired · opening sign-in"),
       TIMEOUT,
     );
     await session.sendKeys("Escape");
@@ -882,7 +812,7 @@ tmuxTest(
 
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl);
     await session.waitForComposer(TIMEOUT);
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -925,7 +855,7 @@ tmuxTest(
 
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl);
     await session.waitForComposer(TIMEOUT);
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -1045,9 +975,12 @@ tmuxTest(
 
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl, undefined, {
       AI_GATEWAY_API_KEY: undefined,
-      FX_TEST_SKIP_ONBOARDING: "0",
     });
-    await session.waitForText("Welcome to fx", TIMEOUT);
+    await session.waitForComposer(TIMEOUT);
+    await session.sendText("/provider");
+    await session.waitForPane((pane) => pane.includes("vercel"), TIMEOUT);
+    await session.sendKeys("Enter");
+    await session.waitForPane((pane) => pane.includes("oauth") && pane.includes("api-key"), TIMEOUT);
     await session.sendKeys("Enter");
     await session.waitForText("Vercel team · Search:", TIMEOUT);
     await session.sendKeys("Escape");
@@ -1143,7 +1076,7 @@ tmuxTest("/status preserves a missing selected login through explicit key recove
   expect(await session.captureFullScrollbackEscapes()).toContain("fx login is selected but unavailable.");
   await closeStatusPanel(session, TIMEOUT);
   expect(missing.fields["Auth help"]).toStartWith("fx login is selected but unavailable.");
-  expect(missing.fields["Auth help"]).toContain("Run /login to reconnect");
+  expect(missing.fields["Auth help"]).toContain("Run /provider to choose an available credential");
   expect(missing.fields["Auth help"]).not.toContain("or set AI_GATEWAY_API_KEY");
   expect(gateway.requests).toHaveLength(0);
   expect(readFileSync(settingsPath, "utf8")).toBe(settings);
@@ -1186,7 +1119,6 @@ async function startFxWithoutAuth(
       VERCEL_OIDC_TOKEN: undefined,
       FX_OAUTH_CLIENT_ID: undefined,
       FX_DISABLE_KEYCHAIN: "1",
-      FX_TEST_SKIP_ONBOARDING: "1",
       FX_GATEWAY_BASE_URL: fakeGateway.baseUrl,
       FX_GATEWAY_CHAT_URL: fakeGateway.chatUrl,
       FX_TEST_GATEWAY_MODELS_URL: `${fakeGateway.baseUrl}/coding-agent/v1/models`,
@@ -1383,7 +1315,7 @@ tmuxTest(
     await session.waitForComposer(TIMEOUT);
     await readStatusPanel(session, TIMEOUT, (panel) => panelAuth(panel) === "AI_GATEWAY_API_KEY");
 
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -1557,7 +1489,7 @@ tmuxTest(
     await session.sendText("/logout");
     await session.waitForText("Signed out of fx.", TIMEOUT);
     const oauthBase = oauth.requests.length;
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -1691,7 +1623,7 @@ tmuxTest(
     await waitForModelRequestCount(gateway, 1);
     expect(gateway.modelRequests[0].headers.get("authorization")).toBeNull();
 
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -1806,89 +1738,6 @@ tmuxTest(
 );
 
 test(
-  "fx login falls back once when a custom OAuth client is invalid",
-  async () => {
-    home = mkdtempSync(join(tmpdir(), "fx-tui-login-client-fallback-"));
-    writeSeededFxLogin(home);
-    const authPath = join(home, ".fx", "auth.json");
-    gateway = startFakeGateway([]);
-    oauth = startFakeOAuth(
-      ACQUIRED_LOGIN_TOKEN,
-      undefined,
-      3600,
-      Number.POSITIVE_INFINITY,
-      {
-        deviceError: "invalid_client",
-        teams: [{ id: "team_123", slug: "vercel-labs", name: "Vercel Labs" }],
-      },
-    );
-
-    const result = await runFx(["login"], {
-      env: {
-        HOME: home,
-        AI_GATEWAY_API_KEY: ENV_TOKEN,
-        VERCEL_OIDC_TOKEN: undefined,
-        FX_DISABLE_KEYCHAIN: "1",
-        FX_TEST_SKIP_ONBOARDING: "1",
-        FX_AUTO_UPGRADE: "0",
-        FX_NO_OPEN_BROWSER: "1",
-        FX_OAUTH_CLIENT_ID: "test-client",
-        FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
-        FX_GATEWAY_BASE_URL: gateway.baseUrl,
-        FX_MODEL: FAKE_GATEWAY_MODEL,
-      },
-      timeoutMs: TIMEOUT,
-    });
-
-    expect(result.code, `stdout: ${result.stdout}\nstderr: ${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("Signed in to Vercel.");
-    expect(oauth.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "GET /.well-known/openid-configuration",
-      "POST /oauth/device",
-      "POST /oauth/device",
-      "POST /oauth/token",
-      "GET /v2/teams",
-    ]);
-    const deviceRequests = oauth.requests.filter(
-      (request) => request.path === "/oauth/device",
-    );
-    expect(deviceRequests).toHaveLength(2);
-    expect(deviceRequests[0].clientId).toBe("test-client");
-    const fallbackClientId = deviceRequests[1].clientId;
-    expect(fallbackClientId).toBeDefined();
-    expect(fallbackClientId).not.toBe("test-client");
-    const tokenRequests = oauth.requests.filter(
-      (request) => request.path === "/oauth/token",
-    );
-    expect(tokenRequests).toHaveLength(1);
-    expect(tokenRequests[0].clientId).toBe(fallbackClientId);
-
-    const persisted = JSON.parse(readFileSync(authPath, "utf8")) as {
-      client_id: string;
-      access_token: string;
-      team_id?: string;
-      team_slug?: string;
-    };
-    expect(persisted.client_id).toBe(fallbackClientId);
-    expect(persisted.access_token).toBe(ACQUIRED_LOGIN_TOKEN);
-    expect(persisted.team_id).toBe("team_123");
-    expect(persisted.team_slug).toBe("vercel-labs");
-    expect(statSync(authPath).mode & 0o777).toBe(0o600);
-    expect(savedCredentialSource(home)).toBe("fx_login");
-    expect(gateway.modelRequests).toHaveLength(1);
-    expect(gateway.modelRequests[0]!.headers.get("authorization")).toBe(
-      `Bearer ${ACQUIRED_LOGIN_TOKEN}`,
-    );
-    expect(gateway.modelRequests[0]!.headers.get("x-vercel-ai-gateway-team")).toBeNull();
-    expect(new URL(gateway.modelRequests[0]!.url).searchParams.get("teamId")).toBe("team_123");
-    expect(result.stdout.match(/Code: TEST-CODE/g) ?? []).toHaveLength(1);
-    expect(result.stdout).not.toContain(oauth.providerDetail);
-    expect(result.stderr).toBe("");
-  },
-  60_000,
-);
-
-test(
   "fx teams validates Gateway before committing and persists fx login",
   async () => {
     home = mkdtempSync(join(tmpdir(), "fx-cli-teams-validation-"));
@@ -1908,7 +1757,6 @@ test(
         AI_GATEWAY_API_KEY: ENV_TOKEN,
         VERCEL_OIDC_TOKEN: undefined,
         FX_DISABLE_KEYCHAIN: "1",
-        FX_TEST_SKIP_ONBOARDING: "1",
         FX_AUTO_UPGRADE: "0",
         FX_GATEWAY_BASE_URL: gateway.baseUrl,
         FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
@@ -1959,7 +1807,6 @@ test(
         AI_GATEWAY_API_KEY: ENV_TOKEN,
         VERCEL_OIDC_TOKEN: undefined,
         FX_DISABLE_KEYCHAIN: "1",
-        FX_TEST_SKIP_ONBOARDING: "1",
         FX_AUTO_UPGRADE: "0",
         FX_GATEWAY_BASE_URL: gateway.baseUrl,
         FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
@@ -1998,7 +1845,6 @@ test("fx logout clears a remembered fx login source", async () => {
       AI_GATEWAY_API_KEY: ENV_TOKEN,
       VERCEL_OIDC_TOKEN: undefined,
       FX_DISABLE_KEYCHAIN: "1",
-      FX_TEST_SKIP_ONBOARDING: "1",
       FX_AUTO_UPGRADE: "0",
       FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
     },
@@ -2034,7 +1880,6 @@ test("fx models does not retry anonymously for an explicit credential", async ()
       AI_GATEWAY_API_KEY: ENV_TOKEN,
       VERCEL_OIDC_TOKEN: undefined,
       FX_DISABLE_KEYCHAIN: "1",
-      FX_TEST_SKIP_ONBOARDING: "1",
       FX_AUTO_UPGRADE: "0",
       FX_GATEWAY_BASE_URL: gateway.baseUrl,
       FX_MODEL: FAKE_GATEWAY_MODEL,
@@ -2063,7 +1908,6 @@ test("status never substitutes an environment key for a missing explicit login",
       AI_GATEWAY_API_KEY: ENV_TOKEN,
       VERCEL_OIDC_TOKEN: undefined,
       FX_DISABLE_KEYCHAIN: "1",
-      FX_TEST_SKIP_ONBOARDING: "1",
       FX_AUTO_UPGRADE: "0",
     },
     timeoutMs: TIMEOUT,
@@ -2179,105 +2023,6 @@ test("provider context accounting is independent of image encoding size", async 
   }
   expect(estimates[0]).toBe(estimates[1]);
 }, 60_000);
-
-test(
-  "fx login bounds invalid OAuth client fallback to two device requests",
-  async () => {
-    home = mkdtempSync(join(tmpdir(), "fx-tui-login-client-fallback-failure-"));
-    writeSeededFxLogin(home);
-    const authPath = join(home, ".fx", "auth.json");
-    const seededAuthFile = readFileSync(authPath, "utf8");
-    oauth = startFakeOAuth(
-      ACQUIRED_LOGIN_TOKEN,
-      undefined,
-      3600,
-      Number.POSITIVE_INFINITY,
-      { deviceError: "invalid_client", rejectAllDeviceClients: true },
-    );
-
-    const result = await runFx(["login"], {
-      env: {
-        HOME: home,
-        AI_GATEWAY_API_KEY: undefined,
-        VERCEL_OIDC_TOKEN: undefined,
-        FX_DISABLE_KEYCHAIN: "1",
-        FX_TEST_SKIP_ONBOARDING: "1",
-        FX_AUTO_UPGRADE: "0",
-        FX_NO_OPEN_BROWSER: "1",
-        FX_OAUTH_CLIENT_ID: "test-client",
-        FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
-      },
-      timeoutMs: TIMEOUT,
-    });
-
-    expect(result.code).toBe(1);
-    expect(oauth.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "GET /.well-known/openid-configuration",
-      "POST /oauth/device",
-      "POST /oauth/device",
-    ]);
-    const deviceRequests = oauth.requests.filter(
-      (request) => request.path === "/oauth/device",
-    );
-    expect(deviceRequests).toHaveLength(2);
-    expect(deviceRequests[0].clientId).toBe("test-client");
-    expect(deviceRequests[1].clientId).toBeDefined();
-    expect(deviceRequests[1].clientId).not.toBe("test-client");
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toBe("fx login: failed to sign in\n");
-    expect(result.stderr).not.toContain(oauth.providerDetail);
-    expect(readFileSync(authPath, "utf8")).toBe(seededAuthFile);
-  },
-  60_000,
-);
-
-test(
-  "fx login does not fall back for another OAuth device error",
-  async () => {
-    home = mkdtempSync(join(tmpdir(), "fx-tui-login-client-no-fallback-"));
-    writeSeededFxLogin(home);
-    const authPath = join(home, ".fx", "auth.json");
-    const seededAuthFile = readFileSync(authPath, "utf8");
-    oauth = startFakeOAuth(
-      ACQUIRED_LOGIN_TOKEN,
-      undefined,
-      3600,
-      Number.POSITIVE_INFINITY,
-      { deviceError: "invalid_request" },
-    );
-
-    const result = await runFx(["login"], {
-      env: {
-        HOME: home,
-        AI_GATEWAY_API_KEY: undefined,
-        VERCEL_OIDC_TOKEN: undefined,
-        FX_DISABLE_KEYCHAIN: "1",
-        FX_TEST_SKIP_ONBOARDING: "1",
-        FX_AUTO_UPGRADE: "0",
-        FX_NO_OPEN_BROWSER: "1",
-        FX_OAUTH_CLIENT_ID: "test-client",
-        FX_TEST_OAUTH_ISSUER_URL: oauth.issuerUrl,
-      },
-      timeoutMs: TIMEOUT,
-    });
-
-    expect(result.code).toBe(1);
-    expect(oauth.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "GET /.well-known/openid-configuration",
-      "POST /oauth/device",
-    ]);
-    const deviceRequests = oauth.requests.filter(
-      (request) => request.path === "/oauth/device",
-    );
-    expect(deviceRequests).toHaveLength(1);
-    expect(deviceRequests[0].clientId).toBe("test-client");
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toBe("fx login: failed to sign in\n");
-    expect(result.stderr).not.toContain(oauth.providerDetail);
-    expect(readFileSync(authPath, "utf8")).toBe(seededAuthFile);
-  },
-  60_000,
-);
 
 tmuxTest(
   "missing auth after deferred onboarding preserves the complete prompt",
@@ -2568,7 +2313,7 @@ tmuxTest(
 );
 
 tmuxTest(
-  "logout with the only credential keeps the shell open and reopens onboarding on the next prompt",
+  "logout with the only credential keeps the shell open and reports missing auth on the next prompt",
   async () => {
     home = mkdtempSync(join(tmpdir(), "fx-tui-logout-only-login-"));
     stderrPath = join(home, "stderr.log");
@@ -2579,7 +2324,6 @@ tmuxTest(
 
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl, undefined, {
       AI_GATEWAY_API_KEY: undefined,
-      FX_TEST_SKIP_ONBOARDING: "1",
     });
     await session.waitForComposer(TIMEOUT);
     await session.sendText("/logout");
@@ -2598,18 +2342,16 @@ tmuxTest(
 
     const prompt = "prompt waits for auth after logout";
     await session.sendText(prompt);
-    const onboarding = await session.waitForPane(
+    const missing = await session.waitForPane(
       (pane) =>
         pane.includes(prompt) &&
-        pane.includes("Welcome to fx") &&
-        pane.includes("Sign in with Vercel") &&
-        pane.includes("Add an API key") &&
-        pane.includes("esc to set up later"),
+        pane.includes("fx needs access to Vercel AI Gateway") &&
+        pane.includes("settings.json"),
       TIMEOUT,
     );
-    expect(onboarding).not.toMatch(/^\s+fx login\s+/m);
-    expect(onboarding).not.toContain("Switch credential");
-    expect(onboarding).not.toContain("Skip for now");
+    expect(missing).not.toContain("Welcome to fx");
+    expect(missing).not.toContain("Sign in with Vercel");
+    expect(missing).not.toContain("Switch credential");
     expect(gateway.requests).toHaveLength(0);
     expect(session.isAlive()).toBe(true);
     expect(readFileSync(stderrPath, "utf8")).toBe("");
@@ -2966,7 +2708,7 @@ tmuxTest(
     );
     await session.sendKeys("C-u");
     await session.sendKeys("C-k");
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -3017,7 +2759,7 @@ tmuxTest(
 
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl);
     await session.waitForComposer(TIMEOUT);
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -3055,7 +2797,7 @@ tmuxTest(
 
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl);
     await session.waitForComposer(TIMEOUT);
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -3076,7 +2818,7 @@ tmuxTest(
       TIMEOUT,
     );
     await session.sendKeys("C-u");
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -3560,7 +3302,7 @@ tmuxTest(
 
     session = await startFx(home, stderrPath, gateway, oauth.issuerUrl);
     await session.waitForComposer(TIMEOUT);
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -3599,7 +3341,7 @@ tmuxTest(
       FX_TRACE_SCOPES: "auth,provider",
     });
     await session.waitForComposer(TIMEOUT);
-    await session.sendText("/login");
+    await session.sendText("/provider");
     await session.waitForPane(
       (pane) => pane.includes("vercel"),
       TIMEOUT,
@@ -3647,7 +3389,7 @@ tmuxTest(
     await Bun.sleep(Math.max(0, refreshDueAt - Date.now()) + 250);
 
     await session.sendText("/credits");
-    await session.waitForText("Your sign-in has expired. Run /login, then check credits again.", TIMEOUT);
+    await session.waitForText("Your sign-in has expired. Run /provider to sign in again, then check credits.", TIMEOUT);
     expect(creditsGateway.requests).toEqual([]);
     expect(readFileSync(stderrPath, "utf8")).toBe("");
   },

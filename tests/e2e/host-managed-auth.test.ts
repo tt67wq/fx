@@ -69,7 +69,6 @@ describe("host-managed authentication", () => {
       FX_AUTH_MODE: "host-managed",
       FX_AUTO_UPGRADE: "0",
       FX_DISABLE_KEYCHAIN: "1",
-      FX_TEST_SKIP_ONBOARDING: "1",
       FX_SOUND: "0",
       FX_TEST_GATEWAY_MODELS_URL: `${baseUrl}/gateway/models`,
       FX_TEST_GATEWAY_CHAT_URL: `${baseUrl}/gateway/responses`,
@@ -83,11 +82,11 @@ describe("host-managed authentication", () => {
     expect(status.stderr).toBe("");
     expect(JSON.parse(status.stdout).auth).toBe("host managed");
 
-    for (const command of [["login"], ["login", "--api-key"], ["logout"], ["setup"], ["teams"]]) {
+    for (const command of [["logout"], ["setup"], ["teams"]]) {
       const result = await runFx(command, { cwd: workspace, env: childEnv });
       expect(result.code).toBe(0);
       // `fx setup` is deprecated and says so even when the host manages authentication.
-      expect(result.stderr).toBe(command[0] === "setup" ? "fx setup is deprecated and stops working in fx 0.0.18; use fx login vercel --api-key\n" : "");
+      expect(result.stderr).toBe(command[0] === "setup" ? "fx setup is deprecated and stops working in fx 0.0.18; use /provider in an fx session\n" : "");
       expect(result.stdout).toBe("Authentication is managed by the host.\n");
     }
     expect(existsSync(join(home, ".fx", "auth.json"))).toBe(false);

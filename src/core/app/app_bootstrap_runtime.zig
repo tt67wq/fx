@@ -379,12 +379,11 @@ pub fn Runtime(comptime App: type) type {
                 startup.stored_key_status,
                 startup.fx_login_status,
                 startup.credential_load_failure,
-                startup.credential_onboarding_skipped,
             );
-            // A deferred credential runs the inventory and onboarding steps
-            // when it arrives, so the first frame does not wait for them. An
-            // active credential needs no onboarding, so a fresh launch probes
-            // the other sources after its first frame.
+            // A deferred credential runs the inventory step when it arrives,
+            // so the first frame does not wait for it. An active credential
+            // needs no startup probe, so a fresh launch probes the other
+            // sources after its first frame.
             const can_defer_inventory = comptime @hasDecl(@TypeOf(app.auth), "deferStartupSourceInventory");
             const inventory_deferred = can_defer_inventory and
                 !credential_deferred and
@@ -398,10 +397,6 @@ pub fn Runtime(comptime App: type) type {
                     app.auth.refreshSourceInventory(app.alloc) catch |err| {
                         debug_trace.logf("auth", "startup source inventory refresh failed err={s}", .{@errorName(err)});
                     };
-                }
-                const startup_auth_view = app.auth.view();
-                if (startup_auth_view.active_source == null and !startup_auth_view.onboarding_skipped) {
-                    app.auth.openOnboardingPicker(app.alloc);
                 }
             }
             if (comptime @hasField(App, "terminal_input_runtime") and @hasField(App, "terminal")) {
@@ -561,6 +556,7 @@ pub fn Runtime(comptime App: type) type {
             if (comptime @hasField(App, "auth")) {
                 if (!credential_deferred) {
                     try app_auth_runtime.Runtime(App).writeStartupCredentialFailure(app, startup.provider, startup.credential_load_failure);
+                    try app_auth_runtime.Runtime(App).writeMissingCredentialStartupNotice(app);
                 }
             }
             var recording = try record_tape.captureStatus(app.alloc);
@@ -687,7 +683,6 @@ const TestCapture = struct {
     emit_skill_diagnostic: bool = false,
     emit_config_diagnostics: bool = false,
     startup_with_credential: bool = true,
-    onboarding_skipped: bool = true,
     early_notice_palette_initialized: bool = false,
     events: [16][]const u8 = undefined,
     event_count: usize = 0,
@@ -888,7 +883,6 @@ fn makeStartupState(alloc: Allocator) !app_lifecycle.StartupState {
         };
     }
     state.stored_key_status = .not_found;
-    state.credential_onboarding_skipped = active_capture.?.onboarding_skipped;
     state.selected_model = try alloc.dupe(u8, "model-x");
     errdefer alloc.free(state.selected_model);
     state.configured_model = try alloc.dupe(u8, "configured-model");
@@ -1173,7 +1167,6 @@ test "app_bootstrap_runtime transfers startup state and starts a fresh session" 
     try std.testing.expectEqualStrings("team_123", app.auth.gatewayTeam().?);
     const auth_view = app.auth.view();
     try std.testing.expectEqual(credentials.StoredKeyReadStatus.not_found, auth_view.stored_key_status);
-    try std.testing.expect(auth_view.onboarding_skipped);
     try std.testing.expectEqualStrings("model-x", app.selected_model.items);
     // The permission wave pins the engine to full access (.yolo) whatever
     // the saved settings name.
@@ -1193,20 +1186,18 @@ test "app_bootstrap_runtime transfers startup state and starts a fresh session" 
     try std.testing.expect(app.begin_fresh_called);
 }
 
-test "app_bootstrap_runtime opens onboarding before first frame without a credential" {
+test "app_bootstrap_runtime credential-free startup writes a settings notice instead of onboarding" {
     const alloc = std.testing.allocator;
     var capture = TestCapture.init(alloc);
     capture.startup_with_credential = false;
-    capture.onboarding_skipped = false;
     var app = TestApp.init(alloc);
     defer app.deinit();
 
     try runBootstrapForTest(&app, &capture);
 
-    const picker = app.auth.pickerView();
-    try std.testing.expect(picker.active);
-    try std.testing.expect(picker.include_skip);
-    try std.testing.expectEqual(auth_runtime.PickerStage.root, picker.stage);
+    try std.testing.expect(!app.auth.pickerView().active);
+    try std.testing.expect(std.mem.find(u8, app.transcript.items, "settings.json") != null);
+    try std.testing.expect(std.mem.find(u8, app.transcript.items, "Welcome to fx") == null);
     try std.testing.expect(app.shell.render_requests.hasReason(.first_frame));
 }
 

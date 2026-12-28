@@ -688,7 +688,6 @@ const ColumnTestApp = struct {
                 .available_sources = self.available,
                 .selected_choice = null,
                 .active_source = self.source,
-                .include_skip = false,
             };
         }
 

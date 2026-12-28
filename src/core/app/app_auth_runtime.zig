@@ -16,6 +16,7 @@ const model_catalog = @import("../gateway/model_catalog.zig");
 const provider_runtime = @import("provider_runtime.zig");
 const picker_state = @import("../input/picker_state.zig");
 const provider_picker_runtime = @import("provider_picker_runtime.zig");
+const profile_paths = @import("../shared/profile_paths.zig");
 const types = @import("../shared/types.zig");
 
 fn oauthAuthEnabled(comptime App: type) bool {
@@ -192,37 +193,14 @@ pub fn Runtime(comptime App: type) type {
                 return false;
             }
 
-            const auth_view = app.auth.view();
-            if (auth_view.onboarding_skipped) {
-                if (compactionOwnsCredentialFeedback(app, agent)) return false;
-                try app.writeDomainNotice(.{
-                    .topic = "auth",
-                    .tone = .@"error",
-                    .body = credentials.missing_interactive_credential_message,
-                }, true);
-            } else if (!app.auth.pickerView().active) {
-                try app.auth.refreshSourceInventory(app.alloc);
-                app.auth.openOnboardingPicker(app.alloc);
-            }
+            if (compactionOwnsCredentialFeedback(app, agent)) return false;
+            try app.writeDomainNotice(.{
+                .topic = "auth",
+                .tone = .@"error",
+                .body = credentials.missing_interactive_credential_message,
+            }, true);
             app.shell.render_requests.request(.footer);
             return false;
-        }
-
-        pub fn runLoginCommand(app: *App, agent: *AppAgent) !void {
-            if (hostManagesAuth(app)) {
-                try writeAuthNotice(app, .{ .topic = "auth", .tone = .neutral, .body = credentials.host_managed_auth_message });
-                return;
-            }
-            if (comptime !oauthAuthEnabled(App)) {
-                try app.writeDomainNotice(.{
-                    .topic = "auth",
-                    .tone = .warning,
-                    .body = "Set FX_API_KEY through createFxTerminal() to authenticate this WASM session.",
-                }, true);
-                return;
-            }
-
-            try beginProviderPickerInventoryRefresh(app, agent, .provider_picker_login);
         }
 
         pub fn runLogoutCommand(app: *App, target: []const u8) !void {
@@ -371,7 +349,6 @@ pub fn Runtime(comptime App: type) type {
         ) !void {
             if (try reject_provider_picker_if_busy(app, agent)) return;
             const prefix = switch (destination) {
-                .provider_picker_login => picker_state.login_prefix,
                 .provider_picker_command => picker_state.provider_prefix,
                 .auth_picker => unreachable,
             };
@@ -422,6 +399,20 @@ pub fn Runtime(comptime App: type) type {
             }, true);
         }
 
+        /// A credential-free launch enters the TUI and reports the missing
+        /// credential through a notice that names the settings file, instead
+        /// of opening an onboarding picker.
+        pub fn writeMissingCredentialStartupNotice(app: *App) !void {
+            if (app.auth.view().active_source != null) return;
+            const body = profile_paths.displayText(credentials.missing_interactive_credential_message);
+            try app.writeDomainNotice(.{
+                .topic = "auth",
+                .tone = .warning,
+                .body = body,
+            }, true);
+            app.shell.render_requests.request(.footer);
+        }
+
         pub fn startupCredentialPending(app: *const App) bool {
             if (comptime !@hasDecl(@TypeOf(app.auth), "startupCredentialPending")) return false;
             return app.auth.startupCredentialPending();
@@ -440,7 +431,7 @@ pub fn Runtime(comptime App: type) type {
 
         /// Settles the launch credential that was resolved after the first
         /// frame, in the order the blocking launch path settles it before
-        /// its first frame: adoption, status, inventory, onboarding, notice.
+        /// its first frame: adoption, status, inventory, notice.
         pub fn collectStartupCredentialFacts(app: *App) !void {
             if (comptime !@hasDecl(@TypeOf(app.auth), "takeStartupCredentialLoad")) return;
             var outcome = app.auth.takeStartupCredentialLoad() orelse return;
@@ -466,17 +457,14 @@ pub fn Runtime(comptime App: type) type {
                 resolution.stored_key_status,
                 resolution.fx_login_status,
                 resolution.failure,
-                app.auth.view().onboarding_skipped,
             );
             app.auth.refreshSourceInventory(app.alloc) catch |err| {
                 debug_trace.logf("auth", "startup source inventory refresh failed err={s}", .{@errorName(err)});
             };
             const auth_view = app.auth.view();
-            if (auth_view.active_source == null and !auth_view.onboarding_skipped and !app.auth.pickerView().active) {
-                app.auth.openOnboardingPicker(app.alloc);
-            }
             const provider = if (comptime provider_runtime.supported(App)) provider_runtime.provider(app) else .gateway;
             try writeStartupCredentialFailure(app, provider, resolution.failure);
+            try writeMissingCredentialStartupNotice(app);
 
             // Model cache warmup waited for this credential (see startModelCacheWarmup).
             if (adopted) {
@@ -516,7 +504,7 @@ pub fn Runtime(comptime App: type) type {
                     }
                     switch (action.destination) {
                         .auth_picker => app.auth.openPickerForProvider(app.alloc, action.provider),
-                        .provider_picker_login, .provider_picker_command => {},
+                        .provider_picker_command => {},
                     }
                     app.shell.render_requests.request(.footer);
                 },
@@ -1906,7 +1894,7 @@ pub fn Runtime(comptime App: type) type {
             const notice: types.SemanticNotice = switch (err) {
                 error.ClientIdMissing => .{ .topic = "auth", .tone = .@"error", .body = "fx login is not configured yet. The current credential is unchanged." },
                 error.AccessDenied => .{ .topic = "auth", .tone = .@"error", .body = "Vercel sign-in was denied. The current credential is unchanged." },
-                error.ExpiredToken, error.LoginTimedOut => .{ .topic = "auth", .tone = .warning, .body = "The Vercel sign-in code expired. The current credential is unchanged; run /login to try again." },
+                error.ExpiredToken, error.LoginTimedOut => .{ .topic = "auth", .tone = .warning, .body = "The Vercel sign-in code expired. The current credential is unchanged; run /provider to try again." },
                 else => .{ .topic = "auth", .tone = .@"error", .body = "Vercel sign-in failed. The current credential is unchanged." },
             };
             try writeAuthNotice(app, notice);
@@ -2157,7 +2145,6 @@ const TestAuth = struct {
     refresh_error: ?anyerror = null,
     selected_source: ?credentials.Source = null,
     active_source: ?credentials.Source = .ai_gateway_api_key,
-    onboarding_skipped: bool = false,
     refresh_count: usize = 0,
     logout_reconcile_count: usize = 0,
     source_inventory_refresh_count: usize = 0,
@@ -2196,7 +2183,6 @@ const TestAuth = struct {
                 false,
             .stored_key_status = .not_attempted,
             .fx_login_status = .not_attempted,
-            .onboarding_skipped = self.onboarding_skipped,
         };
     }
 
@@ -2279,7 +2265,6 @@ const TestAuth = struct {
             .available_sources = .empty,
             .selected_choice = null,
             .active_source = null,
-            .include_skip = false,
         };
     }
 
@@ -2330,10 +2315,6 @@ const TestAuth = struct {
 
     fn refreshSourceInventory(self: *TestAuth, _: std.mem.Allocator) !void {
         self.source_inventory_refresh_count += 1;
-    }
-
-    fn openOnboardingPicker(self: *TestAuth, _: std.mem.Allocator) void {
-        self.picker_opened = true;
     }
 
     fn beginSourceInventoryRefresh(
@@ -2538,32 +2519,28 @@ test "setup hub projects the selected provider into the auth picker" {
     try std.testing.expect(app.auth.picker_provider.eql(model_provider.parse("local").?));
 }
 
-test "login prepares the inline picker before its asynchronous inventory refresh completes" {
+test "provider command prepares the inline picker before its asynchronous inventory refresh completes" {
     var app: TestApp = .{ .selected_provider = model_provider.parse("local").? };
     defer app.deinit();
 
-    try Runtime(TestApp).runLoginCommand(&app, (&app).agent());
+    try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
 
     try std.testing.expectEqual(@as(usize, 1), app.auth.source_inventory_refresh_count);
     try std.testing.expect(!app.auth.picker_opened);
     const action = app.auth.inventory_refresh_action orelse return error.TestExpectedEqual;
     try std.testing.expect(action.provider.eql(model_provider.parse("local").?));
-    try std.testing.expectEqual(auth_runtime.InventoryRefreshDestination.provider_picker_login, action.destination);
+    try std.testing.expectEqual(auth_runtime.InventoryRefreshDestination.provider_picker_command, action.destination);
     try Runtime(TestApp).collectSourceInventoryFacts(&app, (&app).agent());
     try std.testing.expect(!app.auth.picker_opened);
     try std.testing.expect(app.shell.render_requests.footer_requested);
 }
 
 test "provider picker preserves type-ahead cursor undo and dismissal through inventory completion" {
-    for ([_]bool{ false, true }) |login| {
+    {
         var app: TestApp = .{};
         defer app.deinit();
-        if (login) {
-            try Runtime(TestApp).runLoginCommand(&app, (&app).agent());
-        } else {
-            try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
-        }
-        const prefix = if (login) picker_state.login_prefix else picker_state.provider_prefix;
+        try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
+        const prefix = picker_state.provider_prefix;
         try std.testing.expectEqualStrings(prefix, app.input_runtime.edit_state.input.items);
         try app.input_runtime.insertionState().insertSlice(app.alloc, "codex", .preserve);
         _ = app.input_runtime.edit_state.setCursor(prefix.len + 2);
@@ -2571,7 +2548,7 @@ test "provider picker preserves type-ahead cursor undo and dismissal through inv
 
         try Runtime(TestApp).collectSourceInventoryFacts(&app, (&app).agent());
 
-        try std.testing.expectEqualStrings(if (login) "/login codex" else "/provider codex", app.input_runtime.edit_state.input.items);
+        try std.testing.expectEqualStrings("/provider codex", app.input_runtime.edit_state.input.items);
         try std.testing.expectEqual(prefix.len + 2, app.input_runtime.edit_state.cursor);
         try std.testing.expect(app.input_runtime.picker.isInlinePickerDismissed(.provider));
         try std.testing.expect(try app.input_runtime.undoState().undo(app.alloc));
@@ -2612,7 +2589,7 @@ test "provider picker repeated opening preserves input while inventory is pendin
     try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
     try app.input_runtime.insertionState().insertSlice(app.alloc, "codex", .preserve);
 
-    try Runtime(TestApp).runLoginCommand(&app, (&app).agent());
+    try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
     try std.testing.expectEqual(@as(usize, 1), app.auth.source_inventory_refresh_count);
     try std.testing.expectEqualStrings("/provider codex", app.input_runtime.edit_state.input.items);
     try Runtime(TestApp).collectSourceInventoryFacts(&app, (&app).agent());
@@ -2643,18 +2620,14 @@ test "provider picker rejects active and queued work before refreshing inventory
         .{ .active = false, .queued = 1 },
     };
     for (cases) |case| {
-        for ([_]bool{ false, true }) |login| {
+        {
             var app: TestApp = .{};
             defer app.deinit();
             app.agent().stream.active = case.active;
             app.agent().worker.queued_prompts = case.queued;
             try app.input_runtime.textReplacementState().replace(app.alloc, "existing draft");
 
-            if (login) {
-                try Runtime(TestApp).runLoginCommand(&app, (&app).agent());
-            } else {
-                try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
-            }
+            try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
             try Runtime(TestApp).collectSourceInventoryFacts(&app, (&app).agent());
 
             try std.testing.expectEqual(@as(usize, 0), app.auth.source_inventory_refresh_count);
@@ -2672,14 +2645,10 @@ test "provider picker rechecks work before publishing a completed refresh" {
         .{ .active = false, .queued = 1 },
     };
     for (cases) |case| {
-        for ([_]bool{ false, true }) |login| {
+        {
             var app: TestApp = .{};
             defer app.deinit();
-            if (login) {
-                try Runtime(TestApp).runLoginCommand(&app, (&app).agent());
-            } else {
-                try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
-            }
+            try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
             try std.testing.expectEqual(@as(usize, 1), app.auth.source_inventory_refresh_count);
             app.agent().stream.active = case.active;
             app.agent().worker.queued_prompts = case.queued;
@@ -2694,14 +2663,10 @@ test "provider picker rechecks work before publishing a completed refresh" {
 
             app.agent().stream.active = false;
             app.agent().worker.queued_prompts = 0;
-            if (login) {
-                try Runtime(TestApp).runLoginCommand(&app, (&app).agent());
-            } else {
-                try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
-            }
+            try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
             try Runtime(TestApp).collectSourceInventoryFacts(&app, (&app).agent());
             try std.testing.expectEqualStrings(
-                if (login) picker_state.login_prefix else picker_state.provider_prefix,
+                picker_state.provider_prefix,
                 app.input_runtime.edit_state.input.items,
             );
             try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
@@ -2709,18 +2674,18 @@ test "provider picker rechecks work before publishing a completed refresh" {
     }
 }
 
-test "login inventory failure leaves the picker closed and reports one error" {
+test "provider inventory failure leaves the picker closed and reports one error" {
     var app: TestApp = .{ .selected_provider = .gateway };
     defer app.deinit();
     app.auth.inventory_refresh_fails = true;
 
-    try Runtime(TestApp).runLoginCommand(&app, (&app).agent());
+    try Runtime(TestApp).runProviderCommand(&app, (&app).agent());
     try app.input_runtime.insertionState().insertSlice(app.alloc, "codex", .preserve);
     try Runtime(TestApp).collectSourceInventoryFacts(&app, (&app).agent());
     try Runtime(TestApp).collectSourceInventoryFacts(&app, (&app).agent());
 
     try std.testing.expect(!app.auth.picker_opened);
-    try std.testing.expectEqualStrings("/login codex", app.input_runtime.edit_state.input.items);
+    try std.testing.expectEqualStrings("/provider codex", app.input_runtime.edit_state.input.items);
     try std.testing.expect(app.input_runtime.picker.isInlinePickerDismissed(.provider));
     try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
     try std.testing.expect(std.mem.find(
@@ -3191,7 +3156,6 @@ test "manual compaction missing credentials leave transcript feedback to its own
             var app: TestApp = .{};
             defer app.deinit();
             app.auth.active_source = null;
-            app.auth.onboarding_skipped = true;
             app.agent().submission.compaction_pending = for_compaction;
 
             try std.testing.expect(!try Runtime(TestApp).missingPromptCredential(&app, (&app).agent(), provider));
@@ -3202,16 +3166,16 @@ test "manual compaction missing credentials leave transcript feedback to its own
     }
 }
 
-test "manual compaction missing credentials preserves onboarding when it is enabled" {
+test "missing prompt credentials never open a picker" {
     var app: TestApp = .{};
     defer app.deinit();
     app.auth.active_source = null;
-    app.agent().submission.compaction_pending = true;
 
     try std.testing.expect(!try Runtime(TestApp).missingPromptCredential(&app, (&app).agent(), .gateway));
-    try std.testing.expect(app.auth.picker_opened);
-    try std.testing.expectEqual(@as(usize, 1), app.auth.source_inventory_refresh_count);
-    try std.testing.expectEqual(@as(usize, 0), app.notice_write_count);
+    try std.testing.expect(!app.auth.picker_opened);
+    try std.testing.expectEqual(@as(usize, 0), app.auth.source_inventory_refresh_count);
+    try std.testing.expectEqual(@as(usize, 1), app.notice_write_count);
+    try std.testing.expect(std.mem.find(u8, app.transcript.items, "settings.json") != null);
 }
 
 test "manual compaction credential failure leaves feedback to its lifecycle owner" {
@@ -3476,7 +3440,7 @@ test "a deferred launch credential settles once, like the blocking launch" {
     try std.testing.expectEqual(@as(usize, 1), app.warmups);
 }
 
-test "a launch lookup that finds no credential opens onboarding when it settles" {
+test "a launch lookup that finds no credential keeps the picker closed" {
     const alloc = std.testing.allocator;
     var env = try StartupCredentialTestEnv.install(alloc, &.{});
     defer env.deinit(alloc);
@@ -3490,7 +3454,7 @@ test "a launch lookup that finds no credential opens onboarding when it settles"
     try runtime.collectStartupCredentialFacts(&app);
 
     try std.testing.expect(app.auth.credentialSource() == null);
-    try std.testing.expect(app.auth.pickerView().active);
+    try std.testing.expect(!app.auth.pickerView().active);
     try std.testing.expectEqual(@as(usize, 0), app.model_cache.resets);
     try std.testing.expectEqual(@as(usize, 1), app.warmups);
 }

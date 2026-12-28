@@ -733,7 +733,6 @@ tmuxTest(
         FX_MODEL: FAKE_GATEWAY_MODEL,
         FX_AUTO_UPGRADE: "0",
         FX_SOUND: "0",
-        FX_TEST_SKIP_ONBOARDING: "1",
         FX_PERMISSION_MODE: "full-access",
         FX_GATEWAY_BASE_URL: dynamicGateway.baseUrl,
         FX_GATEWAY_CHAT_URL: dynamicGateway.chatUrl,

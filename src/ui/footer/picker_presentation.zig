@@ -60,7 +60,6 @@ pub fn authPickerRowCount(view: auth_runtime.PickerView) u16 {
         return 7;
     }
     if (view.stage == .api_key) return 4;
-    if (view.stage == .root and view.include_skip) return 16;
     if (isSetupListStage(view.stage)) return @intCast(2 + @max(view.choiceCount(), 1));
     return @intCast(1 + @max(view.choiceCount(), 1));
 }
@@ -282,9 +281,6 @@ pub noinline fn composeAuthPickerRow(
     if (view.stage == .api_key) {
         return composeApiKeyPickerRow(alloc, view.api_key_mask_count, row_index, width);
     }
-    if (view.stage == .root and view.include_skip) {
-        return composeOnboardingPickerRow(alloc, view, row_index, row_count, width);
-    }
     if (isSetupListStage(view.stage)) {
         return composeSetupPickerRow(alloc, view, row_index, row_count, width);
     }
@@ -316,81 +312,6 @@ fn prioritizedRowIndex(
         }
     }
     return source_row_count -| 1;
-}
-
-const onboarding_note = "   ⚠︎ Note: fx is experimental and defaults to auto mode.";
-const onboarding_note_link = onboarding_note ++ " \x1b]8;id=fx-onboarding;https://fx.sh/docs/stability\x1b\\\x1b[4mLearn more\x1b[24m\x1b]8;;\x1b\\";
-
-fn onboardingProjectedRowIndex(view: auth_runtime.PickerView, row_index: u16, row_count: u16) u16 {
-    if (row_count >= 16) return row_index;
-
-    const selected_row: u16 = 8 + @as(u16, @intCast(view.selectedIndex()));
-    const other_choice: u16 = if (selected_row == 8) 9 else 8;
-    const priority = [_]u16{ selected_row, other_choice, 13, 7, 10, 5, 0, 2, 3, 6, 11, 12, 1, 4, 14, 15 };
-
-    var projected_index: u16 = 0;
-    for (0..16) |source_row| {
-        for (priority[0..@min(row_count, priority.len)]) |included_row| {
-            if (source_row != included_row) continue;
-            if (projected_index == row_index) return @intCast(source_row);
-            projected_index += 1;
-            break;
-        }
-    }
-    return 15;
-}
-
-fn composeOnboardingPickerRow(
-    alloc: Allocator,
-    view: auth_runtime.PickerView,
-    row_index: u16,
-    row_count: u16,
-    width: u16,
-) !std.ArrayList(u8) {
-    var row: std.ArrayList(u8) = .empty;
-    errdefer row.deinit(alloc);
-    if (width == 0) return row;
-
-    const source_row_index = onboardingProjectedRowIndex(view, row_index, row_count);
-    const maybe_choice_index: ?usize = switch (source_row_index) {
-        8 => 0,
-        9 => 1,
-        else => null,
-    };
-    if (maybe_choice_index) |choice_index| {
-        const choice = view.choiceAt(choice_index) orelse return row;
-        const selected = view.choiceIsSelected(choice);
-        try row.appendSlice(alloc, if (selected) ui_render.selected_completion_style else ui_render.dim_style);
-        var label_buf: [96]u8 = undefined;
-        const label = std.mem.print(
-            &label_buf,
-            "{s}{s}",
-            .{ if (selected) "   › " else "     ", view.choiceLabel(choice) },
-        ) catch view.choiceLabel(choice);
-        try row_text.appendClipped(alloc, &row, label, width);
-        try row.appendSlice(alloc, ui_render.reset_style);
-        return row;
-    }
-
-    try row.appendSlice(alloc, ui_render.hint_style);
-    const label = switch (source_row_index) {
-        0 => "   Welcome to fx",
-        1 => "",
-        2 => "   fx can access AI models with an account, subscription, or API key.",
-        3 => "   Choose a sign-in option below, or add your own API key.",
-        4 => "",
-        5 => "   You can change this anytime with /provider.",
-        6 => "",
-        7 => "   Get started",
-        10 => if (display_width.visibleWidthIgnoringAnsi(onboarding_note_link) <= width) onboarding_note_link else onboarding_note,
-        11, 12 => "",
-        13 => "   esc to set up later · explore all commands with /help",
-        14, 15 => "",
-        else => "",
-    };
-    try row_text.appendClipped(alloc, &row, label, width);
-    try row.appendSlice(alloc, ui_render.reset_style);
-    return row;
 }
 
 /// The device page as a link; null when the address can't be a link target
@@ -523,7 +444,7 @@ pub fn filePickerItemRows(picker_rows: u16, has_status: bool) u16 {
 }
 
 pub fn authPickerReservedRows(view: auth_runtime.PickerView, terminal_rows: u16, input_extra: u16, banner_rows: u16) u16 {
-    if (view.stage == .sign_in or (view.stage == .root and view.include_skip)) {
+    if (view.stage == .sign_in) {
         const available_rows = terminal_rows -| (5 +| input_extra +| banner_rows);
         return @min(authPickerRowCount(view), @max(available_rows, 1));
     }
@@ -2020,67 +1941,6 @@ test "compose model picker status row aligns to active token" {
     try std.testing.expect(std.mem.find(u8, row.items, "no matching effort") != null);
 }
 
-test "auth onboarding composes the welcome copy and setup choices" {
-    const alloc = std.testing.allocator;
-    const view = auth_runtime.PickerView{
-        .active = true,
-        .available_sources = .empty,
-        .selected_choice = .{ .action = .login },
-        .active_source = null,
-        .include_skip = true,
-    };
-
-    try std.testing.expectEqual(@as(u16, 16), authPickerRowCount(view));
-    var screen: std.ArrayList(u8) = .empty;
-    defer screen.deinit(alloc);
-    for (0..authPickerRowCount(view)) |row_index| {
-        var row = try composeAuthPickerRow(alloc, view, @intCast(row_index), authPickerRowCount(view), 100);
-        defer row.deinit(alloc);
-        try screen.appendSlice(alloc, row.items);
-        try screen.append(alloc, '\n');
-    }
-
-    try std.testing.expect(std.mem.find(u8, screen.items, "Welcome to fx") != null);
-    try std.testing.expect(std.mem.find(u8, screen.items, "fx can access AI models with an account, subscription, or API key") != null);
-    try std.testing.expect(std.mem.find(u8, screen.items, "You can change this anytime with /provider.") != null);
-    try std.testing.expect(std.mem.find(u8, screen.items, "⚠︎ Note: fx is experimental and defaults to auto mode. \x1b]8;id=fx-onboarding;https://fx.sh/docs/stability\x1b\\\x1b[4mLearn more\x1b[24m\x1b]8;;\x1b\\") != null);
-    try std.testing.expect(std.mem.find(u8, screen.items, "Learn more: https://") == null);
-    try std.testing.expect(std.mem.find(u8, screen.items, "Sign in with Vercel") != null);
-    try std.testing.expect(std.mem.find(u8, screen.items, "Add an API key") != null);
-    try std.testing.expect(std.mem.find(u8, screen.items, "esc to set up later · explore all commands with /help") != null);
-
-    var body_row = try composeAuthPickerRow(alloc, view, 2, authPickerRowCount(view), 100);
-    defer body_row.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, body_row.items, "fx can access AI models") != null);
-
-    var spacer_row = try composeAuthPickerRow(alloc, view, 6, authPickerRowCount(view), 100);
-    defer spacer_row.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), display_width.visibleWidthIgnoringAnsi(spacer_row.items));
-
-    var selected_row = try composeAuthPickerRow(alloc, view, 8, authPickerRowCount(view), 100);
-    defer selected_row.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, selected_row.items, "› Sign in with Vercel") != null);
-
-    var setup_row = try composeAuthPickerRow(alloc, view, 9, authPickerRowCount(view), 100);
-    defer setup_row.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, setup_row.items, "Add an API key") != null);
-
-    var narrow_note = try composeAuthPickerRow(alloc, view, 10, authPickerRowCount(view), 58);
-    defer narrow_note.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, narrow_note.items, "https://fx.sh/docs/stability") == null);
-
-    var compact_screen: std.ArrayList(u8) = .empty;
-    defer compact_screen.deinit(alloc);
-    for (0..3) |row_index| {
-        var row = try composeAuthPickerRow(alloc, view, @intCast(row_index), 3, 100);
-        defer row.deinit(alloc);
-        try compact_screen.appendSlice(alloc, row.items);
-        try compact_screen.append(alloc, '\n');
-    }
-    try std.testing.expect(std.mem.find(u8, compact_screen.items, "Sign in with Vercel") != null);
-    try std.testing.expect(std.mem.find(u8, compact_screen.items, "Add an API key") != null);
-}
-
 test "setup root shows prerequisites and active routing values" {
     const alloc = std.testing.allocator;
     const view = auth_runtime.PickerView{
@@ -2088,7 +1948,6 @@ test "setup root shows prerequisites and active routing values" {
         .available_sources = auth_runtime.SourceSet.initOne(.ai_gateway_api_key),
         .selected_choice = .{ .action = .switch_provider },
         .active_source = .ai_gateway_api_key,
-        .include_skip = false,
     };
     const row_count = authPickerRowCount(view);
     try std.testing.expectEqual(@as(u16, 6), row_count);
@@ -2121,7 +1980,6 @@ test "setup root fits the inline picker with status and controls" {
         .selected_choice = .{ .action = .connections },
         .active_source = .stored_key,
         .active_provider = .gateway,
-        .include_skip = false,
     };
     const row_count = authPickerRowCount(view);
     try std.testing.expectEqual(@as(u16, 6), row_count);
@@ -2172,7 +2030,6 @@ test "compact auth picker keeps the selected hub action visible" {
         .available_sources = auth_runtime.SourceSet.initMany(&.{ .ai_gateway_api_key, .fx_login }),
         .selected_choice = .{ .action = .switch_credential },
         .active_source = .ai_gateway_api_key,
-        .include_skip = false,
     };
 
     var row = try composeAuthPickerRow(alloc, view, 0, 1, 80);
@@ -2190,7 +2047,6 @@ test "auth picker renders the staged switch and disabled team screens" {
         .selected_choice = .{ .provider = .gateway },
         .active_source = null,
         .active_provider = .gateway,
-        .include_skip = false,
         .stage = .provider,
     };
     const provider_rows = authPickerRowCount(provider_view);
@@ -2221,7 +2077,6 @@ test "auth picker renders the staged switch and disabled team screens" {
         .available_sources = auth_runtime.SourceSet.initOne(.stored_key),
         .selected_choice = .{ .source = .stored_key },
         .active_source = .stored_key,
-        .include_skip = false,
         .stage = .switch_credential,
     };
     const switch_rows = authPickerRowCount(switch_view);
@@ -2244,7 +2099,6 @@ test "auth picker renders the staged switch and disabled team screens" {
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = .stored_key,
-        .include_skip = false,
         .stage = .change_team,
     };
     const team_rows = authPickerRowCount(team_view);
@@ -2288,7 +2142,6 @@ test "api key stage renders only a bounded mask and the configured backend label
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = null,
-        .include_skip = false,
         .stage = .api_key,
         .api_key_mask_count = 9,
     };
@@ -2312,7 +2165,6 @@ test "api key field reads as a text field rather than a selectable row" {
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = null,
-        .include_skip = false,
         .stage = .api_key,
         .api_key_mask_count = 0,
     };
@@ -2339,7 +2191,6 @@ test "sign-in stage renders the complete device authorization screen" {
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = null,
-        .include_skip = false,
         .stage = .sign_in,
         .sign_in = .{
             .state = .polling,
@@ -2383,7 +2234,6 @@ test "sign-in stage shows a preparing flow without an empty device link" {
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = null,
-        .include_skip = false,
         .stage = .sign_in,
         .sign_in = .{ .state = .polling, .preparing = true },
     };
@@ -2432,7 +2282,6 @@ test "sign-in projects the compact aligned footer through the VT emulator" {
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = null,
-        .include_skip = false,
         .stage = .sign_in,
         .sign_in = .{
             .state = .polling,
@@ -2479,7 +2328,6 @@ test "partially visible auth picker shows a source window without duplicates" {
         .available_sources = auth_runtime.SourceSet.full,
         .selected_choice = .{ .source = .fx_login },
         .active_source = .vercel_oidc_token,
-        .include_skip = false,
         .stage = .switch_credential,
     };
 

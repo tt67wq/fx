@@ -67,7 +67,7 @@ async function launch(options: {
   );
 
   const s = await TmuxSession.create({
-    cmd: `env -u AI_GATEWAY_API_KEY -u VERCEL_OIDC_TOKEN FX_DISABLE_KEYCHAIN=1 FX_TEST_SKIP_ONBOARDING=1 ${FX_BIN}`,
+    cmd: `env -u AI_GATEWAY_API_KEY -u VERCEL_OIDC_TOKEN FX_DISABLE_KEYCHAIN=1 ${FX_BIN}`,
     cwd: workDir,
     width: 88,
     height: 30,
@@ -114,7 +114,7 @@ async function launchAutomaticRecording(options: {
   const goldenPath = join(workDir, "grid.txt");
   const tracePath = join(workDir, "trace.log");
   const s = await TmuxSession.create({
-    cmd: `env -u AI_GATEWAY_API_KEY -u VERCEL_OIDC_TOKEN FX_DISABLE_KEYCHAIN=1 FX_TEST_SKIP_ONBOARDING=1 ${FX_BIN}`,
+    cmd: `env -u AI_GATEWAY_API_KEY -u VERCEL_OIDC_TOKEN FX_DISABLE_KEYCHAIN=1 ${FX_BIN}`,
     cwd: workDir,
     width: 180,
     height: 36,
@@ -329,7 +329,10 @@ describe("tui: render record/replay", () => {
         { length: 33 },
         (_, index) => `captured input line ${index + 1}: ${"x".repeat(32)}`,
       ).join("\n");
-      const authNotice = "auth: fx needs access to Vercel AI Gateway. Run /login to sign in, /provider to use an API key, or set AI_GATEWAY_API_KEY.";
+      // The notice can wrap inside "/provider" at this width, so pin the
+      // two halves that a mid-token wrap cannot split.
+      const authNoticeHead = "auth: fx needs access to Vercel AI Gateway. Check ~/.fx/settings.json, or run";
+      const authNoticeTail = "to choose a credential source.";
       const launched = await launch({ recordInput: true });
       session = launched.session;
 
@@ -337,7 +340,9 @@ describe("tui: render record/replay", () => {
       await session.waitForText("[Pasted text #1, 33 lines]", 5_000);
       await session.sendKeys("Enter");
       await session.waitForText("auth: fx needs access", 5_000);
-      expect((await session.captureFullScrollback()).replace(/\s+/g, " ")).toContain(authNotice);
+      const collapsed = (await session.captureFullScrollback()).replace(/\s+/g, " ");
+      expect(collapsed).toContain(authNoticeHead);
+      expect(collapsed).toContain(authNoticeTail);
 
       const stdin = readTapeFrames(launched.tapePath)
         .filter((frame) => frame.kind === 2)
@@ -349,9 +354,9 @@ describe("tui: render record/replay", () => {
       expect(stdin.slice(pasteEnd)).toMatch(/^(?:\x1b\[\?[\d;]*c)*\r/);
 
       execFileSync(FX_BIN, ["replay", launched.tapePath, "--golden", launched.goldenPath]);
-      expect(
-        readFileSync(launched.goldenPath, "utf8").replaceAll("|", " ").replace(/\s+/g, " "),
-      ).toContain(authNotice);
+      const goldenCollapsed = readFileSync(launched.goldenPath, "utf8").replaceAll("|", " ").replace(/\s+/g, " ");
+      expect(goldenCollapsed).toContain(authNoticeHead);
+      expect(goldenCollapsed).toContain(authNoticeTail);
 
       await session.sendKeys("C-u");
       await session.sendText("/quit");

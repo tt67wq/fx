@@ -63,7 +63,7 @@ const MEASURED_ACTION_NAMES = [
   "fullScrollCacheMiss",
   "skillsOpen",
   "skillsQuery",
-  "loginOpen",
+  "providerOpen",
   ...LOCAL_MENU_ACTIONS.map((action) => action.name),
 ] as const;
 
@@ -496,7 +496,6 @@ test.skipIf(!tmuxAvailable())(
           FX_MODEL: FAKE_GATEWAY_MODEL,
           FX_AUTO_UPGRADE: "0",
           FX_DISABLE_KEYCHAIN: "1",
-          FX_TEST_SKIP_ONBOARDING: "1",
           FX_SOUND: "0",
           NO_COLOR: "1",
         },
@@ -602,7 +601,6 @@ test.skipIf(!tmuxAvailable())(
           FX_MODEL: FAKE_GATEWAY_MODEL,
           FX_AUTO_UPGRADE: "0",
           FX_DISABLE_KEYCHAIN: "1",
-          FX_TEST_SKIP_ONBOARDING: "1",
           FX_SOUND: "0",
           NO_COLOR: "1",
         },
@@ -828,11 +826,11 @@ test.skipIf(!ENABLED || !tmuxAvailable())(
         await session.waitForComposer(TIMEOUT);
         const open = await measureAction(
           fixture.tapePath,
-          () => session!.sendLiteralImmediate("/login "),
+          () => session!.sendLiteralImmediate("/provider "),
           () => session!.waitForPane((pane) => pane.includes("vercel"), TIMEOUT),
           "vercel",
         );
-        if (cycle >= WARMUPS) appendMeasured(samples.loginOpen, open);
+        if (cycle >= WARMUPS) appendMeasured(samples.providerOpen, open);
       }
 
       for (let cycle = 0; cycle < WARMUPS + SAMPLES; cycle += 1) {
@@ -1014,7 +1012,7 @@ test.skipIf(!ENABLED || !tmuxAvailable())(
       for (const [name, values] of Object.entries(samples)) {
         const actionBudget = APP_PANE_ACTION_NAMES.has(name)
           ? APP_PANE_BUDGETS_MS
-          : name === "skillsOpen" || name === "loginOpen"
+          : name === "skillsOpen" || name === "providerOpen"
           ? EXTERNAL_REFRESH_BUDGETS_MS
           : name === "fullScrollCacheMiss"
           ? BACKGROUND_WORK_BUDGETS_MS
@@ -1104,7 +1102,7 @@ test.skipIf(!LIVE_ENABLED || !tmuxAvailable())(
 
       session.sendKeysImmediate(["C-u"]);
       await session.waitForComposer(TIMEOUT);
-      await session.sendLiteralText("/login ");
+      await session.sendLiteralText("/provider ");
       await session.waitForPane((pane) => pane.includes("vercel"), TIMEOUT);
       session.sendKeysImmediate(["Escape"]);
       await session.waitForComposer(TIMEOUT);

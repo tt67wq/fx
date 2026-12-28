@@ -357,8 +357,8 @@ fn composeMessage(alloc: Allocator, p: Projection, limit: usize) !std.ArrayList(
         const s = p.snapshot orelse break :blk "fetching usage from AI Gateway";
         break :blk switch (s.status) {
             .unavailable => |u| switch (u) {
-                .no_gateway_sign_in => "(use /login, or set AI_GATEWAY_API_KEY)",
-                .no_team => "(use /login to pick a team)",
+                .no_gateway_sign_in => "(use /provider, or set AI_GATEWAY_API_KEY)",
+                .no_team => "(use /provider to pick a team)",
                 .unsupported_provider => "(use /provider and pick AI Gateway to see AI Gateway usage)",
                 .refresh_needed => "(send a message to renew it, then reopen /usage)",
             },
@@ -1091,7 +1091,7 @@ test "states without numbers say so in one line" {
     var screen = try draw(.{ .active = true, .snapshot = &unavailable }, 80, 40);
     defer screen.deinit();
     try testing.expectEqualStrings("usage: not signed in to AI Gateway", screen.row(0));
-    try testing.expectEqualStrings("  (use /login, or set AI_GATEWAY_API_KEY)", screen.row(2));
+    try testing.expectEqualStrings("  (use /provider, or set AI_GATEWAY_API_KEY)", screen.row(2));
 
     var other = try testSnapshot(.{ .unavailable = .unsupported_provider }, false, &.{});
     defer other.deinit();

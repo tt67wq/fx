@@ -8476,7 +8476,7 @@ test "processQueuedPrompt waits for a sign-in after an expired login and resends
     try runFakePrompt(&gateway, &hooks, config, job);
 
     try std.testing.expectEqual(@as(usize, 2), gateway.request_models.items.len);
-    try std.testing.expectEqualStrings("Sign-in expired · opening /login", needUserText(&hooks).?);
+    try std.testing.expectEqualStrings("Sign-in expired · opening sign-in", needUserText(&hooks).?);
     const modes = hooks.credential_refresh_modes.items;
     try std.testing.expectEqualSlices(runtime_deps.CredentialRefreshMode, &.{ .if_needed, .force, .reload }, modes);
     try std.testing.expectEqualStrings("token-before", gateway.request_api_keys.items[0]);
@@ -8486,7 +8486,7 @@ test "processQueuedPrompt waits for a sign-in after an expired login and resends
     try std.testing.expectEqual(types.TurnPresentationOutcome.completed, hooks.finalized_outcome.?);
 }
 
-test "processQueuedPrompt keeps the sign-in notice for a credential that /login cannot repair" {
+test "processQueuedPrompt keeps the sign-in notice for a credential that sign-in cannot repair" {
     const alloc = std.testing.allocator;
     const completions = [_]FakeCompletion{
         .{ .status = .unauthorized, .err_body = "{\"error\":{\"message\":\"invalid key\"}}" },

@@ -705,7 +705,7 @@ pub fn Runtime(comptime App: type) type {
                 .pending_prompt_activity = pendingPromptActivityVisible(app),
                 .completed_assistant_presentation_tail = app.pacer.hasCompletedAssistantPresentationTail(),
                 .writing_response = app.pacer.hasPending(),
-                // A launch credential still loading must not flash "run /login".
+                // A launch credential still loading must not flash "run /provider".
                 .has_api_key = app.auth.credentialSource() != null or
                     (if (comptime @hasDecl(@TypeOf(app.auth), "startupCredentialPending")) app.auth.startupCredentialPending() else false),
                 .model = visible_model,
@@ -4140,7 +4140,7 @@ test "core.app_render_runtime keeps configured controls visible while model capa
         &hint_buf,
     );
     try std.testing.expectEqualStrings(
-        "run /login · ask · opus 4.8-fast · xhigh · ⚡︎",
+        "run /provider · ask · opus 4.8-fast · xhigh · ⚡︎",
         line,
     );
 }
@@ -6721,5 +6721,5 @@ test "core.app_render_runtime coordinator physically scrolls preserved shell row
     try std.testing.expect(!(try coordinatorGridContains(terminal, "SHELL01")));
     try std.testing.expect(try coordinatorRowHasText(terminal, 1));
     try std.testing.expect(try coordinatorGridContains(terminal, "WRAPPED_TAIL"));
-    try std.testing.expect(try coordinatorGridContains(terminal, "run /login"));
+    try std.testing.expect(try coordinatorGridContains(terminal, "run /provider"));
 }

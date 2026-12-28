@@ -1756,7 +1756,6 @@ pub fn Runtime(comptime App: type) type {
             const picker = app.auth.pickerView();
             if (!picker.active) return false;
             cancelPromptRetryAfterAuth(app, agent);
-            if (picker.stage == .root and picker.include_skip) app.auth.skipOnboarding();
             return app.auth.popPickerStage(app.alloc);
         }
 
@@ -4227,19 +4226,6 @@ test "app_input_runtime Escape closes auth picker without arming composer clear"
 
     try std.testing.expect(!app.auth.pickerView().active);
     try std.testing.expect(!app.prompt_retry_after_auth);
-    try std.testing.expect(!app.input_runtime.gestures.escapeClearArmed());
-}
-
-test "app_input_runtime onboarding Escape skips setup for the session" {
-    const alloc = std.testing.allocator;
-    var app = try RoutingFakeApp.init(alloc);
-    defer app.deinit();
-    app.auth.openOnboardingPicker(alloc);
-
-    try Runtime(RoutingFakeApp).resolveEscape(&app, (&app).agent(), false, 1);
-
-    try std.testing.expect(!app.auth.pickerView().active);
-    try std.testing.expect(app.auth.view().onboarding_skipped);
     try std.testing.expect(!app.input_runtime.gestures.escapeClearArmed());
 }
 

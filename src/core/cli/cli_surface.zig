@@ -70,7 +70,6 @@ pub const Command = union(enum) {
     ask: []const [:0]const u8,
     pr: []const [:0]const u8,
     issue: []const [:0]const u8,
-    login: []const [:0]const u8,
     logout: []const [:0]const u8,
     setup: []const [:0]const u8,
     status: []const [:0]const u8,
@@ -262,36 +261,6 @@ fn parseLoginProvider(rest: []const [:0]const u8) !?model_provider.ProviderId {
     if (rest.len == 0) return null;
     if (rest.len != 1) return error.InvalidLoginProviderArgs;
     return provider_catalog.parse(rest[0]) orelse error.InvalidLoginProviderArgs;
-}
-
-const LoginArgs = struct {
-    provider: ?model_provider.ProviderId = null,
-    /// Paste an AI Gateway API key instead of signing in through the browser.
-    api_key: bool = false,
-};
-
-const LoginFlag = enum { api_key };
-const login_flag_ids = cli_flags.idTable(LoginFlag, &builtin_commands.login_options);
-
-/// `fx login [vercel] [--api-key]`, in either order.
-fn parseLoginArgs(rest: []const [:0]const u8) error{ InvalidLoginProviderArgs, ApiKeyNeedsVercel }!LoginArgs {
-    var parsed: LoginArgs = .{};
-    var provider_arg: ?[]const u8 = null;
-    var parser: cli_flags.Parser = .init(&builtin_commands.login_options, rest);
-    while (parser.next() catch return error.InvalidLoginProviderArgs) |item| switch (item) {
-        .positional => |arg| {
-            if (provider_arg != null) return error.InvalidLoginProviderArgs;
-            provider_arg = arg;
-        },
-        .option => |match| switch (login_flag_ids[match.index].?) {
-            .api_key => parsed.api_key = true,
-        },
-    };
-    if (provider_arg) |name| {
-        parsed.provider = provider_catalog.parse(name) orelse return error.InvalidLoginProviderArgs;
-    }
-    if (parsed.api_key and (parsed.provider orelse .gateway) != .gateway) return error.ApiKeyNeedsVercel;
-    return parsed;
 }
 
 fn selectCatalogModel(
@@ -708,7 +677,6 @@ pub fn parse(command_catalog: CommandCatalog, args: []const [:0]const u8) Comman
             if (command_specs.matchesTopLevel(command_catalog, command, .issue)) return .{ .issue = args[1..] };
         },
         'l' => {
-            if (command_specs.matchesTopLevel(command_catalog, command, .login)) return .{ .login = args[1..] };
             if (command_specs.matchesTopLevel(command_catalog, command, .logout)) return .{ .logout = args[1..] };
         },
         'm' => {
@@ -1015,7 +983,7 @@ fn runNoConfigIfRequestedWithDeps(
 
 const ProviderActivationCaller = enum {
     provider_command,
-    provider_login,
+    teams_command,
 };
 
 const CliTeamValidationContext = struct {
@@ -1054,7 +1022,7 @@ fn writeProviderActivationError(
 ) !void {
     const message = try alloc.print(
         "{s}: {s}\n",
-        .{ if (caller == .provider_login) "fx login" else "fx provider", detail },
+        .{ if (caller == .teams_command) "fx teams" else "fx provider", detail },
     );
     defer alloc.free(message);
     try writeStderr(deps, message);
@@ -1087,30 +1055,6 @@ fn activateProviderSelection(
         try writeProviderActivationError(alloc, deps, caller, detail);
         return false;
     };
-}
-
-fn runProviderLogin(alloc: Allocator, cfg: Config, provider: model_provider.ProviderId) !void {
-    switch (provider) {
-        .gateway => try login_flow.runLogin(alloc, cfg.gateway_provider.oauth_transport, cfg.url_opener),
-        .configured => return error.ConfiguredProviderUsesEnvironmentAuth,
-    }
-}
-
-fn writeProviderLoginFailure(alloc: Allocator, deps: RunDeps, provider: model_provider.ProviderId, caller: ProviderActivationCaller, err: anyerror) !void {
-    debug_trace.logf("auth", "provider sign-in failed provider={t} err={s}", .{ provider, @errorName(err) });
-    const failure = auth_runtime.classifyCredentialFailure(provider_catalog.find(provider).login_source, err);
-    if (failure.reason == .invalid_storage or failure.reason == .persistence_uncertain) {
-        const detail = try auth_runtime.preparationFailureText(alloc, provider, err);
-        defer alloc.free(detail);
-        try writeProviderActivationError(alloc, deps, caller, detail);
-        return;
-    }
-    try writeProviderActivationError(alloc, deps, caller, switch (err) {
-        error.ClientIdMissing => "missing FX_OAUTH_CLIENT_ID; configure the fx Vercel App client id first",
-        error.AccessDenied => "authorization denied",
-        error.ExpiredToken, error.LoginTimedOut => "authorization expired; run fx login again",
-        else => "failed to sign in",
-    });
 }
 
 fn activateProviderSelectionFallible(
@@ -1392,44 +1336,6 @@ fn runNonInteractiveWithDeps(
         },
         .pr => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .pull_request),
         .issue => |rest| return runGithubWorkflow(alloc, rest, cfg, global_args.modifiers, deps, .issue),
-        .login => |rest| {
-            const login_args = parseLoginArgs(rest) catch |err| {
-                switch (err) {
-                    error.ApiKeyNeedsVercel => try writeStderr(deps, "fx login: --api-key works only with vercel\n"),
-                    error.InvalidLoginProviderArgs => {
-                        try writeFlagFailure(alloc, deps, .login, rest);
-                        try writeStderr(deps, "usage: fx login [vercel] [--api-key]\n");
-                    },
-                }
-                return usage_failure;
-            };
-            if (cfg.auth_mode == .host_managed) {
-                try writeHostManagedAuthResult(deps);
-                return .handled_success;
-            }
-            if (login_args.api_key) {
-                return if (try runPasteSetup(alloc, cfg.secret_store, deps, "fx login")) .handled_success else .handled_failure;
-            }
-            // Preserve the original `fx login` behavior for scripts and users.
-            const login_provider = login_args.provider orelse .gateway;
-            runProviderLogin(alloc, cfg, login_provider) catch |err| {
-                try writeProviderLoginFailure(alloc, deps, login_provider, .provider_login, err);
-                return .handled_failure;
-            };
-            if (!try activateProviderSelection(
-                alloc,
-                cfg,
-                deps,
-                login_provider,
-                .provider_login,
-                if (login_provider == .gateway) .fx_login else null,
-            )) return .handled_failure;
-            try writeStdout(deps, switch (login_provider) {
-                .gateway => "Signed in to Vercel.\nAI Gateway access may still require billing or API setup for the selected account.\n",
-                .configured => "Configured providers use settings.json authentication.\n",
-            });
-            return .handled_success;
-        },
         .logout => |rest| {
             _ = parseLoginProvider(rest) catch {
                 try writeStderr(deps, "usage: fx logout [vercel]\n");
@@ -1498,7 +1404,7 @@ fn runNonInteractiveWithDeps(
                 },
             ) catch |err| {
                 const message = switch (err) {
-                    error.NoSession => "fx teams: run fx login first\n",
+                    error.NoSession => "fx teams: no saved sign-in; sign in through /provider in an fx session first\n",
                     error.SessionChanged => "fx teams: authentication changed; try again\n",
                     error.TeamRequestFailed => "fx teams: failed to list Vercel teams\n",
                     error.InvalidTeamSelection => "fx teams: no team selected\n",
@@ -1514,7 +1420,7 @@ fn runNonInteractiveWithDeps(
                 cfg,
                 deps,
                 .gateway,
-                .provider_login,
+                .teams_command,
                 .fx_login,
             )) return .handled_failure;
             return .handled_success;
@@ -2193,8 +2099,7 @@ fn writeStderr(deps: RunDeps, text: []const u8) !void {
 }
 
 /// Reads and stores an AI Gateway API key. `command` names the command in
-/// failure messages: `fx login` for `fx login --api-key`, `fx setup` for the
-/// deprecated spelling.
+/// failure messages: `fx setup`, the deprecated spelling.
 fn runPasteSetup(
     alloc: Allocator,
     secret_store: host.SecretStore,
@@ -2537,7 +2442,6 @@ fn parsedOptions(kind: TopLevelKind) ?[]const command_specs.OptionDoc {
         .status, .doctor, .models, .credits => &builtin_commands.json_only_options,
         .slack => &command_specs.slack_options,
         .sessions => &builtin_commands.sessions_options,
-        .login => &builtin_commands.login_options,
         .usage => &builtin_commands.usage_options,
         .upgrade => &builtin_commands.upgrade_options,
         .workspace => &builtin_commands.workspace_options,
@@ -4924,50 +4828,10 @@ test "setup preserves the disabled secret-store failure" {
     try std.testing.expectEqual(@as(usize, 0), capture.setup_store_calls);
     try std.testing.expectEqual(@as(usize, 0), capture.setup_read_calls);
     try std.testing.expectEqualStrings(
-        "fx setup is deprecated and stops working in fx 0.0.18; use fx login vercel --api-key\n" ++
+        "fx setup is deprecated and stops working in fx 0.0.18; use /provider in an fx session\n" ++
             "fx setup: stored API keys are disabled by FX_DISABLE_KEYCHAIN\n",
         capture.stderr.written(),
     );
-}
-
-test "login --api-key stores a pasted key like setup, without the deprecation warning" {
-    for ([_][]const [:0]const u8{
-        &.{"--api-key"},
-        &.{ "vercel", "--api-key" },
-        &.{ "--api-key", "vercel" },
-    }) |rest| {
-        var capture = CaptureOutput.init(std.testing.allocator);
-        defer capture.deinit();
-        var cfg = testConfig();
-        cfg.secret_store = capture.secretStore();
-        var argv: [3][:0]const u8 = undefined;
-        argv[0] = "login";
-        @memcpy(argv[1 .. rest.len + 1], rest);
-
-        const result = try runIfRequestedWithDeps(std.testing.allocator, argv[0 .. rest.len + 1], cfg, capture.deps());
-        try std.testing.expectEqual(RunResult.handled_success, result);
-        try std.testing.expectEqual(@as(usize, 1), capture.setup_store_calls);
-        try std.testing.expect(capture.setup_value_matched);
-        try std.testing.expect(std.mem.find(u8, capture.stderr.written(), "deprecated") == null);
-        try std.testing.expect(std.mem.find(u8, capture.stdout.written(), cfg.secret_store.backend_label) != null);
-    }
-
-    var capture = CaptureOutput.init(std.testing.allocator);
-    defer capture.deinit();
-    capture.setup_store_disabled = true;
-    var cfg = testConfig();
-    cfg.secret_store = capture.secretStore();
-    const result = try runIfRequestedWithDeps(std.testing.allocator, &.{ "login", "--api-key" }, cfg, capture.deps());
-    try std.testing.expectEqual(RunResult.handled_failure, result);
-    try std.testing.expectEqualStrings("fx login: stored API keys are disabled by FX_DISABLE_KEYCHAIN\n", capture.stderr.written());
-}
-
-test "login arguments take one provider and --api-key only for vercel" {
-    try std.testing.expectEqual(LoginArgs{}, try parseLoginArgs(&.{}));
-    try std.testing.expectEqual(LoginArgs{ .provider = .gateway }, try parseLoginArgs(&.{"vercel"}));
-    try std.testing.expectEqual(LoginArgs{ .provider = .gateway, .api_key = true }, try parseLoginArgs(&.{ "--api-key", "vercel" }));
-    try std.testing.expectError(error.InvalidLoginProviderArgs, parseLoginArgs(&.{ "vercel", "gateway" }));
-    try std.testing.expectError(error.InvalidLoginProviderArgs, parseLoginArgs(&.{"--bogus"}));
 }
 
 test "workspace indeterminate errors report the reconciled durable state" {
@@ -5698,7 +5562,7 @@ test "runIfRequested local json success appends exactly one newline" {
     const result = try runIfRequestedWithDeps(std.testing.allocator, &.{ @constCast("status"), @constCast("--json") }, testConfig(), deps);
     try std.testing.expectEqual(RunResult.handled_success, result);
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"full-access\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42}\n",
+        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Check ~/.fx/settings.json, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"full-access\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42}\n",
         capture.stdout.written(),
     );
     try std.testing.expect(!std.mem.endsWith(u8, capture.stdout.written(), "\n\n"));
@@ -5724,7 +5588,7 @@ test "writeRenderedJsonLine falls back to heap and appends exactly one newline" 
     );
 
     try std.testing.expectEqualStrings(
-        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42}\n",
+        "{\"kind\":\"status\",\"model\":\"test-model\",\"model_origin\":\"default\",\"effort\":\"auto\",\"update_channel\":\"stable\",\"build_channel\":\"stable\",\"build_revision\":\"\",\"auth\":\"missing\",\"auth_refreshable\":false,\"auth_help\":\"fx needs access to Vercel AI Gateway. Check ~/.fx/settings.json, or set AI_GATEWAY_API_KEY.\",\"permission_mode\":\"ask\",\"workspace\":\"/tmp/fx\",\"history_turns\":0,\"session_permission_grants\":0,\"agent_step_limit\":42}\n",
         capture.stdout.written(),
     );
 }

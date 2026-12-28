@@ -56,7 +56,7 @@ const NO_SETTING_ENV = Object.fromEntries(
   ].map((name) => [name, undefined]),
 );
 const MISSING_AUTH_MESSAGE =
-  "fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.";
+  "fx needs access to Vercel AI Gateway. Check ~/.fx/settings.json, or set AI_GATEWAY_API_KEY.";
 
 const KEYCHAIN_SERVICE = "FX_AI_GATEWAY_API_KEY";
 
@@ -350,12 +350,12 @@ describe("cli: help", () => {
       expect(stdout).not.toContain("ask <prompt>");
       expect(stdout).not.toContain("pr [context]");
       expect(stdout).not.toContain("issue [context]");
-      expect(stdout).toContain("Sign in to a model provider");
+      expect(stdout).not.toContain("Sign in to a model provider");
       expect(stdout).toContain("Sign out of a model provider");
       expect(stdout).toContain("Choose the active model provider");
-      // `fx setup` is deprecated and hidden; `fx login --api-key` replaces it.
+      // `fx setup` is deprecated and hidden; `/provider` replaces it.
       expect(stdout).not.toContain("Configure a Vercel AI Gateway API key");
-      expect(stdout).toContain("login [vercel] [--api-key]");
+      expect(stdout).not.toContain("login [vercel] [--api-key]");
       expect(stdout).toContain("Choose a Vercel AI Gateway team");
       expect(stdout).toContain("Show Vercel AI Gateway credits");
       expect(stdout).not.toContain("Sign in to Vercel or a selected provider");
@@ -489,7 +489,7 @@ JSON usage sums reported main-agent input_tokens and output_tokens, including wi
         expect(r.stderr).toBe("");
         expect(r.stdout).toContain("Commands:");
         expect(r.stdout).toContain("ask");
-        expect(r.stdout).toContain("login");
+        expect(r.stdout).toContain("logout");
         expect(r.stdout).toContain("status");
         expect(r.stdout).toContain("doctor");
         expect(maxLineWidth(r.stdout)).toBeLessThanOrEqual(60);
@@ -902,7 +902,7 @@ describe("cli: status", () => {
     { name: "automatic Gateway", provider: "gateway", source: undefined, help: MISSING_AUTH_MESSAGE },
     { name: "Gateway with a stale Codex preference", provider: "gateway", source: "chatgpt_subscription", help: MISSING_AUTH_MESSAGE },
     { name: "Gateway with a stale Grok preference", provider: "gateway", source: "grok_subscription", help: MISSING_AUTH_MESSAGE },
-    { name: "an exact Gateway login", provider: "gateway", source: "fx_login", help: "fx login is selected but unavailable. Run fx login to reconnect; no other credential was selected." },
+    { name: "an exact Gateway login", provider: "gateway", source: "fx_login", help: "fx login is selected but unavailable. Check settings.json and the saved session; no other credential was selected." },
     { name: "an exact OIDC token", provider: "gateway", source: "vercel_oidc_token", help: "VERCEL_OIDC_TOKEN is selected but unavailable. Set VERCEL_OIDC_TOKEN before starting fx; no other credential was selected." },
     { name: "an exact environment key", provider: "gateway", source: "ai_gateway_api_key", help: "AI_GATEWAY_API_KEY is selected but unavailable. Set AI_GATEWAY_API_KEY before starting fx; no other credential was selected." },
     { name: "an exact stored key", provider: "gateway", source: "stored_key", help: "A stored API key is selected but unavailable. Start fx and open /provider to choose an available credential; no other credential was selected." },
@@ -1508,7 +1508,6 @@ describe("cli: status", () => {
           ...NO_GATEWAY_AUTH,
           HOME: home,
           FX_DISABLE_KEYCHAIN: "1",
-          FX_TEST_SKIP_ONBOARDING: "1",
           FX_SOUND: "0",
         };
 
@@ -1594,7 +1593,7 @@ describe("cli: usage", () => {
       try {
         const text = await runFx(["usage"], { env: fixture.env });
         expect(text.code).toBe(1);
-        expect(text.stdout).toContain("Usage needs an AI Gateway sign-in: run fx login or set an API key.");
+        expect(text.stdout).toContain("Usage needs an AI Gateway sign-in: sign in through /provider, or set an API key.");
         const json = await runFx(["usage", "--json"], { env: fixture.env });
         expect(json.code).toBe(1);
         expect(JSON.parse(json.stdout)).toMatchObject({
@@ -2287,39 +2286,9 @@ describe("cli: setup", () => {
       expect(r.code).toBe(1);
       expect(r.stdout).toBe("");
       expect(r.stderr).toBe(
-        "fx setup is deprecated and stops working in fx 0.0.18; use fx login vercel --api-key\n" +
+        "fx setup is deprecated and stops working in fx 0.0.18; use /provider in an fx session\n" +
           "fx setup: stored API keys are disabled by FX_DISABLE_KEYCHAIN\n",
       );
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx login --api-key replaces fx setup and is only for vercel",
-    async () => {
-      for (const args of [["login", "--api-key"], ["login", "vercel", "--api-key"]]) {
-        const disabled = await runFx(args, { env: { ...NO_GATEWAY_AUTH, FX_DISABLE_KEYCHAIN: "1" } });
-        expect(disabled.code).toBe(1);
-        expect(disabled.stdout).toBe("");
-        expect(disabled.stderr).toBe("fx login: stored API keys are disabled by FX_DISABLE_KEYCHAIN\n");
-      }
-
-      const noTerminal = await runFx(["login", "--api-key"], { env: { ...NO_GATEWAY_AUTH } });
-      expect(noTerminal.code).toBe(1);
-      expect(noTerminal.stderr).toBe("fx login: an interactive terminal is required to paste an API key\n");
-
-      const usage = "usage: fx login [vercel] [--api-key]\n";
-      const cases: [string[], string][] = [
-        [["login", "codex", "--api-key"], usage],
-        [["login", "--bogus"], "fx login: unknown flag --bogus\n" + usage],
-        [["login", "vercel", "codex"], usage],
-      ];
-      for (const [args, stderr] of cases) {
-        const r = await runFx(args, { env: { ...NO_GATEWAY_AUTH } });
-        expect(r.code).toBe(2);
-        expect(r.stdout).toBe("");
-        expect(r.stderr).toBe(stderr);
-      }
     },
     TIMEOUT,
   );
@@ -2353,7 +2322,7 @@ exit 99
         });
         expect(r.code).toBe(1);
         expect(r.stdout).toBe("");
-        expect(r.stderr).toContain("fx setup is deprecated and stops working in fx 0.0.18; use fx login vercel --api-key\n");
+        expect(r.stderr).toContain("fx setup is deprecated and stops working in fx 0.0.18; use /provider in an fx session\n");
         expect(r.stderr).toContain("interactive terminal is required");
         expect(existsSync(invocationLog)).toBe(false);
       } finally {
@@ -5679,7 +5648,7 @@ describe("cli: completion", () => {
     [["fx", "ask", "--permission-mode", ""], "ask auto full-access"],
     [["fx", "--model", "gpt-5", "ask", "--permission-m"], "--permission-mode"],
     [["fx", "usage", "--period", ""], "today 7d month"],
-    [["fx", "login", ""], "vercel"],
+    [["fx", "logout", ""], "vercel"],
     [["fx", "completion", ""], "bash zsh fish"],
     [["fx", "-r", ""], "last"],
   ];
