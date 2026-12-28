@@ -710,6 +710,28 @@ pub fn SubmitRuntime(comptime App: type) type {
                 try submitSlashCommand(app, agents.screenAgentOf(app), left_trimmed, null, max_prompt_history);
                 return;
             }
+            // `/editor` appended to a non-empty draft edits that draft: strip
+            // only the trailing command token from the composer and hand the
+            // draft to the editor handler without the slash-command clear.
+            // Only /editor takes this shape; a bare `/editor` still routes
+            // through the normal slash path above.
+            if (trailingEditorTokenStart(expanded.text)) |token_start| {
+                if (rawTrailingEditorTokenStart(
+                    app.input_runtime.edit_state.input.items,
+                    app.input_runtime.entities.pasted_blocks.items,
+                    token_start,
+                )) |raw_start| {
+                    _ = app.input_runtime.edit_state.deleteTextRange(raw_start, app.input_runtime.edit_state.input.items.len);
+                    _ = app.input_runtime.edit_state.setCursor(app.input_runtime.edit_state.input.items.len);
+                    app.shell.render_requests.request(.footer);
+                    if (comptime @hasDecl(App, "commandEditDraft")) {
+                        try app.commandEditDraft();
+                    } else {
+                        try App.handleCommand(app, "/editor");
+                    }
+                    return;
+                }
+            }
             if (pendingImagesPrefixEnd(
                 app.input_runtime.edit_state.input.items,
                 expanded.text,
@@ -1002,6 +1024,50 @@ pub fn SubmitRuntime(comptime App: type) type {
             var command_end: usize = 1;
             while (command_end < submission.len and !std.ascii.isWhitespace(submission[command_end])) : (command_end += 1) {}
             return std.mem.trim(u8, submission[command_end..], " \t\r\n").len > 0;
+        }
+
+        /// The start of a trailing `/editor` token in the expanded text, or
+        /// null. The token must stand alone at the end (trailing whitespace
+        /// allowed), follow whitespace or start the text, and leave a
+        /// non-empty draft behind; a bare `/editor` keeps the normal slash
+        /// path.
+        fn trailingEditorTokenStart(expanded_text: []const u8) ?usize {
+            const trimmed = std.mem.trimEnd(u8, expanded_text, " \t\r\n");
+            const token = "/editor";
+            if (!std.mem.endsWith(u8, trimmed, token)) return null;
+            const start = trimmed.len - token.len;
+            if (start == 0) return null;
+            if (!std.ascii.isWhitespace(expanded_text[start - 1])) return null;
+            return start;
+        }
+
+        /// Projects the expanded trailing-token start back into the raw
+        /// composer buffer. Null when the token is not fully in raw bytes
+        /// (it came out of a pasted block's text), so the draft is left alone.
+        fn rawTrailingEditorTokenStart(
+            raw_input: []const u8,
+            blocks: []const paste_blocks.PastedBlock,
+            expanded_token_start: usize,
+        ) ?usize {
+            var raw_offset: usize = 0;
+            while (raw_offset < raw_input.len) {
+                if (paste_blocks.registeredPlaceholderSpanStartingAt(raw_input, raw_offset, blocks)) |span| {
+                    raw_offset = span.end;
+                    continue;
+                }
+                const projected = paste_blocks.projectOffsetThroughExpansion(
+                    raw_input,
+                    blocks,
+                    raw_offset,
+                ) orelse return null;
+                if (projected == expanded_token_start) {
+                    if (!std.mem.startsWith(u8, raw_input[raw_offset..], "/editor")) return null;
+                    return raw_offset;
+                }
+                if (projected > expanded_token_start) return null;
+                raw_offset += 1;
+            }
+            return null;
         }
 
         fn pendingImagesPrefixEnd(
@@ -2636,4 +2702,145 @@ test "pending terminal cleanup deletes snapshots until a worker claims the turn"
     try Runtime.acceptPresentedPrompt(&claimed, (&claimed).agent(), 904);
     var retained = try std.Io.Dir.openFileAbsolute(std.testing.io, claimed_path, .{});
     retained.close(std.testing.io);
+}
+
+const EditorSubmitFake = struct {
+    alloc: std.mem.Allocator = std.testing.allocator,
+    workspace_root: []const u8 = "/tmp",
+    input_runtime: @import("../input/runtime.zig").Runtime = .{},
+    main_agent: struct {
+        pending_images: std.ArrayList(types.ImageAttachment) = .empty,
+    } = .{},
+    shell: struct { render_requests: @import("../../ui/render_request.zig").RenderRequestState = .{} } = .{},
+    commands: std.ArrayList(u8) = .empty,
+    editor_calls: usize = 0,
+    editor_saw_draft: ?[]u8 = null,
+    prompts: std.ArrayList(u8) = .empty,
+    notices: std.ArrayList(u8) = .empty,
+
+    fn deinit(self: *EditorSubmitFake) void {
+        self.input_runtime.deinit(self.alloc);
+        self.main_agent.pending_images.deinit(self.alloc);
+        self.commands.deinit(self.alloc);
+        if (self.editor_saw_draft) |draft| self.alloc.free(draft);
+        self.prompts.deinit(self.alloc);
+        self.notices.deinit(self.alloc);
+    }
+
+    pub fn slashRegistry(_: *const EditorSubmitFake) command_specs.SlashRegistry {
+        return @import("../../builtins/commands.zig").slash_registry;
+    }
+
+    pub noinline fn writeDomainNotice(self: *EditorSubmitFake, notice: types.SemanticNotice, _: bool) !void {
+        try self.notices.appendSlice(self.alloc, notice.body);
+        try self.notices.append(self.alloc, '\n');
+    }
+
+    pub fn handleCommand(self: *EditorSubmitFake, cmd: []const u8) !void {
+        try self.commands.appendSlice(self.alloc, cmd);
+        try self.commands.append(self.alloc, '\n');
+    }
+
+    pub fn commandEditDraft(self: *EditorSubmitFake) !void {
+        self.editor_calls += 1;
+        self.editor_saw_draft = try self.alloc.dupe(u8, self.input_runtime.edit_state.input.items);
+    }
+
+    pub fn captureImageAttachment(_: *EditorSubmitFake, _: anytype, _: *types.ImageAttachment) !void {}
+
+    pub fn clearPendingImages(self: *EditorSubmitFake, owner: anytype) void {
+        for (owner.pending_images.items) |image| types.freeImageAttachment(self.alloc, image);
+        owner.pending_images.clearRetainingCapacity();
+    }
+
+    pub fn enqueuePrompt(self: *EditorSubmitFake, prompt: []const u8) !bool {
+        try self.prompts.appendSlice(self.alloc, prompt);
+        try self.prompts.append(self.alloc, '\n');
+        return true;
+    }
+
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
+    }
+};
+
+test "submit routes a trailing /editor token to the editor with the draft intact" {
+    var app: EditorSubmitFake = .{};
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(app.alloc, "my draft /editor");
+
+    try SubmitRuntime(EditorSubmitFake).submit(&app, 100);
+
+    try std.testing.expectEqual(@as(usize, 1), app.editor_calls);
+    try std.testing.expectEqualStrings("my draft ", app.editor_saw_draft.?);
+    // The draft stays in the composer, without the command token.
+    try std.testing.expectEqualStrings("my draft ", app.input_runtime.edit_state.input.items);
+    try std.testing.expectEqual(@as(usize, 0), app.commands.items.len);
+    try std.testing.expectEqual(@as(usize, 0), app.prompts.items.len);
+}
+
+test "submit accepts trailing whitespace after the /editor token" {
+    var app: EditorSubmitFake = .{};
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(app.alloc, "draft\t/editor \t");
+
+    try SubmitRuntime(EditorSubmitFake).submit(&app, 100);
+
+    try std.testing.expectEqual(@as(usize, 1), app.editor_calls);
+    try std.testing.expectEqualStrings("draft\t", app.input_runtime.edit_state.input.items);
+}
+
+test "submit does not route /editor in the middle of a draft" {
+    var app: EditorSubmitFake = .{};
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(app.alloc, "before /editor after");
+
+    try SubmitRuntime(EditorSubmitFake).submit(&app, 100);
+
+    try std.testing.expectEqual(@as(usize, 0), app.editor_calls);
+    try std.testing.expectEqualStrings("before /editor after\n", app.prompts.items);
+}
+
+test "submit does not route a trailing /editor token with arguments" {
+    var app: EditorSubmitFake = .{};
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(app.alloc, "draft /editor extra");
+
+    try SubmitRuntime(EditorSubmitFake).submit(&app, 100);
+
+    try std.testing.expectEqual(@as(usize, 0), app.editor_calls);
+    try std.testing.expectEqualStrings("draft /editor extra\n", app.prompts.items);
+}
+
+test "submit keeps a bare /editor on the existing slash path" {
+    var app: EditorSubmitFake = .{};
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(app.alloc, "/editor");
+
+    try SubmitRuntime(EditorSubmitFake).submit(&app, 100);
+
+    try std.testing.expectEqual(@as(usize, 0), app.editor_calls);
+    try std.testing.expectEqualStrings("/editor\n", app.commands.items);
+    try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
+}
+
+test "submit keeps the raw draft buffer and pasted blocks for the editor" {
+    var app: EditorSubmitFake = .{};
+    defer app.deinit();
+    const placeholder = "[Pasted text #1, 2 lines]";
+    try app.input_runtime.edit_state.setText(app.alloc, placeholder ++ " /editor");
+    const block_text = try app.alloc.dupe(u8, "line one\nline two");
+    try app.input_runtime.entities.pasted_blocks.append(app.alloc, .{
+        .id = 1,
+        .text = block_text,
+        .line_count = 2,
+        .span = .{ .raw_start = 0, .raw_end = placeholder.len },
+    });
+
+    try SubmitRuntime(EditorSubmitFake).submit(&app, 100);
+
+    try std.testing.expectEqual(@as(usize, 1), app.editor_calls);
+    // The handler sees the raw placeholder buffer, not the expanded text.
+    try std.testing.expectEqualStrings(placeholder ++ " ", app.editor_saw_draft.?);
+    try std.testing.expectEqual(@as(usize, 1), app.input_runtime.entities.pasted_blocks.items.len);
 }

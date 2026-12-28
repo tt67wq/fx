@@ -243,6 +243,7 @@
     "COLORTERM",
     "COLUMNS",
     "COMSPEC",
+    "EDITOR",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_NOSYSTEM",
     "GIT_CONFIG_SYSTEM",
@@ -261,6 +262,7 @@
     "USER",
     "USERPROFILE",
     "VERCEL_OIDC_TOKEN",
+    "VISUAL",
     "XDG_CONFIG_HOME",
     "ZDOTDIR"
   ],

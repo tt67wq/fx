@@ -1214,6 +1214,45 @@ fn enableInteractiveTerminalModes(shell: *TranscriptRuntime, metrics: *Metrics) 
     );
 }
 
+/// Hands the terminal to an external interactive program (the `/editor`
+/// editor): erases the composer frame, restores cooked-mode terminal state,
+/// and leaves raw mode with a flush so the program inherits a clean terminal.
+/// Same restore as Ctrl-Z job control, but the caller spawns and waits for a
+/// child instead of raising SIGTSTP. Signal handlers, title, and recording stay
+/// armed so resume continues the same session. The editor owns its own alternate
+/// screen; fx does not wrap it in one (D3).
+pub fn handoffToExternalInteractive(
+    terminal: *TerminalState,
+    shell: *TranscriptRuntime,
+    metrics: *Metrics,
+) void {
+    shell.footer_viewport.eraseCurrentFrame(shell, metrics) catch {};
+    _ = writeLifecycleTerminalBytes(shell, metrics, normalExitRestoreSequence(io_mod.getenv("TMUX"))) catch {};
+    _ = writeLifecycleTerminalBytes(shell, metrics, "\x1b[?7h\x1b[0m") catch {};
+    terminal.disableRawMode();
+}
+
+/// Rebuilds interactive terminal state after an external program exits.
+/// Re-captures termios (the program may have left it changed), re-arms raw
+/// mode, re-queries layout in case the terminal was resized while the program
+/// ran, re-enables interactive modes and theme notifications, then requests a
+/// full repaint. The caller invalidates program status so the next frame
+/// re-reports fx's OSC record the restore sequence cleared.
+pub fn resumeFromExternalInteractive(
+    terminal: *TerminalState,
+    shell: *TranscriptRuntime,
+    metrics: *Metrics,
+    footer_rows: u16,
+) !void {
+    try terminal.captureOriginalTermios();
+    try terminal.enableRawMode();
+    shell.layout = terminal.queryLayout(footer_rows) catch shell.layout;
+    try enableInteractiveTerminalModes(shell, metrics);
+    try terminal.enableThemeNotifications();
+    try shell.requestTerminalReset(metrics);
+    shell.render_requests.request(.first_frame);
+}
+
 fn normalExitRestoreSequence(tmux: ?[]const u8) []const u8 {
     return if (tmux == null)
         normal_exit_restore

@@ -20,6 +20,7 @@ const command_specs = @import("../slash_commands/command_specs.zig");
 const config_runtime = @import("../config/config_runtime.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const editor_state = @import("../input/editor_state.zig");
+const pasted_blocks = @import("../input/pasted_blocks.zig");
 const settings_catalog = @import("../config/settings_catalog.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const feedback_runtime = @import("../feedback/runtime.zig");
@@ -271,6 +272,284 @@ fn requestResumeExit(app: anytype) void {
     app.should_exit = true;
 }
 
+/// The editor `/editor` launches: `$VISUAL` when set and non-empty, then
+/// `$EDITOR`, then `vi`. Unix convention puts the full-screen editor (VISUAL)
+/// ahead of the line editor (EDITOR); git uses the same order.
+fn editorCommandValue() []const u8 {
+    if (io_mod.getenv("VISUAL")) |value| {
+        if (std.mem.trim(u8, value, " \t").len > 0) return value;
+    }
+    if (io_mod.getenv("EDITOR")) |value| {
+        if (std.mem.trim(u8, value, " \t").len > 0) return value;
+    }
+    return "vi";
+}
+
+/// Splits the editor value on ASCII whitespace into argv and appends the draft
+/// path. No shell parsing: quotes, `$VAR`, and pipes are literal, so an editor
+/// path with spaces needs a wrapper script. The caller owns the returned slice
+/// and its tokens' backing memory is the borrowed `value` plus `path`.
+fn buildEditorArgv(alloc: std.mem.Allocator, value: []const u8, path: []const u8) ![][]const u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    errdefer argv.deinit(alloc);
+    var tokens = std.mem.tokenizeAny(u8, value, " \t");
+    while (tokens.next()) |token| try argv.append(alloc, token);
+    if (argv.items.len == 0) return error.EmptyEditorCommand;
+    try argv.append(alloc, path);
+    return argv.toOwnedSlice(alloc);
+}
+
+const EditorDraftFile = struct {
+    dir: io_mod.VerifiedDir,
+    name: []u8,
+    path: []u8,
+
+    fn deinit(self: *EditorDraftFile, alloc: std.mem.Allocator) void {
+        self.dir.dir.deleteFile(io_mod.getIo(), self.name) catch {};
+        self.dir.close();
+        alloc.free(self.name);
+        alloc.free(self.path);
+    }
+};
+
+/// Writes the draft to a private randomized file under `$FX_HOME/tmp`, mode
+/// 0600 inside a verified 0700 folder. The caller owns the result and removes
+/// the file on `deinit`. Not the session store: a draft scratch file is not a
+/// session event (D48), and fx's home is already a private root.
+fn createEditorDraftFile(alloc: std.mem.Allocator, contents: []const u8) !EditorDraftFile {
+    const home = io_mod.homeDir() orelse return error.NoHomeDir;
+    var home_dir = io_mod.VerifiedDir{
+        .dir = try std.Io.Dir.openDirAbsolute(io_mod.getIo(), profile_paths.rootParent(home), .{ .iterate = true }),
+    };
+    errdefer home_dir.close();
+    var fx_dir = try io_mod.openOrCreateVerifiedPrivateDir(&home_dir, profile_paths.rootName());
+    defer fx_dir.close();
+    home_dir.close();
+    var tmp_dir = try io_mod.openOrCreateVerifiedPrivateDir(&fx_dir, "tmp");
+    errdefer tmp_dir.close();
+
+    var attempts: u8 = 0;
+    while (attempts < 8) : (attempts += 1) {
+        var random_bytes: [6]u8 = undefined;
+        io_mod.getIo().random(&random_bytes);
+        const random_hex = std.fmt.bytesToHex(random_bytes, .lower);
+        const name = try alloc.print("fx-editor-{d}-{d}-{s}.md", .{
+            std.c.getpid(),
+            io_mod.milliTimestamp(),
+            random_hex,
+        });
+        errdefer alloc.free(name);
+        var file = tmp_dir.dir.createFile(io_mod.getIo(), name, .{
+            .truncate = false,
+            .exclusive = true,
+            .permissions = traceFilePermissions(),
+        }) catch |err| switch (err) {
+            error.PathAlreadyExists => {
+                alloc.free(name);
+                continue;
+            },
+            else => return err,
+        };
+        defer file.close(io_mod.getIo());
+        try file.writeStreamingAll(io_mod.getIo(), contents);
+        try file.sync(io_mod.getIo());
+        const tmp_root = try profile_paths.rootPath(alloc, home, &.{"tmp"});
+        defer alloc.free(tmp_root);
+        const path = try std.Io.Dir.path.join(alloc, &.{ tmp_root, name });
+        errdefer alloc.free(path);
+        return .{ .dir = tmp_dir, .name = name, .path = path };
+    }
+    return error.PathAlreadyExists;
+}
+
+/// Refills the composer with the edited draft and records one undo step.
+/// `replace` clears edit history, so the undo entry is committed AFTER it.
+/// The entry records the forward edit (removed = original, inserted = edited);
+/// undo validates `inserted` against the buffer and restores `removed`, so
+/// Ctrl+_ returns the pre-edit draft. The caller owns `original`.
+fn refillEditorDraft(app: anytype, original: []const u8, edited: []const u8) !void {
+    try app.input_runtime.textReplacementState().replace(app.alloc, edited);
+    var prepared = try app.input_runtime.edit_history.prepare(
+        app.alloc,
+        0,
+        original,
+        edited,
+        original.len,
+        edited.len,
+    );
+    defer prepared.deinit(app.alloc);
+    app.input_runtime.edit_history.commit(app.alloc, &prepared);
+}
+
+/// Whether another screen owns the terminal or a modal prompt is active, so
+/// `/editor` must not hand the terminal to an external program. The approval
+/// check stays even though this fork pins it false, to guard an upstream merge.
+fn editorScreenOccupied(app: anytype) bool {
+    const App = @TypeOf(app.*);
+    if (comptime @hasField(App, "terminal")) {
+        if (app.terminal.alternate_screen_owner != .none) return true;
+    }
+    const agent = agents.screenAgentOf(app);
+    if (comptime @hasField(@TypeOf(agent.*), "question_prompt")) {
+        if (agent.question_prompt.isActive()) return true;
+    }
+    if (comptime @hasField(@TypeOf(agent.*), "approval_prompt")) {
+        if (agent.approval_prompt.isActive()) return true;
+    }
+    return false;
+}
+
+/// The `/editor` entry the trailing-token submit path calls directly, with
+/// the draft still in the composer.
+pub fn editDraft(app: anytype) !void {
+    try handleEditDraft(app);
+}
+
+fn handleEditDraft(app: anytype) !void {
+    const App = @TypeOf(app.*);
+    if (editorScreenOccupied(app)) {
+        try app.writeDomainNotice(.{
+            .topic = "editor",
+            .tone = .warning,
+            .body = "Close the open screen or prompt before editing the draft.",
+        }, true);
+        return;
+    }
+
+    const draft = app.input_runtime.edit_state.input.items;
+    if (app.input_runtime.entities.image_tokens.items.len > 0 or
+        app.input_runtime.entities.skill_tokens.items.len > 0)
+    {
+        try app.writeDomainNotice(.{
+            .topic = "editor",
+            .tone = .warning,
+            .body = "The draft has attachments; remove them before editing.",
+        }, true);
+        return;
+    }
+
+    const expanded = try pasted_blocks.expand(
+        app.alloc,
+        draft,
+        app.input_runtime.entities.pasted_blocks.items,
+    );
+    defer if (expanded.owned) app.alloc.free(expanded.text);
+    const original = try app.alloc.dupe(u8, expanded.text);
+    defer app.alloc.free(original);
+
+    var draft_file = createEditorDraftFile(app.alloc, original) catch {
+        try app.writeDomainNotice(.{
+            .topic = "editor",
+            .tone = .@"error",
+            .body = "Could not create the editor draft file.",
+        }, true);
+        return;
+    };
+    defer draft_file.deinit(app.alloc);
+
+    const argv = buildEditorArgv(app.alloc, editorCommandValue(), draft_file.path) catch {
+        try app.writeDomainNotice(.{
+            .topic = "editor",
+            .tone = .@"error",
+            .body = "Could not parse the editor command.",
+        }, true);
+        return;
+    };
+    defer app.alloc.free(argv);
+
+    const started_ms = io_mod.milliTimestamp();
+    if (comptime @hasDecl(App, "runExternalInteractive")) {
+        app.runExternalInteractive(argv) catch {
+            try app.writeDomainNotice(.{
+                .topic = "editor",
+                .tone = .@"error",
+                .body = "The editor exited without saving; the draft is unchanged.",
+            }, true);
+            return;
+        };
+    } else {
+        // Test runtime without a terminal: run the editor directly so the
+        // refill contract is exercised without raw-mode handoff.
+        const io = io_mod.getIo();
+        var child = std.process.spawn(io, .{
+            .argv = argv,
+            .stdin = .inherit,
+            .stdout = .inherit,
+            .stderr = .inherit,
+        }) catch {
+            try app.writeDomainNotice(.{
+                .topic = "editor",
+                .tone = .@"error",
+                .body = "Could not launch the editor.",
+            }, true);
+            return;
+        };
+        const term = child.wait(io) catch {
+            try app.writeDomainNotice(.{
+                .topic = "editor",
+                .tone = .@"error",
+                .body = "The editor exited without saving; the draft is unchanged.",
+            }, true);
+            return;
+        };
+        switch (term) {
+            .exited => |code| if (code != 0) {
+                try app.writeDomainNotice(.{
+                    .topic = "editor",
+                    .tone = .@"error",
+                    .body = "The editor exited without saving; the draft is unchanged.",
+                }, true);
+                return;
+            },
+            else => {
+                try app.writeDomainNotice(.{
+                    .topic = "editor",
+                    .tone = .@"error",
+                    .body = "The editor exited without saving; the draft is unchanged.",
+                }, true);
+                return;
+            },
+        }
+    }
+    const elapsed_ms = io_mod.milliTimestamp() - started_ms;
+
+    var file = std.Io.Dir.openFileAbsolute(io_mod.getIo(), draft_file.path, .{}) catch {
+        try app.writeDomainNotice(.{
+            .topic = "editor",
+            .tone = .@"error",
+            .body = "Could not read the edited draft.",
+        }, true);
+        return;
+    };
+    defer file.close(io_mod.getIo());
+    const max_bytes = if (comptime @hasDecl(App, "input_limits"))
+        App.input_limits.composer_bytes
+    else
+        @as(usize, 8 * 1024 * 1024);
+    const edited = io_mod.readFileToEnd(app.alloc, &file, max_bytes) catch {
+        try app.writeDomainNotice(.{
+            .topic = "editor",
+            .tone = .warning,
+            .body = "The edited draft is too large to refill; the draft is unchanged.",
+        }, true);
+        return;
+    };
+    defer app.alloc.free(edited);
+
+    if (std.mem.eql(u8, edited, original)) {
+        if (elapsed_ms < 250) {
+            try app.writeDomainNotice(.{
+                .topic = "editor",
+                .tone = .neutral,
+                .body = "The editor exited immediately without changes. GUI editors need a wait flag such as code -w.",
+            }, true);
+        }
+        return;
+    }
+
+    try refillEditorDraft(app, original, edited);
+}
+
 pub fn Handlers(comptime App: type) type {
     return struct {
         const AppAgent = if (@hasField(App, "main_agent")) @FieldType(App, "main_agent") else struct {};
@@ -314,6 +593,7 @@ pub fn Handlers(comptime App: type) type {
                 .handle_settings = commandHandleSettings,
                 .show_credits = commandShowCredits,
                 .paste_clipboard = commandPasteClipboard,
+                .edit_draft = commandEditDraft,
                 .handle_statusline = commandHandleStatusline,
                 .rename_session = commandRenameSession,
                 .handle_notifications = commandHandleNotifications,
@@ -1325,6 +1605,11 @@ pub fn Handlers(comptime App: type) type {
         fn commandPasteClipboard(ctx: *anyopaque) !void {
             const app: *App = @ptrCast(@alignCast(ctx));
             try image_commands.Commands(App).attachClipboard(app);
+        }
+
+        fn commandEditDraft(ctx: *anyopaque) !void {
+            const app: *App = @ptrCast(@alignCast(ctx));
+            try handleEditDraft(app);
         }
 
         fn commandHandleStatusline(ctx: *anyopaque, rest: []const u8) !void {
@@ -4628,4 +4913,255 @@ test "skills show missing name keeps not found notice" {
     const rendered = try transcript_runtime.renderEntriesToBytes(alloc, app.shell.notebook.entries.items, 80, .{});
     defer alloc.free(rendered);
     try std.testing.expect(std.mem.find(u8, rendered, "Skill 'missing' not found.") != null);
+}
+
+const EditorCommandFakeApp = struct {
+    const InputRuntime = @import("../input/runtime.zig").Runtime;
+
+    alloc: std.mem.Allocator,
+    input_runtime: InputRuntime = .{},
+    main_agent: struct {} = .{},
+    last_tone: ?types.NoticeTone = null,
+    last_body: std.ArrayList(u8) = .empty,
+    notice_count: usize = 0,
+
+    fn deinit(self: *EditorCommandFakeApp) void {
+        self.input_runtime.deinit(self.alloc);
+        self.last_body.deinit(self.alloc);
+    }
+
+    noinline fn writeDomainNotice(self: *EditorCommandFakeApp, notice: types.SemanticNotice, _: bool) !void {
+        self.last_tone = notice.tone;
+        self.last_body.clearRetainingCapacity();
+        try self.last_body.appendSlice(self.alloc, notice.body);
+        self.notice_count += 1;
+    }
+
+    pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
+        return &self.main_agent;
+    }
+};
+
+/// Writes an executable fake-editor script that rewrites the draft file (its
+/// last argument) with `replacement` and exits with `exit_code`.
+fn writeFakeEditorScript(tmp: *std.testing.TmpDir, name: []const u8, replacement: []const u8, exit_code: u8) ![]u8 {
+    const io = io_mod.getIo();
+    var script: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer script.deinit();
+    try script.writer.print("#!/bin/sh\nprintf '%s' '{s}' > \"$1\"\nexit {d}\n", .{ replacement, exit_code });
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = script.written() });
+    var file = try tmp.dir.openFile(io, name, .{});
+    defer file.close(io);
+    try file.setPermissions(io, std.Io.File.Permissions.fromMode(0o700));
+    return io_mod.dirRealpathAlloc(std.testing.allocator, tmp.dir, name);
+}
+
+test "editor refill replaces the draft and records one undo step after replace" {
+    const alloc = std.testing.allocator;
+    var app = EditorCommandFakeApp{ .alloc = alloc };
+    defer app.deinit();
+
+    try app.input_runtime.edit_state.setText(alloc, "original draft");
+    // replace clears edit history; the undo entry must be committed AFTER it.
+    try refillEditorDraft(&app, "original draft", "edited draft");
+
+    try std.testing.expectEqualStrings("edited draft", app.input_runtime.edit_state.input.items);
+    try std.testing.expectEqual(app.input_runtime.edit_state.input.items.len, app.input_runtime.edit_state.cursor);
+    try std.testing.expect(app.input_runtime.edit_history.peekUndo() != null);
+
+    try std.testing.expect(try app.input_runtime.undoState().undo(alloc));
+    try std.testing.expectEqualStrings("original draft", app.input_runtime.edit_state.input.items);
+    try std.testing.expect(app.input_runtime.edit_history.peekUndo() == null);
+    try std.testing.expect(app.input_runtime.edit_history.peekRedo() != null);
+}
+
+test "editor undo entry recorded before replace is wiped by replace" {
+    const alloc = std.testing.allocator;
+    var app = EditorCommandFakeApp{ .alloc = alloc };
+    defer app.deinit();
+
+    try app.input_runtime.edit_state.setText(alloc, "original draft");
+    // Wrong order: record first, then replace. replace resets history, so the
+    // undo step is lost. This pins the order-sensitive contract.
+    var prepared = try app.input_runtime.edit_history.prepare(alloc, 0, "edited draft", "original draft", 12, 14);
+    defer prepared.deinit(alloc);
+    app.input_runtime.edit_history.commit(alloc, &prepared);
+    try app.input_runtime.textReplacementState().replace(alloc, "edited draft");
+
+    try std.testing.expect(app.input_runtime.edit_history.peekUndo() == null);
+    try std.testing.expect(!(try app.input_runtime.undoState().undo(alloc)));
+}
+
+test "editor command refills the draft from a fake editor and keeps undo" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const script = try writeFakeEditorScript(&tmp, "editor.sh", "edited by fake editor", 0);
+    defer alloc.free(script);
+
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var environ = std.process.Environ.Map.init(alloc);
+    defer environ.deinit();
+    try environ.put("HOME", home);
+    try environ.put("VISUAL", script);
+    try environ.put("EDITOR", "");
+    const previous = io_mod.environMap();
+    io_mod.setEnvironMap(&environ);
+    defer if (previous) |p| io_mod.setEnvironMap(p) else io_mod.resetEnvironForTest();
+
+    var app = EditorCommandFakeApp{ .alloc = alloc };
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(alloc, "before edit");
+
+    try handleEditDraft(&app);
+
+    try std.testing.expectEqualStrings("edited by fake editor", app.input_runtime.edit_state.input.items);
+    try std.testing.expectEqual(@as(usize, 0), app.notice_count);
+    try std.testing.expect(try app.input_runtime.undoState().undo(alloc));
+    try std.testing.expectEqualStrings("before edit", app.input_runtime.edit_state.input.items);
+}
+
+test "editor command keeps the draft when the editor exits nonzero" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const script = try writeFakeEditorScript(&tmp, "editor.sh", "should not apply", 3);
+    defer alloc.free(script);
+
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var environ = std.process.Environ.Map.init(alloc);
+    defer environ.deinit();
+    try environ.put("HOME", home);
+    try environ.put("VISUAL", script);
+    const previous = io_mod.environMap();
+    io_mod.setEnvironMap(&environ);
+    defer if (previous) |p| io_mod.setEnvironMap(p) else io_mod.resetEnvironForTest();
+
+    var app = EditorCommandFakeApp{ .alloc = alloc };
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(alloc, "keep this draft");
+
+    try handleEditDraft(&app);
+
+    try std.testing.expectEqualStrings("keep this draft", app.input_runtime.edit_state.input.items);
+    try std.testing.expectEqual(types.NoticeTone.@"error", app.last_tone.?);
+    try std.testing.expect(app.input_runtime.edit_history.peekUndo() == null);
+}
+
+test "editor command rejects a draft with image attachments" {
+    const alloc = std.testing.allocator;
+    var app = EditorCommandFakeApp{ .alloc = alloc };
+    defer app.deinit();
+    try app.input_runtime.edit_state.setText(alloc, "draft with image");
+    try app.input_runtime.entities.image_tokens.append(alloc, .{
+        .id = 1,
+        .span = .{ .raw_start = 0, .raw_end = 5 },
+    });
+
+    try handleEditDraft(&app);
+
+    try std.testing.expectEqualStrings("draft with image", app.input_runtime.edit_state.input.items);
+    try std.testing.expectEqual(types.NoticeTone.warning, app.last_tone.?);
+    try std.testing.expect(std.mem.find(u8, app.last_body.items, "attachments") != null);
+}
+
+test "editor command expands pasted blocks before writing the draft" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The fake editor appends a marker; the refill must contain the expanded
+    // pasted text, not the placeholder.
+    const script = try writeFakeEditorScript(&tmp, "editor.sh", "EXPANDED", 0);
+    defer alloc.free(script);
+
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+    var environ = std.process.Environ.Map.init(alloc);
+    defer environ.deinit();
+    try environ.put("HOME", home);
+    try environ.put("VISUAL", script);
+    const previous = io_mod.environMap();
+    io_mod.setEnvironMap(&environ);
+    defer if (previous) |p| io_mod.setEnvironMap(p) else io_mod.resetEnvironForTest();
+
+    var app = EditorCommandFakeApp{ .alloc = alloc };
+    defer app.deinit();
+    const placeholder = "[Pasted text #1, 2 lines]";
+    try app.input_runtime.edit_state.setText(alloc, placeholder);
+    const block_text = try alloc.dupe(u8, "line one\nline two");
+    try app.input_runtime.entities.pasted_blocks.append(alloc, .{
+        .id = 1,
+        .text = block_text,
+        .line_count = 2,
+        .span = .{ .raw_start = 0, .raw_end = placeholder.len },
+    });
+
+    try handleEditDraft(&app);
+
+    try std.testing.expectEqualStrings("EXPANDED", app.input_runtime.edit_state.input.items);
+    // Undo restores the expanded original, not the placeholder.
+    try std.testing.expect(try app.input_runtime.undoState().undo(alloc));
+    try std.testing.expectEqualStrings("line one\nline two", app.input_runtime.edit_state.input.items);
+}
+
+test "editor argv splits on whitespace and appends the draft path" {
+    const alloc = std.testing.allocator;
+    const argv = try buildEditorArgv(alloc, "code -w", "/tmp/draft.md");
+    defer alloc.free(argv);
+    try std.testing.expectEqual(@as(usize, 3), argv.len);
+    try std.testing.expectEqualStrings("code", argv[0]);
+    try std.testing.expectEqualStrings("-w", argv[1]);
+    try std.testing.expectEqualStrings("/tmp/draft.md", argv[2]);
+}
+
+test "editor command prefers VISUAL over EDITOR and falls back to vi" {
+    const alloc = std.testing.allocator;
+    var environ = std.process.Environ.Map.init(alloc);
+    defer environ.deinit();
+    const previous = io_mod.environMap();
+    io_mod.setEnvironMap(&environ);
+    defer if (previous) |p| io_mod.setEnvironMap(p) else io_mod.resetEnvironForTest();
+
+    try environ.put("VISUAL", "vim");
+    try environ.put("EDITOR", "nano");
+    try std.testing.expectEqualStrings("vim", editorCommandValue());
+
+    try environ.put("VISUAL", "  ");
+    try std.testing.expectEqualStrings("nano", editorCommandValue());
+
+    try environ.put("EDITOR", "");
+    try std.testing.expectEqualStrings("vi", editorCommandValue());
+}
+
+test "editor draft file is private and removed on deinit" {
+    const alloc = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try io_mod.dirRealpathAlloc(alloc, tmp.dir, ".");
+    defer alloc.free(home);
+
+    var environ = std.process.Environ.Map.init(alloc);
+    defer environ.deinit();
+    try environ.put("HOME", home);
+    const previous = io_mod.environMap();
+    io_mod.setEnvironMap(&environ);
+    defer if (previous) |p| io_mod.setEnvironMap(p) else io_mod.resetEnvironForTest();
+
+    var draft_file = try createEditorDraftFile(alloc, "secret draft");
+    const path = try alloc.dupe(u8, draft_file.path);
+    defer alloc.free(path);
+
+    var file = try std.Io.Dir.openFileAbsolute(io_mod.getIo(), path, .{});
+    const stat = try file.stat(io_mod.getIo());
+    file.close(io_mod.getIo());
+    if (@import("builtin").target.os.tag != .windows) {
+        try std.testing.expectEqual(@as(std.posix.mode_t, 0), stat.permissions.toMode() & 0o077);
+    }
+    try std.testing.expect(std.mem.find(u8, path, "fx-editor-") != null);
+    try std.testing.expect(std.mem.endsWith(u8, path, ".md"));
+
+    draft_file.deinit(alloc);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.openFileAbsolute(io_mod.getIo(), path, .{}));
 }

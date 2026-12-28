@@ -6,7 +6,7 @@
 
 ## 目标
 
-`/editor` 把当前 composer 草稿写进临时文件，spawn `$EDITOR`（回落 `$VISUAL`，再回落 vi）让用户编辑，保存退出后把文件内容回填 composer（不自动提交，用户回车再发）。
+`/editor` 把当前 composer 草稿写进临时文件，spawn `$VISUAL`（回落 `$EDITOR`，再回落 vi）让用户编辑，保存退出后把文件内容回填 composer（不自动提交，用户回车再发）。
 
 ## 已勘锚点
 
@@ -23,7 +23,7 @@
 3. 文件内容与草稿相同：静默返回。
 4. 空文件保存：回填空草稿（用户清空即清空）。
 5. 只在 TUI 主 composer 生效；question prompt/approval 占屏时拒绝并 notice（沿 Ctrl+G 的占屏判定模式）。
-6. 回填不自动提交；undo 栈记一步（可 Ctrl+Z 回编辑前草稿，若现成 undo 通道支持）。
+6. 回填不自动提交；undo 栈记一步（可 Ctrl+_ 回编辑前草稿；Ctrl+Z 是 suspend，不占用）。草稿非空时 `/editor` 追加在草稿末尾提交即编辑该草稿（只认尾部独立 token，中部/带参不触发）；空草稿直接 `/editor` 编辑空文件。
 7. JSON 输出面：无结构化输出需求，text notice 即可（无 snapshot 则按 skill 口径确认）。
 
 ## 验收
