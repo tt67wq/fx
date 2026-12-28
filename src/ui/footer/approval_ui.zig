@@ -2008,6 +2008,23 @@ fn firstUrlHost(text: []const u8) ?[]const u8 {
     return null;
 }
 
+// The permission wave made ApprovalPrompt.projection() constantly null at
+// runtime. These render tests still cover the composition functions the PGSO
+// approval-review benchmark compiles against, so they build the projection
+// from the prompt the way the retired runtime did.
+fn testProjection(prompt: *const ApprovalPrompt) approval_prompt.Projection {
+    return .{
+        .request = prompt.request.?.view(),
+        .choice_index = prompt.decision.choice_index,
+        .amendment_choice = prompt.decision.amendmentChoice(),
+        .allow_draft = prompt.decision.draftForChoice(0),
+        .allow_draft_cursor = prompt.decision.draftCursorForChoice(0),
+        .deny_draft = prompt.decision.draftForChoice(2),
+        .deny_draft_cursor = prompt.decision.draftCursorForChoice(2),
+        .review = prompt.currentReview(),
+    };
+}
+
 test "file approval full frame uses canonical vertical copy and spacing" {
     const preview = diff_mod.FileChangePreview{
         .path = "note.txt",
@@ -2108,7 +2125,7 @@ test "file approval keeps the amendment tail and cursor visible" {
         .{ .choice = 0 },
         true,
         false,
-        prompt.projection().?,
+        testProjection(&prompt),
     );
     defer row.text.deinit(alloc);
 
@@ -2171,10 +2188,10 @@ test "file approval affirmative readiness requires settled committed geometry" {
     try std.testing.expect(try prompt.syncRequest(alloc, .{ .id = 41, .label = "ignored", .file = .{ .kind = .edit, .intent = .mutation, .preview = preview, .scope = .workspace_files } }));
     var shell = TranscriptRuntime{ .layout = .{ .rows = 24, .cols = 96, .content_bottom = 20, .divider_top_row = 21, .input_row = 22, .divider_bottom_row = 23, .hint_row = 24 } };
     defer shell.deinit(alloc);
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, prompt.projection().?));
+    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, testProjection(&prompt)));
     shell.footer_viewport.has_frame = true;
     shell.footer_viewport.geometry = .{ .top = 1, .top_divider = 1, .input_base = 2, .bottom_divider = fileApprovalDesiredRows(preview), .hint = fileApprovalDesiredRows(preview) };
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, prompt.projection().?));
+    try std.testing.expect(fileApprovalAffirmativeReady(&shell, testProjection(&prompt)));
 }
 
 test "inline file approval stays answerable through footer work but not a pending approval change" {
@@ -2187,22 +2204,22 @@ test "inline file approval stays answerable through footer work but not a pendin
     defer shell.deinit(alloc);
     shell.footer_viewport.has_frame = true;
     shell.footer_viewport.geometry = .{ .top = 1, .top_divider = 1, .input_base = 2, .bottom_divider = fileApprovalDesiredRows(preview), .hint = fileApprovalDesiredRows(preview) };
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, prompt.projection().?));
+    try std.testing.expect(fileApprovalAffirmativeReady(&shell, testProjection(&prompt)));
 
     // A status update, such as a new session title, repaints the footer.
     shell.render_requests.request(.footer);
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, prompt.projection().?));
+    try std.testing.expect(fileApprovalAffirmativeReady(&shell, testProjection(&prompt)));
 
     // A changed request or review asks for a modal frame and must paint first.
     shell.render_requests.request(.modal);
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, prompt.projection().?));
+    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, testProjection(&prompt)));
 }
 
 test "approval panel renders request context and numbered choices" {
     var prompt = ApprovalPrompt{};
     defer prompt.deinit(std.testing.allocator);
     try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run curl -I https://example.com" }));
-    var row = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 4, interaction_state.approval_panel_rows_spacious);
+    var row = try composeApprovalPanelRow(std.testing.allocator, testProjection(&prompt), 120, 4, interaction_state.approval_panel_rows_spacious);
     defer row.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, row.items, "$ curl -I https://example.com") != null);
 }
@@ -2212,14 +2229,14 @@ test "approval panel hint keeps enter and esc guidance at narrow widths" {
     defer prompt.deinit(std.testing.allocator);
     try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run echo hint" }));
 
-    var wide = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 10, interaction_state.approval_panel_rows_spacious);
+    var wide = try composeApprovalPanelRow(std.testing.allocator, testProjection(&prompt), 120, 10, interaction_state.approval_panel_rows_spacious);
     defer wide.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, wide.items, "1–3 choose now") != null);
     try std.testing.expect(std.mem.find(u8, wide.items, "tab amend") != null);
     try std.testing.expect(std.mem.find(u8, wide.items, "esc cancel") != null);
 
     prompt.decision.choice_index = 1;
-    var navigation = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 10, interaction_state.approval_panel_rows_spacious);
+    var navigation = try composeApprovalPanelRow(std.testing.allocator, testProjection(&prompt), 120, 10, interaction_state.approval_panel_rows_spacious);
     defer navigation.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, navigation.items, "tab options") != null);
     try std.testing.expect(std.mem.find(u8, navigation.items, "tab amend") == null);
@@ -2230,11 +2247,11 @@ test "approval panel hint keeps enter and esc guidance at narrow widths" {
         prompt.request.?.amendment_allowed,
         null,
     );
-    var denial = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 10, interaction_state.approval_panel_rows_spacious);
+    var denial = try composeApprovalPanelRow(std.testing.allocator, testProjection(&prompt), 120, 10, interaction_state.approval_panel_rows_spacious);
     defer denial.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, denial.items, "tab amend") != null);
 
-    var narrow = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 60, 10, interaction_state.approval_panel_rows_spacious);
+    var narrow = try composeApprovalPanelRow(std.testing.allocator, testProjection(&prompt), 60, 10, interaction_state.approval_panel_rows_spacious);
     defer narrow.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, narrow.items, "enter confirm") != null);
     try std.testing.expect(std.mem.find(u8, narrow.items, "esc cancel") != null);
@@ -2262,18 +2279,18 @@ test "file approval hints follow the selected amendment capability" {
     prompt.decision.choice_index = 1;
 
     const projection = projectFileApproval(request, prompt.decision.choice_index, 120, fileApprovalDesiredRows(preview));
-    var inline_hint = try composeFileApprovalRow(alloc, request, &projection, prompt.decision.choice_index, prompt.projection().?, 120, .hint);
+    var inline_hint = try composeFileApprovalRow(alloc, request, &projection, prompt.decision.choice_index, testProjection(&prompt), 120, .hint);
     defer inline_hint.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, inline_hint.items, "tab options") != null);
     try std.testing.expect(std.mem.find(u8, inline_hint.items, "tab amend") == null);
 
-    var screen = try composeFileApprovalScreenRow(alloc, request, .active_session, prompt.decision.choice_index, 120, .hint, true, true, prompt.projection().?);
+    var screen = try composeFileApprovalScreenRow(alloc, request, .active_session, prompt.decision.choice_index, 120, .hint, true, true, testProjection(&prompt));
     defer screen.text.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, screen.text.items, "tab options") != null);
     try std.testing.expect(std.mem.find(u8, screen.text.items, "wheel scroll") != null);
 
     prompt.decision.choice_index = 2;
-    var denial = try composeFileApprovalScreenRow(alloc, request, .active_session, prompt.decision.choice_index, 120, .hint, true, true, prompt.projection().?);
+    var denial = try composeFileApprovalScreenRow(alloc, request, .active_session, prompt.decision.choice_index, 120, .hint, true, true, testProjection(&prompt));
     defer denial.text.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, denial.text.items, "tab amend") != null);
 }
@@ -2299,7 +2316,7 @@ test "approval panel renders the shared auto-permission explanation as its reaso
     var reason_buf: [512]u8 = undefined;
     const reason = buildApprovalPanelLine(
         &reason_buf,
-        prompt.projection().?,
+        testProjection(&prompt),
         3,
         interaction_state.approval_panel_rows_spacious,
         120,
@@ -2307,7 +2324,7 @@ test "approval panel renders the shared auto-permission explanation as its reaso
     var action_buf: [512]u8 = undefined;
     const action = buildApprovalPanelLine(
         &action_buf,
-        prompt.projection().?,
+        testProjection(&prompt),
         4,
         interaction_state.approval_panel_rows_spacious,
         120,
@@ -2329,7 +2346,7 @@ test "ordinary command approval leaves the reason row blank" {
     var reason_buf: [512]u8 = undefined;
     const reason = buildApprovalPanelLine(
         &reason_buf,
-        prompt.projection().?,
+        testProjection(&prompt),
         3,
         interaction_state.approval_panel_rows_spacious,
         120,
@@ -2356,7 +2373,7 @@ test "inline command panel wraps the complete target before its controls" {
     while (row_index < row_count) : (row_index += 1) {
         var row = try composeInlineApprovalPanelRow(
             alloc,
-            prompt.projection().?,
+            testProjection(&prompt),
             32,
             24,
             row_index,
@@ -2395,7 +2412,7 @@ test "inline command panel uses full command when label is bounded" {
     while (row_index < full_rows) : (row_index += 1) {
         var row = try composeInlineApprovalPanelRow(
             alloc,
-            prompt.projection().?,
+            testProjection(&prompt),
             80,
             24,
             row_index,
@@ -2502,7 +2519,7 @@ test "inline command panel never truncates the complete command" {
     while (row_index < row_count) : (row_index += 1) {
         var row = try composeInlineApprovalPanelRow(
             alloc,
-            prompt.projection().?,
+            testProjection(&prompt),
             4096,
             40,
             row_index,
@@ -2543,7 +2560,7 @@ test "approval panel renders typed amendment in the selected choice row" {
 
     var row = try composeApprovalPanelRow(
         std.testing.allocator,
-        prompt.projection().?,
+        testProjection(&prompt),
         120,
         6,
         interaction_state.approval_panel_rows_spacious,
@@ -2573,7 +2590,7 @@ test "approval panel keeps the amendment tail and cursor visible" {
 
     var row = try composeApprovalPanelRow(
         alloc,
-        prompt.projection().?,
+        testProjection(&prompt),
         32,
         6,
         interaction_state.approval_panel_rows_spacious,
@@ -2637,7 +2654,7 @@ test "approval panel amendment starts with a dim placeholder and cursor" {
 
     var row = try composeApprovalPanelRow(
         std.testing.allocator,
-        prompt.projection().?,
+        testProjection(&prompt),
         120,
         6,
         interaction_state.approval_panel_rows_spacious,
@@ -2654,7 +2671,7 @@ test "approval panel encodes terminal controls in generic labels" {
     var prompt = ApprovalPrompt{};
     defer prompt.deinit(std.testing.allocator);
     try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run curl https://example.com\x1b[31m\n(risk: external)" }));
-    var row = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 120, 4, interaction_state.approval_panel_rows_spacious);
+    var row = try composeApprovalPanelRow(std.testing.allocator, testProjection(&prompt), 120, 4, interaction_state.approval_panel_rows_spacious);
     defer row.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, row.items, "\\x1b[31m") != null);
     try std.testing.expect(std.mem.find(u8, row.items, "\x1b[31m") == null);
@@ -2664,7 +2681,7 @@ test "approval panel target row is single-line for heredoc command labels" {
     var prompt = ApprovalPrompt{};
     defer prompt.deinit(std.testing.allocator);
     try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run cat > ~/Desktop/hello-world.html <<'EOF'\n<!doctype html>\nEOF" }));
-    var row = try composeApprovalPanelRow(std.testing.allocator, prompt.projection().?, 200, 4, interaction_state.approval_panel_rows_spacious);
+    var row = try composeApprovalPanelRow(std.testing.allocator, testProjection(&prompt), 200, 4, interaction_state.approval_panel_rows_spacious);
     defer row.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.findScalar(u8, row.items, '\n') == null);
     try std.testing.expect(std.mem.find(u8, row.items, "cat > ~/Desktop/hello-world.html") != null);
@@ -2698,7 +2715,7 @@ test "approval panel preserves a command beyond the fixed row buffer" {
     try std.testing.expect(try prompt.syncRequest(alloc, .{ .label = label.items }));
     var row = try composeApprovalPanelRow(
         alloc,
-        prompt.projection().?,
+        testProjection(&prompt),
         2048,
         4,
         interaction_state.approval_panel_rows_spacious,
@@ -2719,7 +2736,7 @@ test "generic approval uses compact permission header and pointer marker" {
 
     var header = try composeApprovalPanelRow(
         alloc,
-        prompt.projection().?,
+        testProjection(&prompt),
         80,
         0,
         interaction_state.approval_panel_rows_spacious,
@@ -2734,7 +2751,7 @@ test "generic approval uses compact permission header and pointer marker" {
 
     var choice = try composeApprovalPanelRow(
         alloc,
-        prompt.projection().?,
+        testProjection(&prompt),
         80,
         6,
         interaction_state.approval_panel_rows_spacious,
@@ -2756,7 +2773,7 @@ test "subagent approval header identifies requester and preserves command kind" 
 
     var header = try composeApprovalPanelRow(
         alloc,
-        prompt.projection().?,
+        testProjection(&prompt),
         120,
         0,
         interaction_state.approval_panel_rows_spacious,
@@ -2771,7 +2788,7 @@ test "subagent approval header identifies requester and preserves command kind" 
 
     var target = try composeApprovalPanelRow(
         alloc,
-        prompt.projection().?,
+        testProjection(&prompt),
         120,
         4,
         interaction_state.approval_panel_rows_spacious,
@@ -2899,7 +2916,7 @@ test "permission hints use compact ask modal language" {
 
     var generic = try composeApprovalPanelRow(
         alloc,
-        prompt.projection().?,
+        testProjection(&prompt),
         120,
         10,
         interaction_state.approval_panel_rows_spacious,
@@ -2940,7 +2957,7 @@ test "permission hints use compact ask modal language" {
         .hint,
         true,
         true,
-        prompt.projection().?,
+        testProjection(&prompt),
     );
     defer file.text.deinit(alloc);
     try std.testing.expect(std.mem.find(

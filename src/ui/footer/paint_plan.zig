@@ -1816,6 +1816,23 @@ test "footer paint plan keeps cursor visible during transient activity when inpu
     try std.testing.expect(frame_plan.paint.cursor_target.?.visible);
 }
 
+// The permission wave made ApprovalPrompt.projection() constantly null at
+// runtime. These render tests still cover the composition functions the PGSO
+// approval-review benchmark compiles against, so they build the projection
+// from the prompt the way the retired runtime did.
+fn testProjection(prompt: *const ApprovalPrompt) ApprovalProjection {
+    return .{
+        .request = prompt.request.?.view(),
+        .choice_index = prompt.decision.choice_index,
+        .amendment_choice = prompt.decision.amendmentChoice(),
+        .allow_draft = prompt.decision.draftForChoice(0),
+        .allow_draft_cursor = prompt.decision.draftCursorForChoice(0),
+        .deny_draft = prompt.decision.draftForChoice(2),
+        .deny_draft_cursor = prompt.decision.draftCursorForChoice(2),
+        .review = prompt.currentReview(),
+    };
+}
+
 test "approval footer composition hides cursor while rendering command prompt" {
     const alloc = std.testing.allocator;
     var input = InputRuntime{};
@@ -1864,7 +1881,7 @@ test "approval footer composition hides cursor while rendering command prompt" {
         .input_visible = false,
         .picker_rows = picker_rows,
         .banner_active = false,
-        .approval = approval.projection(),
+        .approval = testProjection(&approval),
     };
 
     const frame_plan = planFooterPaint(&shell, planner_input);

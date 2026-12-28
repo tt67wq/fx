@@ -4057,7 +4057,7 @@ test "global launch modifiers own provider model and effort overrides before the
     var untouched = try parseGlobalLaunchArgs(std.testing.allocator, &.{ @constCast("ask"), @constCast("--model"), @constCast("x") });
     defer untouched.deinit(std.testing.allocator);
     try std.testing.expect(!untouched.modifiers.hasModelOverrides());
-    try std.testing.expectEqual(@as(usize, 2), untouched.remaining.len);
+    try std.testing.expectEqual(@as(usize, 3), untouched.remaining.len);
 }
 
 test "global launch modifiers accept configured provider names" {
@@ -4113,12 +4113,13 @@ test "global model overrides fail closed when malformed" {
         error.InvalidPermissionModeValue,
         parseGlobalLaunchArgs(std.testing.allocator, &.{@constCast("--permission-mode=never")}),
     );
-    try std.testing.expectError(
-        error.InvalidFlag,
-        parseGlobalLaunchArgs(std.testing.allocator, &.{@constCast("--model=1")}),
-    );
+    // The fast wave retired the valueless boolean flags; `--model=1` is now
+    // an ordinary model id, so only an empty value fails closed.
+    var numeric_id = try parseGlobalLaunchArgs(std.testing.allocator, &.{@constCast("--model=1")});
+    defer numeric_id.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("1", numeric_id.modifiers.model_override.?);
     try std.testing.expectEqualStrings("--model", launchFlagFailure(&.{@constCast("--model")}).?.missing_value);
-    try std.testing.expectEqualStrings("--model", launchFlagFailure(&.{@constCast("--model=1")}).?.missing_value);
+    try std.testing.expect(launchFlagFailure(&.{@constCast("--model=1")}) == null);
     try std.testing.expect(launchFlagFailure(&.{ @constCast("--model"), @constCast("x"), @constCast("ask") }) == null);
 }
 

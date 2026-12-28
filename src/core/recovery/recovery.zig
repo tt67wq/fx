@@ -932,7 +932,7 @@ test "Esc ends the request from every active phase" {
         try testing.expectEqual(Phase.idle, state.phase);
     }
     var sending: State = .{};
-    _ = startNew(&sending, 0, false);
+    _ = startNew(&sending, 0);
     try testing.expectEqual(Plan{ .finish = .cancelled }, step(&sending, .user_cancel, 1_000));
 }
 
@@ -944,7 +944,7 @@ test "events that don't apply are ignored" {
     try testing.expectEqual(Plan{}, fail(&idle, .dropped, 1_000));
 
     var waiting: State = .{};
-    _ = startNew(&waiting, 0, false);
+    _ = startNew(&waiting, 0);
     _ = fail(&waiting, .dropped, 1_000);
     try testing.expectEqual(Plan{}, step(&waiting, .responding, 1_100));
     try testing.expectEqual(Plan{}, step(&waiting, .succeeded, 1_200));
