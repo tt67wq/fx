@@ -1,6 +1,6 @@
 # ISSUE-82: /editor 命令——在 $EDITOR 里编辑指令草稿
 
-状态: open
+状态: closed（76f29ed291 落地，合并见 main）
 优先级: P3（长指令输入体验；现无外部编辑器路径，长 prompt 只能整段粘贴）
 来源: 2026-12-28 用户问「fx怎么打开一个external editor输入指令」，核实无此功能后用户拍板「立个 issue 吧，/editor打开$EDITOR」
 
@@ -36,3 +36,13 @@
 
 - 不动 composer 编辑内核；不加配置键（$EDITOR 环境变量即配置）。
 - 不动权限系统（编辑自己的草稿非敏感动作；spawn 的是用户自己指定的编辑器）。
+
+## 落地记录（2026-12-28）
+
+- 交互定稿（扩面裁决收窄版）：草稿末尾追加 /editor 提交 → 剥 token 留草稿直调 handler；中部/带参/paste 展开文本不触发；裸 /editor 走原 slash 路径编辑空文件。非零退出草稿天然保留。
+- runExternalInteractive 改造为完整让位/恢复链（eraseCurrentFrame → restore 序列 → raw off(.FLUSH) → spawn → wait → termios 重捕 → raw on → 模式重开 → theme dirty → reset → first_frame → program_status invalidate），tape 记 editor 空洞。
+- $VISUAL > $EDITOR > vi；$FX_HOME/tmp 0600 defer 删；undo Ctrl+_ 一步（prepare 参数方向修正有单测钉住）；附件拒绝；占屏拒绝含 approval 检查。
+- 验收：editor 单测 55/55（worker）+ conductor 合并后 editor+render 宽扫绿；submit 新测 31/31；E2E 全文件 38/0（worker 90.27s + conductor 91.15s 各一遍）；真机 vim 三验（worker）+ conductor 独立真机一轮（draft+/editor → vim 追加 → :wq 回填 → Ctrl+_ undo → tmp 0 文件）。
+- 合并冲突面：resize_tests Commands pin 35→36（两 worker 并行各自改 35，合并后 conductor 一行对齐，71/71 绿）。
+- 预存失败备案：6 slash UI + 1 approval amendment 为 test-ordering 预存（stash 基线验证），非本轮引入。
+- 静态门全过；全量与 CI 留远端。
