@@ -1462,6 +1462,23 @@ fn reviewLineQualifies(op: diff_mod.PreviewOp) bool {
     };
 }
 
+// The permission wave made ApprovalPrompt.projection() constantly null at
+// runtime. These render tests still cover the composition functions the PGSO
+// approval-review benchmark compiles against, so they build the projection
+// from the prompt the way the retired runtime did.
+fn testProjection(prompt: *const approval_prompt.ApprovalPrompt) approval_prompt.Projection {
+    return .{
+        .request = prompt.request.?.view(),
+        .choice_index = prompt.decision.choice_index,
+        .amendment_choice = prompt.decision.amendmentChoice(),
+        .allow_draft = prompt.decision.draftForChoice(0),
+        .allow_draft_cursor = prompt.decision.draftCursorForChoice(0),
+        .deny_draft = prompt.decision.draftForChoice(2),
+        .deny_draft_cursor = prompt.decision.draftCursorForChoice(2),
+        .review = prompt.currentReview(),
+    };
+}
+
 test "review prefix accents the marker and falls back to neutral" {
     const alloc = std.testing.allocator;
 
@@ -1581,13 +1598,13 @@ test "command approval screen wraps and scrolls a complete command review" {
         0,
     ));
 
-    var first = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(12, 32), true);
+    var first = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(12, 32), true);
     defer first.deinit(alloc);
     try std.testing.expect(first.document_scrollable);
     try std.testing.expectEqual(@as(usize, 0), screen_state.document_scroll_rows);
 
     screen_state.scrollDocument(100_000);
-    var last = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(12, 32), false);
+    var last = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(12, 32), false);
     defer last.deinit(alloc);
     try std.testing.expect(last.document_scrollable);
     try std.testing.expect(screen_state.document_scroll_rows > 0);
@@ -1623,7 +1640,7 @@ test "command approval screen preserves raw command newlines as rows" {
 
     var rendered = try paintTest(
         alloc,
-        approval.projection().?,
+        testProjection(&approval),
         &screen_state,
         &.{},
         .{},
@@ -1658,7 +1675,7 @@ test "command approval screen includes compact permission header" {
     defer approval.deinit(alloc);
     try std.testing.expect(try approval.syncRequest(alloc, .{ .label = label }));
 
-    var rendered = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(16, 80), true);
+    var rendered = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(16, 80), true);
     defer rendered.deinit(alloc);
 
     try std.testing.expect(std.mem.find(u8, rendered.bytes, "Permission needed · Choose one") != null);
@@ -1699,7 +1716,7 @@ test "command approval screen wraps commands at word boundaries" {
         .label = "shell.run curl --header alpha --header bravo",
     }));
 
-    var rendered = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(13, 32), true);
+    var rendered = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(13, 32), true);
     defer rendered.deinit(alloc);
 
     var grid = try vt_emulator.Grid.init(alloc, 32, 13);
@@ -1763,7 +1780,7 @@ test "subagent file approval renders its bounded preview without a live review" 
     try std.testing.expect(try active.syncRequest(alloc, testFileRequest()));
     try std.testing.expectError(
         error.MissingFileReview,
-        paintTest(alloc, active.projection().?, &active_screen, &.{}, .{}, testLayout(24, 96), true),
+        paintTest(alloc, testProjection(&active), &active_screen, &.{}, .{}, testLayout(24, 96), true),
     );
 
     var approval = approval_prompt.ApprovalPrompt{};
@@ -1775,7 +1792,7 @@ test "subagent file approval renders its bounded preview without a live review" 
 
     var rendered = try paintTest(
         alloc,
-        approval.projection().?,
+        testProjection(&approval),
         &screen_state,
         &.{},
         .{},
@@ -1863,14 +1880,14 @@ test "file approval screen exposes a scrollable full review" {
     try std.testing.expect(try approval.syncRequest(alloc, testFileRequest()));
     try std.testing.expect(approval.syncReview(&review));
 
-    var first = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(12, 32), true);
+    var first = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(12, 32), true);
     defer first.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, first.bytes, "line-01") == null);
     try std.testing.expect(std.mem.find(u8, first.bytes, "line-30") != null);
     try std.testing.expect(first.document_scrollable);
 
     screen_state.scrollDocument(1024);
-    var last = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(12, 32), false);
+    var last = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(12, 32), false);
     defer last.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, last.bytes, "line-01") != null);
     try std.testing.expect(last.changed_or_notice_visible);
@@ -1903,7 +1920,7 @@ test "file approval screen anchors transcript and review at the document tail" {
     try std.testing.expect(try approval.syncRequest(alloc, testFileRequest()));
     try std.testing.expect(approval.syncReview(&review));
 
-    var tail = try paintTest(alloc, approval.projection().?, &screen_state, entries.items, .{}, testLayout(14, 100), true);
+    var tail = try paintTest(alloc, testProjection(&approval), &screen_state, entries.items, .{}, testLayout(14, 100), true);
     defer tail.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, tail.bytes, "review-tail") != null);
     try std.testing.expect(std.mem.find(u8, tail.bytes, "approval-history-0001") == null);
@@ -1924,10 +1941,10 @@ test "file approval screen anchors transcript and review at the document tail" {
         .changed_or_notice_visible = tail.changed_or_notice_visible,
         .document_scrollable = tail.document_scrollable,
     });
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 
     screen_state.scrollDocument(10_000);
-    var head = try paintTest(alloc, approval.projection().?, &screen_state, entries.items, .{}, testLayout(14, 100), false);
+    var head = try paintTest(alloc, testProjection(&approval), &screen_state, entries.items, .{}, testLayout(14, 100), false);
     defer head.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, head.bytes, "approval-history-0001") != null);
     try std.testing.expect(std.mem.find(u8, head.bytes, "review-tail") == null);
@@ -1944,10 +1961,10 @@ test "file approval screen anchors transcript and review at the document tail" {
         .changed_or_notice_visible = head.changed_or_notice_visible,
         .document_scrollable = head.document_scrollable,
     });
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 
     screen_state.scrollDocument(-10_000);
-    var returned = try paintTest(alloc, approval.projection().?, &screen_state, entries.items, .{}, testLayout(14, 100), false);
+    var returned = try paintTest(alloc, testProjection(&approval), &screen_state, entries.items, .{}, testLayout(14, 100), false);
     defer returned.deinit(alloc);
     screen_state.recordScreenCommit(approval.request.?.id, .{
         .request_id = approval.request.?.id,
@@ -1958,7 +1975,7 @@ test "file approval screen anchors transcript and review at the document tail" {
         .changed_or_notice_visible = returned.changed_or_notice_visible,
         .document_scrollable = returned.document_scrollable,
     });
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 }
 
 test "large file approval paints a bounded tail before hydrating the full document" {
@@ -2005,7 +2022,7 @@ test "large file approval paints a bounded tail before hydrating the full docume
     var first_frame_allocator = std.heap.FixedBufferAllocator.init(&first_frame_storage);
     var first = try paintTest(
         first_frame_allocator.allocator(),
-        approval.projection().?,
+        testProjection(&approval),
         &screen_state,
         entries.items,
         .{},
@@ -2023,7 +2040,7 @@ test "large file approval paints a bounded tail before hydrating the full docume
     screen_state.scrollDocument(std.math.maxInt(i32));
     var hydrated = try paintTest(
         alloc,
-        approval.projection().?,
+        testProjection(&approval),
         &screen_state,
         entries.items,
         .{},
@@ -2073,7 +2090,7 @@ test "file approval document separates transcript, diff, and controls" {
     try std.testing.expect(try approval.syncRequest(alloc, testFileRequest()));
     try std.testing.expect(approval.syncReview(&review));
 
-    var screen = try paintTest(alloc, approval.projection().?, &screen_state, &entries, .{}, testLayout(14, 48), true);
+    var screen = try paintTest(alloc, testProjection(&approval), &screen_state, &entries, .{}, testLayout(14, 48), true);
     defer screen.deinit(alloc);
 
     var grid = try vt_emulator.Grid.init(alloc, 48, 14);
@@ -2120,7 +2137,7 @@ test "file approval transcript uses the current rail presentation" {
 
     var screen = try paintTest(
         alloc,
-        approval.projection().?,
+        testProjection(&approval),
         &screen_state,
         &entries,
         .{},
@@ -2162,12 +2179,12 @@ test "file approval top-aligns a fitting welcome document and clears below" {
     var grid = try vt_emulator.Grid.init(alloc, 80, 24);
     defer grid.deinit();
     try std.testing.expect(approval.syncReview(&previous_review));
-    var previous = try paintTest(alloc, approval.projection().?, &screen_state, &entries, .{}, testLayout(24, 80), true);
+    var previous = try paintTest(alloc, testProjection(&approval), &screen_state, &entries, .{}, testLayout(24, 80), true);
     defer previous.deinit(alloc);
     try grid.feed(previous.bytes);
 
     try std.testing.expect(approval.syncReview(&review));
-    var screen = try paintTest(alloc, approval.projection().?, &screen_state, &entries, .{}, testLayout(24, 80), false);
+    var screen = try paintTest(alloc, testProjection(&approval), &screen_state, &entries, .{}, testLayout(24, 80), false);
     defer screen.deinit(alloc);
     try grid.feed(screen.bytes);
 
@@ -2221,7 +2238,7 @@ test "file approval transcript viewport resumes styled links without leaking int
     try std.testing.expect(try approval.syncRequest(alloc, testFileRequest()));
     try std.testing.expect(approval.syncReview(&review));
 
-    var screen = try paintTest(alloc, approval.projection().?, &screen_state, &entries, .{}, testLayout(14, 12), true);
+    var screen = try paintTest(alloc, testProjection(&approval), &screen_state, &entries, .{}, testLayout(14, 12), true);
     defer screen.deinit(alloc);
 
     var grid = try vt_emulator.Grid.init(alloc, 12, 14);
@@ -2257,12 +2274,12 @@ test "file approval screen wraps changed source without omitting bytes" {
     try std.testing.expect(try approval.syncRequest(alloc, testFileRequest()));
     try std.testing.expect(approval.syncReview(&review));
 
-    var first = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(12, 12), true);
+    var first = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(12, 12), true);
     defer first.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, first.bytes, "gh") != null);
 
     screen_state.scrollDocument(3);
-    var last = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(12, 12), false);
+    var last = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(12, 12), false);
     defer last.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, last.bytes, "ab") != null);
 }
@@ -2285,7 +2302,7 @@ test "file approval renders exact unchanged-line elision markers" {
     try std.testing.expect(try approval.syncRequest(alloc, testFileRequest()));
     try std.testing.expect(approval.syncReview(&review));
 
-    var screen = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(40, 80), true);
+    var screen = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(40, 80), true);
     defer screen.deinit(alloc);
     var grid = try vt_emulator.Grid.init(alloc, 80, 40);
     defer grid.deinit();
@@ -2333,7 +2350,7 @@ test "file approval readiness retains an observed change for the same request" {
         .changed_or_notice_visible = true,
         .document_scrollable = true,
     });
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 
     screen_state.recordScreenCommit(approval.request.?.id, .{
         .request_id = request.id,
@@ -2344,7 +2361,7 @@ test "file approval readiness retains an observed change for the same request" {
         .changed_or_notice_visible = false,
         .document_scrollable = true,
     });
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 
     var replacement = testFileRequest();
     replacement.id += 1;
@@ -2360,7 +2377,7 @@ test "file approval readiness retains an observed change for the same request" {
         .changed_or_notice_visible = false,
         .document_scrollable = true,
     });
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 }
 
 test "file approval renders controls ready after inspecting a changed row" {
@@ -2391,7 +2408,7 @@ test "file approval renders controls ready after inspecting a changed row" {
         .document_scrollable = true,
     });
 
-    var screen = try paintTest(alloc, approval.projection().?, &screen_state, &.{}, .{}, testLayout(14, 80), true);
+    var screen = try paintTest(alloc, testProjection(&approval), &screen_state, &.{}, .{}, testLayout(14, 80), true);
     defer screen.deinit(alloc);
     try std.testing.expect(!screen.changed_or_notice_visible);
 
@@ -2431,7 +2448,7 @@ test "file approval readiness requires a committed matching screen" {
         terminal_dimensions_invalid: bool = false,
         pending_resize_observation: ?u8 = null,
     }{};
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 
     screen_state.recordScreenCommit(approval.request.?.id, .{
         .request_id = request.id,
@@ -2442,10 +2459,10 @@ test "file approval readiness requires a committed matching screen" {
         .changed_or_notice_visible = true,
         .document_scrollable = false,
     });
-    try std.testing.expect(fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 
     shell.render_requests.request(.resize);
-    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, approval.projection().?, &screen_state));
+    try std.testing.expect(!fileApprovalAffirmativeReady(&shell, testProjection(&approval), &screen_state));
 }
 
 test "command review hint keeps enter and esc guidance at narrow widths" {

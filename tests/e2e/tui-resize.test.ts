@@ -21,7 +21,6 @@ import {
   FAKE_GATEWAY_MODEL,
   fakeGatewayFinalText,
   fakeGatewaySse,
-  fakeGatewayToolCall,
   fakeShellRun,
   hasEmptyComposer,
   paneExitMatches,
@@ -45,7 +44,6 @@ const SKIP = !tmuxAvailable();
 const TIMEOUT = 30_000;
 const TEST_TEARDOWN_HEADROOM_MS = 1_000;
 const SELECTED_COMPLETION_SGR = "\x1b[1m\x1b[38;5;255m";
-const FILE_APPROVAL_QUESTION = "Apply this change?";
 const LARGE_SKILL_COUNT = 85;
 const LARGE_SKILL_TIMEOUT = 180_000;
 const RAPID_SKILL_COUNT = 4;
@@ -970,51 +968,6 @@ function sendRawTmuxBytes(
   ]);
 }
 
-function startFileApprovalGateway() {
-  const gateway = startFakeGateway([
-    fakeGatewayToolCall(
-      "resize_file_1",
-      "write_file",
-      {
-        path: "resize-approved.txt",
-        content: [
-          "preview-one",
-          "preview-two",
-          "preview-three",
-          "preview-four",
-          "preview-five",
-          "preview-six",
-          "preview-seven",
-          "preview-eight",
-          "preview-nine",
-          "",
-        ].join("\n"),
-      },
-    ),
-    fakeGatewayFinalText("resize denial complete"),
-  ]);
-  gateways.push(gateway);
-  return gateway;
-}
-
-function createFileApprovalRoot() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-resize-file-approval-")));
-  const home = join(root, "home");
-  const workspace = join(root, "workspace");
-  mkdirSync(join(home, ".fx"), { recursive: true });
-  mkdirSync(workspace, { recursive: true });
-  writeFileSync(
-    join(home, ".fx", "settings.json"),
-    JSON.stringify({ sandbox: "none", permission_mode: "ask", permission: {} }),
-  );
-  tempDirs.push(root);
-  return {
-    root,
-    home: realpathSync(home),
-    workspace: realpathSync(workspace),
-  };
-}
-
 async function waitForMarkersOnDistinctRows(
   s: TmuxSession,
   first: string,
@@ -1232,7 +1185,7 @@ async function runLargeSkillResizeAttempt(attempt: number): Promise<string> {
     const growScrollback = await s.captureFullScrollback();
     expectNoTranscriptSkillInventory(growScrollback);
 
-    await s.sendKeys("C-[");
+    await s.sendKeys("Escape");
     const restoredPane = await s.waitForPane((pane) => {
       const grid = pane.split("\n");
       return (
@@ -1409,7 +1362,7 @@ async function runRapidSkillResizeAttempt(
       "tmux_clear_history_complete",
     );
 
-    await s.sendKeys("C-[");
+    await s.sendKeys("Escape");
     const dismissed = await s.waitForPane(
       (pane) => {
         const grid = pane.replace(/\n$/, "").split("\n");
@@ -1803,7 +1756,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
       gateways.push(gateway);
       session = await createResizeSession({
         cmd: `sh -c ${quoteShellPath(
-          `printf '${preFxMarker}\\n'; exec ${quoteShellPath(FX_BIN)}`,
+          `printf '${preFxMarker}\\n'; exec ${quoteShellPath(FX_BIN)} --profile main`,
         )}`,
         cwd: workspace,
         env: {
@@ -2125,7 +2078,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
         let passed = false;
         try {
           session = await createResizeSession({
-            cmd: quoteShellPath(FX_BIN), cwd: workspace, env,
+            cmd: `${quoteShellPath(FX_BIN)} --profile main`, cwd: workspace, env,
             isolated: true, remainOnExit: true, width: 80, height: 32,
             minimumHistoryLines: 20_000, stderrPath,
           });
@@ -2337,7 +2290,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
       gateways.push(gateway);
 
       session = await createResizeSession({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         env: {
           HOME: home,
@@ -2389,7 +2342,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
   );
 
   test(
-    "cancelling a resized command approval keeps one startup banner",
+    "cancelling a resized running command keeps one startup banner",
     async () => {
       const testDeadline = Date.now() + TIMEOUT - TEST_TEARDOWN_HEADROOM_MS;
       const remainingTimeout = () => Math.max(0, testDeadline - Date.now());
@@ -2401,17 +2354,20 @@ describe.skipIf(SKIP)("tui: resize", () => {
       const stderrPath = join(root, "stderr.log");
       const tracePath = join(root, "trace.log");
       const tapePath = join(root, "session.fxtape");
+      const readyPath = join(workspace, "approval-cancel-ready");
       const markerPath = join(workspace, "approval-cancel-ran.txt");
-      const command = "touch approval-cancel-ran.txt";
+      // The permission wave forces full access, so the command runs without a
+      // prompt; it holds itself mid-flight until the test cancels it.
+      const command =
+        ": > approval-cancel-ready; while :; do sleep 0.2; done; touch approval-cancel-ran.txt";
       const seedMarker = "APPROVAL_CANCEL_RESIZE_SCROLLBACK_SEED";
-      const approvalQuestion = "Would you like to run the following command?";
       const stableCommitTrace = "transcript_transition_commit state=stable";
       if (!KEEP_LARGE_SKILL_ARTIFACTS) tempDirs.push(root);
       mkdirSync(join(home, ".fx"), { recursive: true });
       mkdirSync(workspace, { recursive: true });
       writeFileSync(
         join(home, ".fx", "settings.json"),
-        JSON.stringify({ sandbox: "none", permission_mode: "ask", permission: {} }),
+        JSON.stringify({ sandbox: "none", permission_mode: "full-access", permission: {} }),
       );
       writeFileSync(stderrPath, "");
       writeFileSync(
@@ -2420,7 +2376,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
           `binary=${FX_BIN}`,
           "tmux_size=120x36",
           "1. submit seed prompt",
-          "2. submit effectful command prompt",
+          "2. submit holding command prompt",
           "3. capture full scrollback",
           "4. tmux resize-window 88x24",
           "5. capture full scrollback",
@@ -2436,7 +2392,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
       ]);
       gateways.push(gateway);
       const active = await createResizeSession({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         env: {
           HOME: home,
@@ -2473,11 +2429,11 @@ describe.skipIf(SKIP)("tui: resize", () => {
       await active.waitForPane((pane) => {
         const lastLine = pane.trimEnd().split("\n").at(-1)?.trim() ?? "";
         return pane.includes(seedMarker) && hasEmptyComposer(pane) &&
-          lastLine.startsWith("ask ·");
+          lastLine.startsWith("full access ·");
       }, remainingTimeout());
 
       await active.sendText(`Run command: ${command}`);
-      await active.waitForText(approvalQuestion, remainingTimeout());
+      await active.waitForPane(() => existsSync(readyPath), remainingTimeout());
       await waitForGatewayRequestCount(gateway, 2, remainingTimeout());
       const beforeResizeScrollback = await captureScrollback("before-resize");
 
@@ -2497,38 +2453,49 @@ describe.skipIf(SKIP)("tui: resize", () => {
       const resizeCommit = attemptLine(resizeAttempt, stableCommitTrace)!;
       expect(numericTraceField(resizeCommit, "history_visual_offset"))
         .toBeGreaterThan(0);
-      await active.waitForText(approvalQuestion, remainingTimeout());
-      const resizedScrollback = await captureScrollback("resized-approval");
+      await active.waitForPane(() => existsSync(readyPath), remainingTimeout());
+      const resizedScrollback = await captureScrollback("resized-running");
 
       const beforeCancelLine = readTraceLines(tracePath).length - 1;
+      // Two-stroke Escape interrupt, as codemode-cancel.test.ts drives it.
+      await active.sendKeys("Escape");
+      await active.waitForText("esc again to interrupt", remainingTimeout());
+      await Bun.sleep(150);
       await active.sendKeys("Escape");
       await active.waitForText("▪ Cancelled", remainingTimeout());
-      const cancellationAttempt = await waitForCommittedTraceAttempt(
+      // The interrupt path republishes the cancelled lifecycle status after
+      // the cancel commit (approval denial used lifecycle_pin_cleanup). The
+      // rebase lands between attempts, so wait for the marker in the trace
+      // tail and require a committed attempt after it.
+      const cancelDeadline = Date.now() + remainingTimeout();
+      let cleanupIndex = -1;
+      while (Date.now() < cancelDeadline) {
+        const lines = readTraceLines(tracePath);
+        cleanupIndex = lines.findIndex((text, index) =>
+          index > beforeCancelLine &&
+          text.includes("transcript_source_publication_rebased") &&
+          text.includes("reason=lifecycle_status_replacement")
+        );
+        if (cleanupIndex >= 0) break;
+        await Bun.sleep(50);
+      }
+      expect(cleanupIndex).toBeGreaterThan(beforeCancelLine);
+      await waitForCommittedTraceAttempt(
         tracePath,
-        beforeCancelLine,
-        (candidate) =>
-          attemptLine(candidate, stableCommitTrace) !== undefined,
-        remainingTimeout(),
-      );
-      const cleanupAttempt = await waitForCommittedTraceAttempt(
-        tracePath,
-        cancellationAttempt.endIndex,
+        cleanupIndex,
         (candidate) =>
           attemptLine(candidate, stableCommitTrace) !== undefined,
         remainingTimeout(),
       );
       const cleanupTrace = readTraceLines(tracePath)
-        .slice(cancellationAttempt.endIndex + 1, cleanupAttempt.beginIndex)
+        .slice(beforeCancelLine + 1, cleanupIndex + 1)
         .join("\n");
-      expect(cleanupTrace).toMatch(
-        /transcript_source_publication_rebased .*reason=lifecycle_pin_cleanup/,
-      );
       expect(cleanupTrace).toMatch(
         /transcript_retention_rebase state=stable history=(\d+)->\1 view=(\d+)->\2(?:\s|$)/,
       );
       await active.waitForPane((pane) => {
         const lastLine = pane.trimEnd().split("\n").at(-1)?.trim() ?? "";
-        return pane.includes("▪ Cancelled") && lastLine.startsWith("ask ·");
+        return pane.includes("▪ Cancelled") && lastLine.startsWith("full access ·");
       }, remainingTimeout());
       const afterCancelScrollback = await captureScrollback("after-cancel");
 
@@ -2553,7 +2520,6 @@ describe.skipIf(SKIP)("tui: resize", () => {
 
       expect(existsSync(markerPath)).toBe(false);
       expect(afterCancelScrollback).toContain("▪ Cancelled");
-      expect(afterCancelScrollback).not.toContain(approvalQuestion);
       expect(gateway.requests).toHaveLength(2);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
       const replay = JSON.parse(
@@ -3114,23 +3080,43 @@ describe.skipIf(SKIP)("tui: resize", () => {
           `HOME=${home}`,
           `binary=${FX_BIN}`,
           "tmux_size=120x34",
-          "1. /permissions auto",
+          "1. /effort high (single-line announce)",
           "2. type / and assert /help selected",
           "3. resize 70x16 while picker remains open",
           "4. resize 120x34 while picker remains open",
-          "5. close picker and run /permissions ask",
+          "5. close picker and run /effort xhigh (single-line announce)",
           "",
         ].join("\n"),
       );
 
+      const effortCatalog = [{
+        id: "acme/thinker",
+        type: "language",
+        released: 200,
+        tags: ["reasoning", "tool-use"],
+        reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+        context_window: 1_000_000,
+        max_tokens: 32_000,
+      }];
+      let catalogServed = 0;
+      const effortGateway = startDynamicFakeGateway(
+        () => fakeGatewayFinalText("unused"),
+        { models: () => { catalogServed += 1; return effortCatalog; } },
+      );
+      gateways.push(effortGateway);
       session = await createResizeSession({
         cmd: FX_BIN,
         cwd: workspace,
         env: {
           HOME: home,
-          AI_GATEWAY_API_KEY: undefined,
+          AI_GATEWAY_API_KEY: "fake-open-picker-effort-key",
           VERCEL_OIDC_TOKEN: undefined,
+          FX_MODEL: "acme/thinker",
+          FX_GATEWAY_BASE_URL: effortGateway.baseUrl,
+          FX_GATEWAY_CHAT_URL: effortGateway.chatUrl,
+          FX_TEST_GATEWAY_MODELS_URL: `${effortGateway.baseUrl}/coding-agent/v1/models`,
           FX_AUTO_UPGRADE: "0",
+          FX_SOUND: "0",
           FX_RECORD: tapePath,
           FX_RECORD_INPUT: "1",
           FX_TRACE_LOG: tracePath,
@@ -3145,9 +3131,11 @@ describe.skipIf(SKIP)("tui: resize", () => {
         minimumHistoryLines: MINIMUM_RESIZE_HISTORY_LINES,
       });
       await session.waitForComposer(10_000);
-      const beforeMarker = "mode set to auto";
-      const afterMarker = "mode set to ask";
-      await session.sendText("/permissions auto");
+      await session.waitForPane(() => catalogServed > 0, 10_000);
+      await Bun.sleep(300);
+      const beforeMarker = "Reasoning effort set to high for";
+      const afterMarker = "Reasoning effort set to xhigh for";
+      await session.sendText("/effort high");
       await session.waitForText(beforeMarker, 10_000);
 
       await session.sendLiteral("/");
@@ -3183,7 +3171,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
       writeFileSync(join(root, "scrollback-after-grow.txt"), growStage);
 
       await session.sendKeys("C-u");
-      await session.sendText("/permissions ask");
+      await session.sendText("/effort xhigh");
       await session.waitForText(afterMarker, 10_000);
       const finalStage = await session.captureFullScrollback();
       const markerRows = semanticMarkerRows(finalStage, [
@@ -3199,7 +3187,7 @@ describe.skipIf(SKIP)("tui: resize", () => {
       expect(
         finalStage
           .split("\n")
-          .some((line) => line.trimStart().startsWith("/permissions")),
+          .some((line) => line.trimStart().startsWith("/effort")),
       ).toBe(false);
       writeFileSync(join(root, "scrollback-final.txt"), finalStage);
       writeFileSync(join(root, "pane-final.txt"), `${await session.capturePane()}\n`);
@@ -3255,14 +3243,34 @@ describe.skipIf(SKIP)("tui: resize", () => {
       writeFileSync(stderrPath, "");
       tempDirs.push(root);
 
+      const effortCatalog = [{
+        id: "acme/thinker",
+        type: "language",
+        released: 200,
+        tags: ["reasoning", "tool-use"],
+        reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+        context_window: 1_000_000,
+        max_tokens: 32_000,
+      }];
+      let catalogServed = 0;
+      const effortGateway = startDynamicFakeGateway(
+        () => fakeGatewayFinalText("unused"),
+        { models: () => { catalogServed += 1; return effortCatalog; } },
+      );
+      gateways.push(effortGateway);
       session = await createResizeSession({
         cmd: FX_BIN,
         cwd: workspace,
         env: {
           HOME: home,
-          AI_GATEWAY_API_KEY: undefined,
+          AI_GATEWAY_API_KEY: "fake-picker-dismissal-effort-key",
           VERCEL_OIDC_TOKEN: undefined,
+          FX_MODEL: "acme/thinker",
+          FX_GATEWAY_BASE_URL: effortGateway.baseUrl,
+          FX_GATEWAY_CHAT_URL: effortGateway.chatUrl,
+          FX_TEST_GATEWAY_MODELS_URL: `${effortGateway.baseUrl}/coding-agent/v1/models`,
           FX_AUTO_UPGRADE: "0",
+          FX_SOUND: "0",
           NO_COLOR: "1",
         },
         width: 72,
@@ -3270,8 +3278,10 @@ describe.skipIf(SKIP)("tui: resize", () => {
         stderrPath,
       });
       await session.waitForComposer(10_000);
-      const marker = "mode set to auto";
-      await session.sendText("/permissions auto");
+      await session.waitForPane(() => catalogServed > 0, 10_000);
+      await Bun.sleep(300);
+      const marker = "Reasoning effort set to high for";
+      await session.sendText("/effort high");
       await session.waitForText(marker, 10_000);
 
       await session.resizeWindow(60, 12, 500);
@@ -3743,288 +3753,6 @@ describe.skipIf(SKIP)("tui: resize", () => {
       expect(tinyGrid.some(isInputRow)).toBe(true);
       expectEmptyStderr(stderrPath);
       await recoverActiveInput(session, [first, second]);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "active file approval keeps canonical copy and selection across resize",
-    async () => {
-      const root = createFileApprovalRoot();
-      const gateway = startFileApprovalGateway();
-      const stderrPath = join(root.root, "stderr.txt");
-      const tapePath = join(root.root, "active-file-approval.fxtape");
-      writeFileSync(stderrPath, "");
-      session = await createResizeSession({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: {
-          HOME: root.home,
-          AI_GATEWAY_API_KEY: "fake-resize-file-approval-key",
-          VERCEL_OIDC_TOKEN: undefined,
-          FX_GATEWAY_BASE_URL: gateway.baseUrl,
-          FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-          FX_MODEL: FAKE_GATEWAY_MODEL,
-          FX_AUTO_UPGRADE: "0",
-          FX_RECORD: tapePath,
-          NO_COLOR: "1",
-        },
-        stderrPath,
-        width: 80,
-        height: 24,
-      });
-      await session.waitForComposer(TIMEOUT);
-      await session.sendText("Create the resize fixture.");
-      await session.waitForText(FILE_APPROVAL_QUESTION, TIMEOUT);
-      let fullBlock = findActiveFileApprovalBlock(
-        await session.capturePaneGrid(),
-      );
-      expect(fullBlock).not.toBeNull();
-      expect(fullBlock!.text).toContain("Permission needed · Review change");
-      expect(fullBlock!.text).toContain("Write · +9  -0");
-      expect(fullBlock!.text).toContain("resize-approved.txt");
-      expect(fullBlock!.text).toContain("Apply once");
-      expect(fullBlock!.text).toContain(
-        "Apply + allow workspace file access for this session",
-      );
-      expect(fullBlock!.text).toContain("Don't apply");
-      expect(fullBlock!.text).toContain("+ preview-nine");
-      await session.sendKeys("Right");
-      await session.sendKeys("Right");
-
-      await session.resizeWindow(80, 6, 500);
-      let pane = await session.waitForText("❯ 3  Don't apply", 5_000);
-      expect(pane).toContain("1  Apply once");
-      expect(pane).toContain(
-        "2  Apply + allow workspace file access for this session",
-      );
-      expect(pane).not.toContain(FILE_APPROVAL_QUESTION);
-
-      await session.resizeWindow(80, 8, 500);
-      pane = await session.waitForText(FILE_APPROVAL_QUESTION, 5_000);
-      expect(pane).toContain("resize-approved.txt");
-      expect(pane).toContain("❯ 3  Don't apply");
-      expect(pane).toContain("1  Apply once");
-      expect(pane).toContain(
-        "2  Apply + allow workspace file access for this session",
-      );
-      expect(pane).not.toContain("1Y");
-      expect(pane).not.toContain("2A");
-      expect(pane).not.toContain("3N");
-
-      for (const height of [9, 11, 13]) {
-        await session.resizeWindow(80, height, 500);
-        pane = await session.waitForText("❯ 3  Don't apply", 5_000);
-        expect(pane).toContain("Apply once");
-        expect(pane).toContain(
-          "Apply + allow workspace file access for this session",
-        );
-        expect(pane).not.toContain("1Y");
-        expect(pane).not.toContain("2A");
-        expect(pane).not.toContain("3N");
-      }
-
-      await session.resizeWindow(80, 17, 500);
-      pane = await session.waitForText("1–3 choose", 5_000);
-      expect(pane).toContain(FILE_APPROVAL_QUESTION);
-      expect(pane).toContain("resize-approved.txt");
-      expect(pane).toContain("+ preview-nine");
-      expect(pane).toContain("wheel scroll");
-      expect(pane).not.toContain("omitted");
-      fullBlock = findActiveFileApprovalBlock(await session.capturePaneGrid());
-      expect(fullBlock).not.toBeNull();
-      expect(
-        fullBlock!.lines.filter((row) => row.includes("❯ 3  Don't apply")),
-      ).toHaveLength(1);
-
-      for (let index = 0; index < 2; index++) {
-        await session.sendHexBytes([
-          "1b", "5b", "3c", "36", "34", "3b", "31", "3b", "31", "4d",
-        ]);
-      }
-      pane = await session.waitForText("+ preview-one", 5_000);
-      expect(pane).toContain(FILE_APPROVAL_QUESTION);
-      expect(pane).not.toContain("❯ 3  Don't apply");
-
-      await session.resizeWindow(70, 17, 500);
-      pane = await session.waitForText("+ preview-one", 5_000);
-      expect(pane).toContain(FILE_APPROVAL_QUESTION);
-      expect(pane).not.toContain("❯ 3  Don't apply");
-      const approvalFrames = Buffer.concat(
-        stdoutFrames(tapePath).map((frame) => frame.payload),
-      ).toString();
-      expect(countOccurrences(approvalFrames, "\x1b[?1049h")).toBe(1);
-      expect(countOccurrences(approvalFrames, "\x1b[?1049l")).toBe(0);
-
-      await session.sendKeys("Enter");
-      await session.waitForText("resize denial complete", TIMEOUT);
-
-      const resolvedFrames = Buffer.concat(
-        stdoutFrames(tapePath).map((frame) => frame.payload),
-      ).toString();
-      expect(countOccurrences(resolvedFrames, "\x1b[?1049h")).toBe(1);
-      expect(countOccurrences(resolvedFrames, "\x1b[?1049l")).toBe(1);
-
-      expect(existsSync(join(root.workspace, "resize-approved.txt"))).toBe(false);
-      expectEmptyStderr(stderrPath);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "file approval affirmative enter waits for the resized frame to commit",
-    async () => {
-      const root = createFileApprovalRoot();
-      const target = join(root.workspace, "resize-gated.txt");
-      const content = [
-        "gate-one",
-        "gate-two",
-        "gate-three",
-        "gate-four",
-        "gate-five",
-        "gate-six",
-        "gate-seven",
-        "",
-      ].join("\n");
-      const gateway = startFakeGateway([
-        fakeGatewayToolCall("resize_gate_1", "write_file", {
-          path: "resize-gated.txt",
-          content,
-        }),
-        fakeGatewayFinalText("resize approval complete"),
-      ]);
-      gateways.push(gateway);
-      const stderrPath = join(root.root, "resize-gated-stderr.txt");
-      writeFileSync(stderrPath, "");
-      session = await createResizeSession({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: {
-          HOME: root.home,
-          AI_GATEWAY_API_KEY: "fake-resize-gate-key",
-          VERCEL_OIDC_TOKEN: undefined,
-          FX_GATEWAY_BASE_URL: gateway.baseUrl,
-          FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-          FX_MODEL: FAKE_GATEWAY_MODEL,
-          FX_AUTO_UPGRADE: "0",
-          NO_COLOR: "1",
-        },
-        stderrPath,
-        width: 80,
-        height: 24,
-      });
-      await session.waitForComposer(TIMEOUT);
-      await session.sendText("Create the resize-gated fixture.");
-      await session.waitForText(FILE_APPROVAL_QUESTION, TIMEOUT);
-
-      await session.resizeWindow(80, 6, 500);
-      let pane = await session.waitForText(
-        "❯ ! 1  Apply once · resize to review",
-        5_000,
-      );
-      await session.sendKeys("Enter");
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      pane = await session.capturePane();
-      expect(pane).toContain("❯ ! 1  Apply once · resize to review");
-      expect(existsSync(target)).toBe(false);
-
-      execFileSync("tmux", [
-        "resize-window",
-        "-t",
-        session.name,
-        "-x",
-        "80",
-        "-y",
-        "8",
-        ";",
-        "send-keys",
-        "-t",
-        session.name,
-        "Enter",
-      ]);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      pane = await session.capturePane();
-      expect(existsSync(target)).toBe(false);
-      expect(pane).toContain(FILE_APPROVAL_QUESTION);
-      expect(pane).toContain("❯ 1  Apply once");
-
-      pane = await session.waitForText(FILE_APPROVAL_QUESTION, 5_000);
-      await session.sendKeys("Enter");
-      await session.waitForText("resize approval complete", TIMEOUT);
-
-      expect(readFileSync(target, "utf8")).toBe(content);
-      expectEmptyStderr(stderrPath);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "file approval commits a later resize after affirmative acceptance",
-    async () => {
-      const root = createFileApprovalRoot();
-      const target = join(root.workspace, "resize-after-approval.txt");
-      const content = "accepted-before-resize\n";
-      let releaseFinalResponse!: () => void;
-      const finalResponseReady = new Promise<void>((resolve) => {
-        releaseFinalResponse = () => resolve();
-      });
-      const gateway = startFakeGateway([
-        fakeGatewayToolCall("resize_after_approval_1", "write_file", {
-          path: "resize-after-approval.txt",
-          content,
-        }),
-        async () => {
-          await finalResponseReady;
-          return fakeGatewayFinalText("post-approval resize complete");
-        },
-      ]);
-      gateways.push(gateway);
-      const stderrPath = join(root.root, "resize-after-approval-stderr.txt");
-      const tracePath = join(root.root, "resize-after-approval-trace.log");
-      writeFileSync(stderrPath, "");
-      session = await createResizeSession({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: {
-          HOME: root.home,
-          AI_GATEWAY_API_KEY: "fake-post-approval-resize-key",
-          VERCEL_OIDC_TOKEN: undefined,
-          FX_GATEWAY_BASE_URL: gateway.baseUrl,
-          FX_GATEWAY_CHAT_URL: gateway.chatUrl,
-          FX_MODEL: FAKE_GATEWAY_MODEL,
-          FX_AUTO_UPGRADE: "0",
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "frame_schedule",
-          NO_COLOR: "1",
-        },
-        stderrPath,
-        width: 80,
-        height: 24,
-      });
-      await session.waitForComposer(TIMEOUT);
-      await session.sendText("Create the post-approval resize fixture.");
-      await session.waitForText(FILE_APPROVAL_QUESTION, TIMEOUT);
-      await session.sendKeys("Enter");
-      await waitForGatewayRequestCount(gateway, 2);
-
-      expect(readFileSync(target, "utf8")).toBe(content);
-      const resizeFramesBefore = committedResizeFrameCount(tracePath);
-
-      await session.resizeWindow(60, 18, 500);
-      await waitForCommittedResizeFrame(tracePath, resizeFramesBefore);
-
-      expect(session.paneSize()).toEqual({ cols: 60, rows: 18 });
-      expect(session.paneStatus().dead).toBe(false);
-      expect(session.isPaneAlive()).toBe(true);
-      const grid = await session.capturePaneGrid();
-      expect(grid.join("\n")).toContain("┃ Create the post-approval resize fixture.");
-      expect(grid.join("\n")).not.toContain(FILE_APPROVAL_QUESTION);
-
-      releaseFinalResponse();
-      await session.waitForText("post-approval resize complete", TIMEOUT);
-
-      expect(readFileSync(target, "utf8")).toBe(content);
-      expectEmptyStderr(stderrPath);
     },
     TIMEOUT,
   );

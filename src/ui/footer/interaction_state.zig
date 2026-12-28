@@ -129,7 +129,7 @@ test "approval prompt enters amendment with tab and submits selected decision" {
     defer prompt.deinit(std.testing.allocator);
 
     try std.testing.expect(try prompt.syncRequest(std.testing.allocator, .{ .label = "shell.run npm run dev" }));
-    try std.testing.expect(prompt.isActive());
+    try std.testing.expect(prompt.request != null);
     try std.testing.expect(prompt.can_amend_selected_choice());
 
     try std.testing.expectEqual(
@@ -137,7 +137,7 @@ test "approval prompt enters amendment with tab and submits selected decision" {
         try applyApprovalByteForTest(&prompt, std.testing.allocator, '\t', null),
     );
     try std.testing.expectEqual(@as(u8, 0), prompt.decision.choice_index);
-    try std.testing.expect(prompt.isAmending());
+    try std.testing.expect(prompt.decision.isAmending());
     for ("amend") |byte| {
         try std.testing.expectEqual(
             approval_decision.Event.redraw,

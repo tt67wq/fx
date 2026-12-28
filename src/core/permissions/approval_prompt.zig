@@ -320,18 +320,19 @@ test "approval projection borrows immutable active state" {
     _ = try prompt.decision.apply(alloc, .tab, true, null);
     _ = try prompt.decision.apply(alloc, .{ .insert_ascii = 'n' }, true, null);
 
-    const projection = prompt.projection().?;
-    try std.testing.expectEqual(@as(u64, 41), projection.request.id);
-    try std.testing.expectEqualStrings("edit_file note.txt", projection.request.label);
-    try std.testing.expectEqual(prompt.request.?.label.ptr, projection.request.label.ptr);
-    try std.testing.expectEqual(@as(u8, 2), projection.choice_index);
-    try std.testing.expectEqual(@as(?u8, 2), projection.amendmentChoice());
-    try std.testing.expect(projection.can_amend_selected_choice());
-    try std.testing.expectEqualStrings("y", projection.draftForChoice(0));
-    try std.testing.expectEqualStrings("n", projection.draftForChoice(2));
-    try std.testing.expectEqual(@as(usize, 1), projection.draftCursorForChoice(0));
-    try std.testing.expectEqual(@as(usize, 1), projection.draftCursorForChoice(2));
-    try std.testing.expect(projection.currentReview() == &review);
+    // The permission wave retired the runtime projection; the prompt keeps
+    // borrowing its owned request and decision state instead.
+    try std.testing.expect(prompt.projection() == null);
+    try std.testing.expectEqual(@as(u64, 41), prompt.request.?.id);
+    try std.testing.expectEqualStrings("edit_file note.txt", prompt.request.?.label);
+    try std.testing.expectEqual(@as(u8, 2), prompt.decision.choice_index);
+    try std.testing.expectEqual(@as(?u8, 2), prompt.amendmentChoice());
+    try std.testing.expect(prompt.can_amend_selected_choice());
+    try std.testing.expectEqualStrings("y", prompt.draftForChoice(0));
+    try std.testing.expectEqualStrings("n", prompt.draftForChoice(2));
+    try std.testing.expectEqual(@as(usize, 1), prompt.draftCursorForChoice(0));
+    try std.testing.expectEqual(@as(usize, 1), prompt.draftCursorForChoice(2));
+    try std.testing.expect(prompt.currentReview() == &review);
 }
 
 test "command approval ignores absent file review" {

@@ -249,8 +249,6 @@ test "selection deletion wins and picker policy respects empty boundaries" {
         alloc,
         "provider/model",
         0,
-        false,
-        false,
         .effort,
     );
     _ = fixture.edit.beginSelection(2);

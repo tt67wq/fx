@@ -1502,6 +1502,23 @@ fn surfaceTestContext(input: *InputRuntime) RenderContext {
     };
 }
 
+// The permission wave made ApprovalPrompt.projection() constantly null at
+// runtime. These sizing tests still cover the surface functions the PGSO
+// approval-review benchmark compiles against, so they build the projection
+// from the prompt the way the retired runtime did.
+fn testProjection(prompt: *const ApprovalPrompt) approval_prompt.Projection {
+    return .{
+        .request = prompt.request.?.view(),
+        .choice_index = prompt.decision.choice_index,
+        .amendment_choice = prompt.decision.amendmentChoice(),
+        .allow_draft = prompt.decision.draftForChoice(0),
+        .allow_draft_cursor = prompt.decision.draftCursorForChoice(0),
+        .deny_draft = prompt.decision.draftForChoice(2),
+        .deny_draft_cursor = prompt.decision.draftCursorForChoice(2),
+        .review = prompt.currentReview(),
+    };
+}
+
 test "surface footer frame snapshots manual compaction blink with an inactive stream" {
     const alloc = std.testing.allocator;
     var input = InputRuntime{};
@@ -2674,7 +2691,7 @@ test "command approval footer sizing paths use the complete command" {
     var measured = try measureSurfaceFooter(
         alloc,
         &shell,
-        prompt.projection(),
+        testProjection(&prompt),
         ctx,
     );
     defer measured.deinit(alloc);
@@ -2688,7 +2705,7 @@ test "command approval footer sizing paths use the complete command" {
         alloc,
         &shell,
         &force_redraw,
-        prompt.projection(),
+        testProjection(&prompt),
         ctx,
         currentSurfaceFooterTranscriptState(&shell),
     );
@@ -2710,7 +2727,7 @@ test "command approval footer sizing paths use the complete command" {
         &shell,
         &metrics,
         &force_redraw,
-        prompt.projection(),
+        testProjection(&prompt),
         ctx,
         .{ .precomputed = true },
         FrameInvalidationSet.empty(),
@@ -3041,7 +3058,7 @@ test "file approval reservation-only sizing matches measured subagent view" {
     var measured = try measureSurfaceFooter(
         alloc,
         &shell,
-        prompt.projection(),
+        testProjection(&prompt),
         ctx,
     );
     defer measured.deinit(alloc);
@@ -3050,7 +3067,7 @@ test "file approval reservation-only sizing matches measured subagent view" {
         alloc,
         &shell,
         &force_redraw,
-        prompt.projection(),
+        testProjection(&prompt),
         ctx,
         currentSurfaceFooterTranscriptState(&shell),
     );
@@ -3109,7 +3126,7 @@ test "file approval preparation over active subagent view keeps a valid footer i
         &shell,
         &metrics,
         &force_redraw,
-        prompt.projection(),
+        testProjection(&prompt),
         ctx,
         .{ .precomputed = true },
         FrameInvalidationSet.empty(),

@@ -1316,6 +1316,7 @@ const picker_test_slash_specs = [_]command_specs.SlashSpec{
     .{ .kind = .help, .command = "/help", .help_entry = "/help", .completion_description = "show available slash commands", .presentation_category = .general },
     .{ .kind = .clear_screen, .command = "/clear", .help_entry = "/clear", .completion_description = "clear the terminal transcript", .presentation_category = .general },
     .{ .kind = .model, .command = "/model", .help_entry = "/model <id-or-query>", .completion_description = "choose what model and reasoning effort to use", .presentation_category = .model, .has_args = true },
+    .{ .kind = .skills, .command = "/skills", .help_entry = "/skills [list|add|install|show|create|remove|path] [name|url|path] ($ opens skill search)", .completion_description = "browse and manage skills", .presentation_category = .extensions, .has_args = true, .accepts_payload = true },
     .{ .kind = .statusline, .command = "/statusline", .help_entry = "/statusline [on|off]", .presentation_category = .general, .has_args = true },
     .{ .kind = .credits, .command = "/credits", .aliases = &.{"/balance"}, .help_entry = "/credits (/balance)", .completion_description = "show gateway credits balance", .presentation_category = .account },
     .{ .kind = .settings, .command = "/settings", .help_entry = "/settings", .completion_description = "configure fx", .presentation_category = .general },
@@ -1401,36 +1402,38 @@ test "slash menu header reports command totals and visible range" {
 }
 
 test "slash menu rows prioritize marker label description and category by width" {
-    const wide_layout = slashMenuLayout(picker_test_slash_registry, "/m", &.{}, 0, 0, 24, 0, 0).?;
-    const column_widths = mixedSlashMenuColumnWidths(picker_test_slash_registry, "/m", &.{}, wide_layout.window, true);
+    // The MCP wave removed /mcp, the second "/m" match this test aligned
+    // against; "/s" still matches several fixture commands across categories.
+    const wide_layout = slashMenuLayout(picker_test_slash_registry, "/s", &.{}, 0, 0, 24, 0, 0).?;
+    const column_widths = mixedSlashMenuColumnWidths(picker_test_slash_registry, "/s", &.{}, wide_layout.window, true);
 
-    var wide = try composeSlashMenuOptionRow(std.testing.allocator, picker_test_slash_registry, "/m", &.{}, 0, true, column_widths, 100, true);
+    var wide = try composeSlashMenuOptionRow(std.testing.allocator, picker_test_slash_registry, "/s", &.{}, 0, true, column_widths, 100, true);
     defer wide.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.startsWith(u8, wide.items, ui_render.selected_completion_style));
     try std.testing.expect(std.mem.find(u8, wide.items, ui_render.system_notice_label_style) == null);
     try std.testing.expect(std.mem.find(u8, wide.items, "❯") == null);
-    try std.testing.expect(std.mem.find(u8, wide.items, "/model") != null);
-    try std.testing.expect(std.mem.find(u8, wide.items, "Model") != null);
+    try std.testing.expect(std.mem.find(u8, wide.items, "/skills") != null);
+    try std.testing.expect(std.mem.find(u8, wide.items, "Extensions") != null);
     try std.testing.expect(display_width.visibleWidthIgnoringAnsi(wide.items) < 100);
 
-    const description_offset = std.mem.find(u8, wide.items, "choose what model") orelse return error.TestExpectedDescription;
+    const description_offset = std.mem.find(u8, wide.items, "browse and manage skills") orelse return error.TestExpectedDescription;
     try std.testing.expectEqual(column_widths.label + 5, display_width.visibleWidthIgnoringAnsi(wide.items[0..description_offset]));
-    const model_offset = std.mem.find(u8, wide.items, "Model") orelse return error.TestExpectedMetadata;
-    const model_column = display_width.visibleWidthIgnoringAnsi(wide.items[0..model_offset]);
+    const extensions_offset = std.mem.find(u8, wide.items, "Extensions") orelse return error.TestExpectedMetadata;
+    const category_column = display_width.visibleWidthIgnoringAnsi(wide.items[0..extensions_offset]);
+    try std.testing.expectEqual(@as(usize, 99), display_width.visibleWidthIgnoringAnsi(wide.items));
 
-    var extensions = try composeSlashMenuOptionRow(std.testing.allocator, picker_test_slash_registry, "/m", &.{}, 1, false, column_widths, 100, true);
-    defer extensions.deinit(std.testing.allocator);
-    const extensions_offset = std.mem.find(u8, extensions.items, "Extensions") orelse return error.TestExpectedMetadata;
-    try std.testing.expectEqual(model_column, display_width.visibleWidthIgnoringAnsi(extensions.items[0..extensions_offset]));
-    try std.testing.expectEqual(@as(usize, 99), display_width.visibleWidthIgnoringAnsi(extensions.items));
+    var general = try composeSlashMenuOptionRow(std.testing.allocator, picker_test_slash_registry, "/s", &.{}, 1, false, column_widths, 100, true);
+    defer general.deinit(std.testing.allocator);
+    const general_offset = std.mem.find(u8, general.items, "General") orelse return error.TestExpectedMetadata;
+    try std.testing.expectEqual(category_column, display_width.visibleWidthIgnoringAnsi(general.items[0..general_offset]));
 
-    var narrow = try composeSlashMenuOptionRow(std.testing.allocator, picker_test_slash_registry, "/m", &.{}, 0, true, column_widths, 42, true);
+    var narrow = try composeSlashMenuOptionRow(std.testing.allocator, picker_test_slash_registry, "/s", &.{}, 3, false, column_widths, 30, true);
     defer narrow.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, narrow.items, "❯") == null);
-    try std.testing.expect(std.mem.find(u8, narrow.items, "/model") != null);
-    try std.testing.expect(std.mem.find(u8, narrow.items, "Model") == null);
+    try std.testing.expect(std.mem.find(u8, narrow.items, "/credits") != null);
+    try std.testing.expect(std.mem.find(u8, narrow.items, "Account") == null);
     try std.testing.expect(std.mem.find(u8, narrow.items, "…") != null);
-    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow.items) < 42);
+    try std.testing.expect(display_width.visibleWidthIgnoringAnsi(narrow.items) < 30);
     try std.testing.expect(std.mem.findScalar(u8, narrow.items, '\n') == null);
 }
 
@@ -1501,7 +1504,7 @@ test "slash completion option row aligns argument labels without command prefix"
     defer row.deinit(alloc);
 
     try std.testing.expect(std.mem.startsWith(u8, row.items, "\x1b[12G"));
-    try std.testing.expect(std.mem.find(u8, row.items, "ask") != null);
+    try std.testing.expect(std.mem.find(u8, row.items, "context") != null);
     try std.testing.expect(std.mem.find(u8, row.items, "/statusline") == null);
     try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 40);
 }
