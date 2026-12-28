@@ -1,0 +1,38 @@
+# ISSUE-82: /editor 命令——在 $EDITOR 里编辑指令草稿
+
+状态: open
+优先级: P3（长指令输入体验；现无外部编辑器路径，长 prompt 只能整段粘贴）
+来源: 2026-12-28 用户问「fx怎么打开一个external editor输入指令」，核实无此功能后用户拍板「立个 issue 吧，/editor打开$EDITOR」
+
+## 目标
+
+`/editor` 把当前 composer 草稿写进临时文件，spawn `$EDITOR`（回落 `$VISUAL`，再回落 vi）让用户编辑，保存退出后把文件内容回填 composer（不自动提交，用户回车再发）。
+
+## 已勘锚点
+
+- 命令注册四件套（AGENTS.md「Adding a Command」+ fx-cli-shape skill）：`command_specs.zig` kind 枚举 + `builtins/commands.zig` spec + `cli_surface.zig` dispatch + `app_commands.zig` 实现。参照 `copy`（command_specs.zig:61）这类无参命令。
+- 草稿整段替换现成通道：`app_input_runtime.textReplacementState().replace(alloc, text)`（skills-install replay 在用，app_commands.zig:3584 同款 fake）；读当前草稿走同一 runtime 的 edit_state。
+- 终端让位：`src/ui/shell_runtime.zig` TerminalState.enableRawMode/disableRawMode(:125) + AlternateScreenOwner(:54)。编辑器是全屏子进程，需要：退出 alt screen（若持有）→ disableRawMode → spawn 编辑器继承 stdio → 等待退出 → 恢复 raw mode/渲染模式 → 重绘。参照三个 AlternateScreenOwner 类的进出恢复清单（composer/cursor/paste/mouse/focus/keyboard 模式）。
+- spawn：`std.process.spawn(io, opts)`，编辑器命令按空格拆 argv（`$EDITOR` 可含参数如 `code -w`）；GUI 编辑器需要 `-w` 类等待 flag，文档注明。
+- 临时文件：会话 tmp 或 `$FX_HOME/tmp`，退出后删；内容含用户草稿，权限 0600。
+
+## 设计口径（实施轮细化）
+
+1. `$EDITOR` 未设且 `$VISUAL` 未设：回落 vi；spawn 失败报 notice 不崩。
+2. 编辑器非零退出：放弃回填，草稿原样保留，notice 说明。
+3. 文件内容与草稿相同：静默返回。
+4. 空文件保存：回填空草稿（用户清空即清空）。
+5. 只在 TUI 主 composer 生效；question prompt/approval 占屏时拒绝并 notice（沿 Ctrl+G 的占屏判定模式）。
+6. 回填不自动提交；undo 栈记一步（可 Ctrl+Z 回编辑前草稿，若现成 undo 通道支持）。
+7. JSON 输出面：无结构化输出需求，text notice 即可（无 snapshot 则按 skill 口径确认）。
+
+## 验收
+
+- TDD：命令解析/dispatch 单测 + 回填单测（fake 编辑器脚本写文件退出）；E2E 用 tmux + `EDITOR=脚本` 驱动一轮真编辑回填。
+- 真机：`EDITOR=vim` 手测一轮编辑回填、非零退出保留草稿、终端模式恢复无渲染残留（tmux 截屏）。
+- 新 E2E 文件则 corpus/shard 注册；`/editor` 进 help 与 cli_shape_registry。
+
+## 范围约束
+
+- 不动 composer 编辑内核；不加配置键（$EDITOR 环境变量即配置）。
+- 不动权限系统（编辑自己的草稿非敏感动作；spawn 的是用户自己指定的编辑器）。
