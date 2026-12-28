@@ -1,16 +1,16 @@
 # fx
 
-fx is a terminal coding agent. It reads your workspace, plans, edits files, runs commands, and verifies its own work, with permission checks on every sensitive action.
+fx is a terminal coding agent. It reads your workspace, plans, edits files, runs commands, and verifies its own work.
 
-This is a fork of [vercel-labs/fx](https://github.com/vercel-labs/fx). It adds a Lua 5.4 sandbox for multi-step tool work, opt-in ghost-text suggestions for your next prompt, live thinking display, and a few session controls (an absolute compaction cap, a model-side context status line, and a reply-language switch), and drops the embedding surfaces the upstream carries for external hosts. fx here runs as a terminal application only.
+This is a fork of [vercel-labs/fx](https://github.com/vercel-labs/fx). It makes a Lua 5.4 codemode sandbox the only model-facing tool shape, adds opt-in ghost-text suggestions for your next prompt, live thinking display, and a few session controls (an absolute compaction cap, a model-side context status line, and a reply-language switch), and drops the embedding surfaces the upstream carries for external hosts. fx here runs as a terminal application only, always with full access: the permission reviewers, approval prompts, and mode switching are removed, and the old flags stay accepted as no-ops.
 
-## Codemode (experimental)
+## Codemode
 
 One tool that runs Lua 5.4 scripts in a PUC Lua sandbox, so several steps land in a single model call instead of one tool call per turn:
 
-* `local r = tools.call("read_file", { path = "..." })` calls a built-in tool synchronously with a Lua table argument. Results are Lua tables or plain strings (`run_command` returns a table with `output` and `exit_code`; `read_file` returns text). With the derived surface off (the default), the sandbox sees four tools: `glob_files`, `grep_files`, `read_file`, and `run_command`; everything else is invisible. With `experimental.codemode_derived_surface` on (profile-only, default off), it also sees `write_file`, `edit_file`, `web_fetch`, `ask_user_question`, and `vision`, plus the `run_script` primitive below; `run_command` maps to the registered `shell` tool. Every nested call still passes the same permission checks as a direct call.
+* `local r = tools.call("read_file", { path = "..." })` calls a built-in tool synchronously with a Lua table argument. Results are Lua tables or plain strings (`run_command` returns a table with `output` and `exit_code`; `read_file` returns text). With the derived surface off (the default), the sandbox sees four tools: `glob_files`, `grep_files`, `read_file`, and `run_command`; everything else is invisible. With `experimental.codemode_derived_surface` on (profile-only, default off), it also sees `write_file`, `edit_file`, `web_fetch`, `ask_user_question`, and `vision`, plus the `run_script` primitive below; `run_command` maps to the registered `shell` tool.
 * `run_script` runs shell or python through an fx-picked interpreter: python code lands in an fx temp file run via the fixed `python3 <path>` argv shape, shell code runs as the command line. An optional workspace `file` is exposed to the script as `CTX_FILE`. Model text never becomes an interpreter option token; unknown fields are rejected before admission.
-* `tools.list()` returns each tool's name, description, and full parameter schema, injected from the built-in tool specs at startup. On the derived surface the listing is budgeted by `context_limits.codemode_catalog_bytes` (16KiB default): the four core tools always stay listed, then mutation tools, then the rest, and a triggered budget drops later entries with an omitted list and a hint. `searchTools(query)` searches the full surface by name, parameter, and description (optional `{ limit = N }`, default 8); `describeTool(name)` returns one full schema and suggests close names when the name is unknown.
+* `tools.list()` returns each tool's name, description, and full parameter schema, injected from the built-in tool specs at startup. On the derived surface the listing is budgeted by `context_limits.codemode_catalog_bytes` (16KiB default): the four core tools always stay listed, then mutation tools, then the rest, and a triggered budget drops later entries with an omitted list and a hint. `searchTools(query)` searches the full surface by name, parameter, and description (optional `{ limit = N }`, default 8); `describeTool(name)` returns one full schema and suggests close names when the name is unknown. An unknown name in `tools.call` raises the same did-you-mean message, and an argument rejection names the field it wanted and the fields that arrived.
 * Script output has a 1MiB capture cap; past it, text and console keep the head and tail with an omitted byte count, and the full captured output is stored and readable with `read_tool_result`. A failure body carries the same capture markers. `-- @options: {"timeout_ms": N, "max_output_tokens": N}` as the first non-empty line declares a bigger budget (timeout 1000..300000 ms; output cap of 4 bytes per token, clamped to the 1MiB capture cap).
 * A script runs on a default 30 second wall-clock budget; a nested `run_command` gets min(requested, remaining script budget), counted from its own start. On timeout the failure names the elapsed wall, the effective budget and its source (default or @options), and the `-- @options` fix.
 * You can finish with `return <value>` or emit text with `text(...)` / `print(...)`. Lua strings wrapping code should use `[==[...]==]` (bare `[[...]]` closes at the first `]]`). A script that only wraps one tool call is slower than calling the tool directly.
@@ -26,6 +26,12 @@ In interactive TUI sessions, codemode is the default and only model-facing tool 
 ```
 
 Passing `--profile` explicitly applies the chosen profile instead of the default `codemode-only` one. Non-interactive `fx ask` keeps its existing advertised tool set.
+
+Ctrl+O opens the full transcript, where each codemode call shows its script with Lua highlighting, one line per nested tool call with its arguments and duration, the script outcome with wall time, and an output preview. Calls made before a resume omit the nested lines and wall time rather than fabricating them.
+
+## Editing the draft in your editor
+
+`/editor` opens the current composer draft in an external editor (`$VISUAL`, then `$EDITOR`, then vi). Append `/editor` to a non-empty draft and submit: the token is stripped, the draft opens in the editor, and saving refills the composer without sending. Ctrl+_ undoes the refill. A bare `/editor` on an empty composer edits a new draft. A nonzero editor exit keeps the draft unchanged, and the temporary file is deleted on return.
 
 ## Next-prompt suggestions (opt-in)
 
@@ -48,17 +54,22 @@ Two profile settings and one automatic behavior added in this fork:
 * `response_language` controls the reply-language guard. With the default on, fx asks the model to answer in the language of your prompt and retries once when a reply comes back in a different language; a second mismatch fails the turn. `fx config set response_language false` accepts replies in any language.
 * Once a turn's input reaches a quarter of the compaction point, the turn's first model request carries one `[fx] context N / M tokens (P%)` status line built from the same calibration the footer reads, so the model sees the context pressure you see. The line is never saved into history and never replays into later turns; below the threshold or after a model change the turn stays silent. This behavior has no switch.
 
+`fx session slim <id>` copies the latest compaction of a long session into a smaller new session, keeping the original intact.
+
 ## Differences from upstream
 
 Removed in this fork:
 
 * The ACP embedding layer (`src/acp/`) and all JS host surfaces (`src/core/hosts/`): no editor or application embedding, no `fx acp` runner.
 * WebAssembly and Node N-API entry points (`wasm_core_main`, `wasm_term_main`, `napi_*`).
-* ChatGPT and Grok subscription sign-in. API-key providers still work.
+* ChatGPT and Grok subscription sign-in, the startup sign-in onboarding, and the `fx login` / `/login` commands. A credential-free launch enters the TUI and points at settings.json or `/provider`. API-key providers still work.
+* Permission enforcement: reviewers, approval prompts, and mode switching. fx always runs with full access; `--permission-mode`, `--ask`, `--auto`, and `--full-access` stay accepted as compatibility no-ops.
 * Checkpoint and journal session recovery.
 * MCP support: no MCP engine, host, `fx mcp` commands, model tools, or configuration.
+* The fast and ultrafast service tiers, the rtk output filter, and the QuickJS codemode engine (Lua is the only engine).
+* `ask`, `pr`, and `issue` are hidden from top-level help; `fx ask` still runs.
 
-Everything else carries over: the agent loop, sessions, permission modes, skills, the workspace indexer, subagents, and compaction.
+Everything else carries over: the agent loop, sessions, skills, the workspace indexer, subagents, and compaction.
 
 ## Build
 
@@ -79,15 +90,13 @@ Always run the freshly built `./zig-out/bin/fx` from this checkout. A bare `fx` 
 
 Run `fx` for the interactive terminal, or `fx ask "topic"` for a one-shot answer that prints its result to stdout and exits nonzero on failure. `fx status --json` reports configuration and runtime information, `fx doctor --json` runs local health checks, and `fx --help` lists every command and flag.
 
-`fx ask` uses the saved permission mode, which is `auto` unless changed. Pass `--full-access` only when you intend to turn off fx's permission checks.
-
 ## Source layout
 
 ```text
 fx/
 ├── src/
 │   ├── main.zig     entry point that wires everything together
-│   ├── core/        agent loop, sessions, config, permissions, skills
+│   ├── core/        agent loop, sessions, config, skills
 │   ├── builtins/    built-in tool specs, providers, system prompt, hooks
 │   ├── tools/       built-in tools, including the codemode sandbox
 │   ├── ui/          terminal rendering and input
