@@ -1942,7 +1942,6 @@ test "surface footer measurement reserves only the compact auth picker rows" {
         .available_sources = auth_runtime.SourceSet.initMany(&.{ .ai_gateway_api_key, .fx_login }),
         .selected_choice = .{ .source = .fx_login },
         .active_source = .fx_login,
-        .include_skip = false,
     };
 
     try expectMeasuredPickerRows(
@@ -1979,7 +1978,6 @@ test "surface footer places the cursor after the Vercel team query" {
         .available_sources = auth_runtime.SourceSet.initOne(.fx_login),
         .selected_choice = .{ .team = 0 },
         .active_source = .fx_login,
-        .include_skip = false,
         .stage = .change_team,
         .fx_login_session_available = true,
         .teams = &teams,
@@ -2020,7 +2018,6 @@ test "surface footer keeps the Vercel team query and cursor visible at minimum h
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = .fx_login,
-        .include_skip = false,
         .stage = .change_team,
         .fx_login_session_available = true,
         .team_query = "play",
@@ -2078,7 +2075,6 @@ test "surface footer keeps the selected auth source visible at minimum height" {
         .available_sources = auth_runtime.SourceSet.initMany(&.{ .ai_gateway_api_key, .fx_login }),
         .selected_choice = .{ .source = .fx_login },
         .active_source = .ai_gateway_api_key,
-        .include_skip = false,
         .stage = .switch_credential,
     };
 

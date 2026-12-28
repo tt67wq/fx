@@ -1334,7 +1334,7 @@ pub fn Bindings(comptime App: type) type {
                     .{
                         message,
                         switch (failure.source) {
-                            .fx_login => "Run /login to repair this source.",
+                            .fx_login => "Run /provider to repair this source.",
                             .vercel_oidc_token, .ai_gateway_api_key, .stored_key => "Run /provider to repair this source.",
                             .host_managed => credentials.host_managed_auth_message,
                             .configured => "Check the configured provider auth environment variable.",

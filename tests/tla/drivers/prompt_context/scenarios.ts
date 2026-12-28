@@ -184,7 +184,6 @@ export async function collectObservations(ctx: RunContext): Promise<Capture> {
     const env = testEnvironment({
       HOME: fixtureHome,
       AI_GATEWAY_API_KEY: "fake-prompt-cache-key",
-      FX_TEST_SKIP_ONBOARDING: "1",
       FX_MODEL: ctx.model,
       FX_GATEWAY_BASE_URL: gateway.baseUrl,
       FX_GATEWAY_CHAT_URL: gateway.chatUrl,
@@ -321,7 +320,6 @@ export async function collectMidSession(ctx: RunContext, events?: readonly MidSe
       const env = testEnvironment({
         HOME: fixtureHome,
         AI_GATEWAY_API_KEY: "fake-prompt-cache-key",
-        FX_TEST_SKIP_ONBOARDING: "1",
         FX_MODEL: ctx.model,
         FX_GATEWAY_BASE_URL: gateway.baseUrl,
         FX_GATEWAY_CHAT_URL: gateway.chatUrl,

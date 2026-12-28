@@ -48,7 +48,7 @@ describe.skipIf(SKIP)("tui: startup and exit", () => {
       session = await TmuxSession.create();
       await session.waitForComposer(10_000);
       await session.sendText("/help");
-      const pane = await session.waitForText("Commands 40", 5_000);
+      const pane = await session.waitForText("Commands 35", 5_000);
       expect(pane).toContain("[All]");
       expect(pane).toContain("tab category");
       expect(pane).toContain("enter open");
@@ -92,7 +92,6 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
             VERCEL_OIDC_TOKEN: undefined,
             FX_AUTO_UPGRADE: "0",
             FX_DISABLE_KEYCHAIN: "1",
-            FX_TEST_SKIP_ONBOARDING: "1",
           },
           stderrPath,
           width: 100,
@@ -146,7 +145,7 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
         );
         expect(wideHelp).toBeDefined();
         const wideDescriptionColumn = wideHelp!.indexOf("show available slash commands");
-        expect(wideDescriptionColumn).toBe(18);
+        expect(wideDescriptionColumn).toBe(17);
 
         await session.resizeWindow(60, 40);
         const narrow = await session.waitForPane(
@@ -200,7 +199,6 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
             VERCEL_OIDC_TOKEN: undefined,
             FX_AUTO_UPGRADE: "0",
             FX_DISABLE_KEYCHAIN: "1",
-            FX_TEST_SKIP_ONBOARDING: "1",
           },
           stderrPath,
           width: 100,
@@ -224,7 +222,10 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
         await session.resizeWindow(100, 30);
         await session.waitForText("detached:0123456789ab", 5_000);
 
-        await session.resizeWindow(50, 30);
+        // The missing-auth hint segment is wider than the old sign-in hint,
+        // so the workspace identity needs more columns to keep both the
+        // directory tail and the branch prefix at this size.
+        await session.resizeWindow(60, 30);
         const narrow = await session.waitForPane(
           (pane) => pane.includes("s-root") && pane.includes("detached"),
           5_000,
@@ -350,7 +351,7 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
         const priorNotice = after.slice(after.lastIndexOf("* allowlist:"), after.lastIndexOf(banner)).trimEnd();
         expect(priorNotice).toBe(lastNotice.split("\n┃")[0]?.trimEnd());
         expect(priorNotice).not.toContain("Commands 1");
-        expect(priorNotice).not.toContain("run /login ·");
+        expect(priorNotice).not.toContain("run /provider ·");
         expect(await session.capturePane()).not.toContain("* allowlist:");
         const replay = JSON.parse(execFileSync(FX_BIN, ["replay", tapePath, "--json"], { encoding: "utf8" }));
         expect(replay.frame_count).toBeGreaterThan(0);
@@ -602,7 +603,7 @@ describe.skipIf(SKIP_TMUX)("tui: fresh-session commands", () => {
         }
         expect(oldNotice.replace(/\s+/g, "")).toBe(expectedNotice?.replace(/\s+/g, ""));
         expect(oldNotice).not.toContain("Commands 1");
-        expect(oldNotice).not.toContain("run /login ·");
+        expect(oldNotice).not.toContain("run /provider ·");
         expect(session.isAlive()).toBe(true);
         await session.sendText("/allowlist");
         await session.waitForPane((pane) => pane.includes("* allowlist: effective persistent allow rules") && hasEmptyComposer(pane), 5_000);
@@ -686,7 +687,6 @@ describe.skipIf(SKIP_TMUX)("tui: standard terminal variables", () => {
             HOME: home,
             FX_AUTO_UPGRADE: "0",
             FX_DISABLE_KEYCHAIN: "1",
-            FX_TEST_SKIP_ONBOARDING: "1",
             NO_COLOR: noColor,
           },
         });
@@ -711,7 +711,7 @@ describe.skipIf(SKIP_TMUX)("tui: standard terminal variables", () => {
       // The session needs cursor movement, which a dumb terminal lacks.
       const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-e2e-dumb-term-")));
       session = await TmuxSession.create({
-        env: { HOME: home, FX_AUTO_UPGRADE: "0", FX_DISABLE_KEYCHAIN: "1", FX_TEST_SKIP_ONBOARDING: "1", TERM: "dumb" },
+        env: { HOME: home, FX_AUTO_UPGRADE: "0", FX_DISABLE_KEYCHAIN: "1", TERM: "dumb" },
         remainOnExit: true,
       });
       await session.waitForPane(() => session!.paneStatus().dead === true, TIMEOUT);
@@ -724,7 +724,7 @@ describe.skipIf(SKIP_TMUX)("tui: standard terminal variables", () => {
   );
 });
 
-describe.skipIf(SKIP_TMUX)("tui: credential onboarding", () => {
+describe.skipIf(SKIP_TMUX)("tui: credential-free startup", () => {
   test(
     "/setup opens the inline provider picker columns",
     async () => {
@@ -736,7 +736,6 @@ describe.skipIf(SKIP_TMUX)("tui: credential onboarding", () => {
           HOME: home,
           FX_AUTO_UPGRADE: "0",
           FX_DISABLE_KEYCHAIN: "1",
-          FX_TEST_SKIP_ONBOARDING: "0",
         },
       });
 
@@ -751,7 +750,7 @@ describe.skipIf(SKIP_TMUX)("tui: credential onboarding", () => {
       expect(picker).not.toContain("Credential source");
       // `/setup` is the deprecated alias of `/provider`. The full notice wraps,
       // so check the part that names the release.
-      expect(await session.captureFullScrollback()).toContain("/setup is deprecated and stops working in fx 0.0.18; use /login");
+      expect(await session.captureFullScrollback()).toContain("/setup is deprecated and stops working in fx 0.0.18; use /provider");
 
       await session.sendKeys("Enter");
       await session.waitForPane(
@@ -772,45 +771,35 @@ describe.skipIf(SKIP_TMUX)("tui: credential onboarding", () => {
   );
 
   test(
-    "startup shows credential onboarding on the first frame and Escape remains session-only",
+    "credential-free startup enters the TUI with a settings notice and no onboarding",
     async () => {
-      const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-e2e-login-onboarding-")));
-      const env = {
-        AI_GATEWAY_API_KEY: undefined,
-        VERCEL_OIDC_TOKEN: undefined,
-        HOME: home,
-        USER: "fx-e2e-login-onboarding",
-        FX_AUTO_UPGRADE: "0",
-        FX_DISABLE_KEYCHAIN: "1",
-        FX_NO_OPEN_BROWSER: "1",
-        FX_TEST_SKIP_ONBOARDING: "0",
-      };
-
-      session = await TmuxSession.create({ env });
-
-      const initial = await session.waitForText("Welcome to fx", TIMEOUT);
-      expect(initial).toContain("Sign in with Vercel");
-      expect(initial).toContain("Add an API key");
-      expect(initial).toContain("esc to set up later");
-      expect(initial).not.toContain("Change team");
-      expect(initial).not.toContain("Switch credential");
-      expect(initial).not.toContain("Skip for now");
-
-      await session.sendKeys("Escape");
-      const skipped = await session.waitForPane(
-        (pane) => !pane.includes("Welcome to fx") && !pane.includes("Sign in with Vercel"),
-        TIMEOUT,
-      );
-      expect(skipped).not.toContain("Add an API key");
-
-      await session.kill();
-      session = await TmuxSession.create({ env });
-      const restarted = await session.waitForText("Welcome to fx", TIMEOUT);
-      expect(restarted).toContain("Sign in with Vercel");
-      expect(restarted).toContain("Add an API key");
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "fx-e2e-no-onboarding-")));
+      const stderrPath = join(home, "stderr.log");
+      writeFileSync(stderrPath, "");
+      session = await TmuxSession.create({
+        env: {
+          AI_GATEWAY_API_KEY: undefined,
+          VERCEL_OIDC_TOKEN: undefined,
+          HOME: home,
+          FX_HOME: undefined,
+          FX_AUTO_UPGRADE: "0",
+          FX_DISABLE_KEYCHAIN: "1",
+          FX_NO_OPEN_BROWSER: "1",
+        },
+        stderrPath,
+      });
+      const pane = await session.waitForComposer(TIMEOUT);
+      expect(pane).not.toContain("Welcome to fx");
+      expect(pane).not.toContain("Sign in with Vercel");
+      expect(pane).not.toContain("esc to set up later");
+      const scrollback = await session.captureFullScrollback();
+      expect(scrollback).toContain("settings.json");
+      expect(scrollback).not.toContain("Welcome to fx");
+      expect(readFileSync(stderrPath, "utf8")).toBe("");
     },
-    60_000,
+    TIMEOUT,
   );
+
 });
 
 describe.skipIf(SKIP_TMUX)("tui: custom themes", () => {
@@ -841,7 +830,6 @@ describe.skipIf(SKIP_TMUX)("tui: custom themes", () => {
         VERCEL_OIDC_TOKEN: undefined,
         FX_AUTO_UPGRADE: "0",
         FX_DISABLE_KEYCHAIN: "1",
-        FX_TEST_SKIP_ONBOARDING: "1",
         FX_THEME: options.fxTheme,
         COLORFGBG: options.colorFgBg,
         COLORTERM: undefined,
@@ -881,7 +869,6 @@ describe.skipIf(SKIP_TMUX)("tui: custom themes", () => {
             VERCEL_OIDC_TOKEN: undefined,
             FX_AUTO_UPGRADE: "0",
             FX_DISABLE_KEYCHAIN: "1",
-            FX_TEST_SKIP_ONBOARDING: "1",
             FX_THEME: "e2e-accent",
             COLORFGBG: "15;0",
             COLORTERM: undefined,

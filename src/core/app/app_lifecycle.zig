@@ -189,7 +189,6 @@ pub const StartupState = struct {
     credential_load_failure: ?credentials.LoadFailure = null,
     auth_mode: credentials.AuthMode = .local,
     credential_source_preference: ?credentials.Source = null,
-    credential_onboarding_skipped: bool = false,
     stored_key_status: credentials.StoredKeyReadStatus = .not_attempted,
     fx_login_status: credentials.FxLoginReadStatus = .not_attempted,
     configured_providers: @import("../config/configured_provider.zig").Registry = .{},
@@ -867,8 +866,6 @@ pub fn bootstrapInteractiveApp(cfg: BootstrapConfig) !StartupState {
         cfg.model_override,
     );
     errdefer state.deinit(cfg.alloc);
-
-    state.credential_onboarding_skipped = cfg.auth_mode == .host_managed or credentialOnboardingDisabled();
 
     errdefer shutdownInteractiveShell(
         cfg.terminal,
@@ -1766,13 +1763,6 @@ fn hasProcessModelOverride() bool {
 fn loadStartupStatusModel(alloc: Allocator, default_model: []const u8, configured: ?[]const u8) !StartupStatusModel {
     const owned = try alloc.dupe(u8, initialModelId(default_model, configured));
     return .{ .value = owned, .owned = owned };
-}
-
-fn credentialOnboardingDisabled() bool {
-    const value = io_mod.getenv("FX_TEST_SKIP_ONBOARDING") orelse return false;
-    const trimmed = std.mem.trim(u8, value, " \t\r\n");
-    if (trimmed.len == 0) return false;
-    return !std.mem.eql(u8, trimmed, "0") and !std.ascii.eqlIgnoreCase(trimmed, "false");
 }
 
 fn soundEnvOverride() ?env_settings.SoundPreset {
@@ -2819,17 +2809,6 @@ test "loadStartupState diagnoses the retired fuzzy skill setting" {
     defer state.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 1), state.config_diagnostics.len);
     try std.testing.expectEqual(config_runtime.ConfigDiagnosticCause.retired_skill_match_fuzzy, state.config_diagnostics[0].cause);
-}
-
-test "credential onboarding can be skipped independently from Keychain" {
-    var env = try TestEnv.install(std.testing.allocator, &.{
-        .{ .key = "FX_TEST_SKIP_ONBOARDING", .value = "1" },
-        .{ .key = "FX_DISABLE_KEYCHAIN", .value = "1" },
-    });
-    defer env.deinit();
-
-    const onboarding_skipped = credentialOnboardingDisabled();
-    try std.testing.expect(onboarding_skipped);
 }
 
 test "only a Keychain-backed Gateway credential is deferred past the first frame" {

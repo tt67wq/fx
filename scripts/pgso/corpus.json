@@ -36,9 +36,6 @@
         "help"
       ],
       "cwd": ".",
-      "env_set": {
-        "FX_TEST_SKIP_ONBOARDING": "1"
-      },
       "profile_runs": 100,
       "timeout_seconds": 60,
       "requires_tmux": false
@@ -50,9 +47,6 @@
         "--version"
       ],
       "cwd": ".",
-      "env_set": {
-        "FX_TEST_SKIP_ONBOARDING": "1"
-      },
       "timeout_seconds": 60,
       "requires_tmux": false
     },
@@ -64,9 +58,6 @@
         "--json"
       ],
       "cwd": ".",
-      "env_set": {
-        "FX_TEST_SKIP_ONBOARDING": "1"
-      },
       "profile_runs": 100,
       "timeout_seconds": 60,
       "requires_tmux": false
@@ -79,9 +70,6 @@
         "--json"
       ],
       "cwd": ".",
-      "env_set": {
-        "FX_TEST_SKIP_ONBOARDING": "1"
-      },
       "timeout_seconds": 60,
       "requires_tmux": false
     },
@@ -93,9 +81,6 @@
         "--json"
       ],
       "cwd": ".",
-      "env_set": {
-        "FX_TEST_SKIP_ONBOARDING": "1"
-      },
       "profile_runs": 100,
       "timeout_seconds": 60,
       "requires_tmux": false

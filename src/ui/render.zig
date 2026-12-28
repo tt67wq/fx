@@ -448,7 +448,7 @@ pub fn buildHintLine(
 
     var end: usize = 0;
     if (!awaiting_permission and !has_api_key) {
-        appendStatusSegment(out, &end, "run /login");
+        appendStatusSegment(out, &end, "run /provider");
     }
     const status_limit = @min(@as(usize, width), out.len);
     if (leadingPermissionModeFits(status_limit, permission_label, model_label)) {
@@ -1127,7 +1127,7 @@ test "buildHintLine keeps system labels and dot separators" {
         .context_total = 1_000_000,
     }, 256, &buf);
     const expected = try std.testing.allocator.print(
-        "run /login · {s}auto{s} · opus 4.8 · low · ⚡︎ · 43k/1000k 4%",
+        "run /provider · {s}auto{s} · opus 4.8 · low · ⚡︎ · 43k/1000k 4%",
         .{ permission_auto_style, statusline_style },
     );
     defer std.testing.allocator.free(expected);

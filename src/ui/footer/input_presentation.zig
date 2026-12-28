@@ -407,7 +407,7 @@ pub fn measureRawInputGeometryPreparedWithProvider(
 }
 
 fn authPickerInteractionHint(view: auth_runtime.PickerView, width: u16) ?[]const u8 {
-    if (!view.active or view.include_skip) return null;
+    if (!view.active) return null;
 
     if (view.stage == .api_key and view.api_key_inline) {
         const key_variants = [_][]const u8{
@@ -477,7 +477,7 @@ pub fn composeHintRow(
     var hint_buf: [max_status_line_len]u8 = undefined;
     const base_hint_line = ui_render.buildHintLine(
         approval_active,
-        ctx.has_api_key or (ctx.auth_picker.active and ctx.auth_picker.include_skip),
+        ctx.has_api_key,
         ctx.model,
         ctx.permission_mode,
         ctx.fast_indicator_active,
@@ -1664,7 +1664,6 @@ test "compose hint row replaces model status with setup navigation" {
         .available_sources = .empty,
         .selected_choice = .{ .action = .connections },
         .active_source = null,
-        .include_skip = false,
     };
 
     var root = try composeHintRow(std.testing.allocator, false, ctx, 96);

@@ -48,7 +48,6 @@ function baseEnv(root: FixtureRoot, gateway: { baseUrl: string; chatUrl: string 
     FX_E2E_DISABLE_DOTENV: "1",
     FX_AUTO_UPGRADE: "0",
     FX_SOUND: "0",
-    FX_TEST_SKIP_ONBOARDING: "1",
     FX_MODEL: MAIN_MODEL,
     FX_PERMISSION_MODE: "full-access",
     FX_MAX_AGENT_STEPS: "2",

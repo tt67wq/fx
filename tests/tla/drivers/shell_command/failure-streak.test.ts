@@ -113,7 +113,7 @@ async function runTurn(turn: number, name: string, plan: PlannedStep[]): Promise
       cwd,
       stdin: "ignore", stdout: "pipe", stderr: "pipe",
       env: testEnvironment({
-        HOME: home, TMPDIR: root, AI_GATEWAY_API_KEY: "synthetic-failure-streak", FX_TEST_SKIP_ONBOARDING: "1",
+        HOME: home, TMPDIR: root, AI_GATEWAY_API_KEY: "synthetic-failure-streak",
         FX_MODEL: helpers.FAKE_GATEWAY_MODEL, FX_GATEWAY_BASE_URL: gateway.baseUrl, FX_GATEWAY_CHAT_URL: gateway.chatUrl,
         FX_TEST_GATEWAY_CHAT_URL: gateway.chatUrl, FX_TEST_GATEWAY_MODELS_URL: `${gateway.baseUrl}/coding-agent/v1/models`,
       }),

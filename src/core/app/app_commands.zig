@@ -293,7 +293,6 @@ pub fn Handlers(comptime App: type) type {
                 .fork_session = commandForkSession,
 
                 .show_help = commandShowHelp,
-                .login = commandLogin,
                 .logout = commandLogout,
                 .provider = commandProvider,
                 .setup_alias = commandSetupAlias,
@@ -480,22 +479,9 @@ pub fn Handlers(comptime App: type) type {
             try app.writeDomainNotice(.{
                 .topic = "",
                 .tone = .warning,
-                .body = "/setup " ++ command_specs.deprecated_until ++ "; use /login to sign in or add an API key, or /provider to choose a provider",
+                .body = "/setup " ++ command_specs.deprecated_until ++ "; use /provider to choose a provider and credential source",
             }, true);
             try commandProvider(ctx);
-        }
-
-        fn commandLogin(ctx: *anyopaque) !void {
-            const app: *App = @ptrCast(@alignCast(ctx));
-            if (comptime @hasDecl(App, "runLoginCommand")) {
-                try app.runLoginCommand(agents.screenAgentOf(app));
-            } else {
-                try app.writeDomainNotice(.{
-                    .topic = "auth",
-                    .tone = .@"error",
-                    .body = "login is not available in this runtime",
-                }, true);
-            }
         }
 
         fn commandLogout(ctx: *anyopaque, rest: []const u8) !void {

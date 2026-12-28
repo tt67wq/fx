@@ -714,57 +714,6 @@ fn signInPersistenceError(err: anyerror) (Allocator.Error || error{CredentialPer
     return if (err == error.OutOfMemory) error.OutOfMemory else error.CredentialPersistenceFailed;
 }
 
-pub fn runLogin(
-    alloc: Allocator,
-    transport: oauth_transport.Provider,
-    url_opener: host.UrlOpener,
-) !void {
-    var prepared = try prepareLogin(alloc, transport);
-    defer prepared.deinit(alloc);
-
-    const display_url = prepared.device.verification_uri_complete orelse prepared.device.verification_uri;
-    try writeStdout("Open ");
-    try writeStdout(display_url);
-    try writeStdout("\nCode: ");
-    try writeStdout(prepared.device.user_code);
-    try writeStdout("\n\n");
-
-    var browser_prompt = try BrowserOpenPrompt.init(display_url);
-    try browser_prompt.writeWaitingMessage();
-
-    var token = try pollForTokenWithPrompt(
-        alloc,
-        transport,
-        prepared.metadata,
-        prepared.client_id,
-        prepared.device,
-        &browser_prompt,
-        url_opener,
-    );
-    defer token.deinit(alloc);
-
-    var teams = fetchTeams(alloc, transport, token.access_token, prepared.metadata.issuer) catch std.ArrayList(Team).empty;
-    defer freeTeams(alloc, &teams);
-    const selected_team_index = try selectTeam(alloc, teams.items, null);
-    const selected_team = if (selected_team_index) |index| &teams.items[index] else null;
-
-    const now_ms = io_mod.milliTimestamp();
-    var session = try take_login_session(
-        alloc,
-        prepared.metadata.issuer,
-        prepared.client_id,
-        &token,
-        selected_team,
-        now_ms,
-    );
-    defer session.deinit(alloc);
-
-    oauth_session.saveNewSession(alloc, session) catch |err| {
-        debug_trace.logf("auth", "sign-in session save failed err={s}", .{@errorName(err)});
-        return signInPersistenceError(err);
-    };
-}
-
 fn take_login_session(
     alloc: Allocator,
     issuer_url: []const u8,
@@ -944,20 +893,6 @@ pub fn revokeLoggedOutSession(
     try access_result;
 }
 
-fn pollForTokenWithPrompt(
-    alloc: Allocator,
-    transport: oauth_transport.Provider,
-    metadata: oauth.Metadata,
-    client_id: []const u8,
-    device: oauth.DeviceAuthorization,
-    prompt: *BrowserOpenPrompt,
-    url_opener: host.UrlOpener,
-) !oauth.TokenSet {
-    return pollForTokenWithDeps(alloc, transport, metadata, client_id, device, prompt, .{
-        .url_opener = url_opener,
-    });
-}
-
 pub const LoginPollDeps = struct {
     ctx: ?*anyopaque = null,
     now_ms: *const fn (?*anyopaque) i64 = realNowMs,
@@ -1125,14 +1060,6 @@ const BrowserOpenPrompt = struct {
     url: []const u8,
     enabled: bool = false,
     opened: bool = false,
-
-    fn init(url: []const u8) !BrowserOpenPrompt {
-        const stdin_is_tty = try std.Io.File.stdin().isTty(io_mod.getIo());
-        return .{
-            .url = url,
-            .enabled = browserOpenEnabled(io_mod.getenv("FX_NO_OPEN_BROWSER") != null, stdin_is_tty, host.current()),
-        };
-    }
 
     fn writeWaitingMessage(self: BrowserOpenPrompt) !void {
         if (self.enabled) {

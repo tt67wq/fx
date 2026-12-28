@@ -883,7 +883,6 @@ def _measurement_environment(home: pathlib.Path) -> dict[str, str]:
         {
             "FX_AUTO_UPGRADE": "0",
             "FX_DISABLE_KEYCHAIN": "1",
-            "FX_TEST_SKIP_ONBOARDING": "1",
             "FX_SOUND": "0",
             "HOME": str(home),
         }

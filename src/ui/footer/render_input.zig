@@ -424,7 +424,6 @@ pub const RenderContext = struct {
         .available_sources = .empty,
         .selected_choice = null,
         .active_source = null,
-        .include_skip = false,
     },
     skills_menu: SkillsMenuProjection = .{},
     help_menu: HelpMenuProjection = .{},

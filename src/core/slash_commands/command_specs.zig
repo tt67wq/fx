@@ -12,7 +12,6 @@ pub const TopLevelKind = enum {
     ask,
     pr,
     issue,
-    login,
     logout,
     setup,
     status,
@@ -45,7 +44,6 @@ pub const SlashKind = enum {
     rename_session,
     fork_session,
     help,
-    login,
     logout,
     provider,
     status,
@@ -1661,15 +1659,13 @@ test "rendered top-level help is a complete CLI navigation page" {
     try std.testing.expect(std.mem.find(u8, text, "Draft or publish a pull request") == null);
     try std.testing.expect(std.mem.find(u8, text, "credits|balance") != null);
     try std.testing.expect(std.mem.find(u8, text, "upgrade|update") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Sign in to a model provider") != null);
     try std.testing.expect(std.mem.find(u8, text, "Sign out of a model provider") != null);
     try std.testing.expect(std.mem.find(u8, text, "Choose the active model provider") != null);
-    // `fx setup` is deprecated and hidden; `fx login --api-key` replaces it.
+    // `fx setup` is deprecated and hidden; `/provider` replaces it.
     try std.testing.expect(std.mem.find(u8, text, "Configure a Vercel AI Gateway API key") == null);
-    try std.testing.expect(std.mem.find(u8, text, "login [vercel] [--api-key]") != null);
+    try std.testing.expect(std.mem.find(u8, text, "login [vercel] [--api-key]") == null);
     try std.testing.expect(std.mem.find(u8, text, "Choose a Vercel AI Gateway team") != null);
     try std.testing.expect(std.mem.find(u8, text, "Show Vercel AI Gateway credits") != null);
-    try std.testing.expect(std.mem.find(u8, text, "Sign in to Vercel or a selected provider") == null);
     try std.testing.expect(std.mem.find(u8, text, "Flags:") != null);
     try std.testing.expect(std.mem.find(u8, text, "--context-limit <spec>") != null);
     try std.testing.expect(std.mem.find(u8, text, "Set name=bytes|off; repeatable") != null);
@@ -1703,11 +1699,11 @@ test "rendered top-level help is a complete CLI navigation page" {
 }
 
 test "top-level help summary overrides do not change command-specific help" {
-    const login = try renderTopLevelCommandHelp(std.testing.allocator, testTopLevelRegistry(), .login);
-    defer std.testing.allocator.free(login);
+    const logout = try renderTopLevelCommandHelp(std.testing.allocator, testTopLevelRegistry(), .logout);
+    defer std.testing.allocator.free(logout);
 
-    try std.testing.expect(std.mem.find(u8, login, "Sign in to Vercel or a selected provider") != null);
-    try std.testing.expect(std.mem.find(u8, login, "Sign in to a model provider") == null);
+    try std.testing.expect(std.mem.find(u8, logout, "Sign out of Vercel or a selected provider session") != null);
+    try std.testing.expect(std.mem.find(u8, logout, "Sign out of a model provider") == null);
 }
 
 test "terminal top-level help adds styling without changing visible content" {
@@ -1871,7 +1867,7 @@ test "top-level slash completion metadata is complete" {
 test "help catalog groups visible commands and searches all command metadata" {
     const registry = testSlashRegistry();
 
-    try std.testing.expectEqual(@as(usize, 39), helpCatalogCount(registry, ""));
+    try std.testing.expectEqual(@as(usize, 35), helpCatalogCount(registry, ""));
     try std.testing.expectEqualStrings("/help", helpCatalogSpecAt(registry, "", 0).?.command);
     try std.testing.expectEqual(@as(usize, 5), helpCatalogCategoryCount(registry, "", .general));
     try std.testing.expectEqual(@as(usize, 3), helpCatalogCount(registry, "appearance"));
@@ -1990,8 +1986,8 @@ test "a deprecated command warns with its replacement and a current one does not
     const alloc = std.testing.allocator;
     const warning = (try deprecationWarning(alloc, testTopLevelRegistry(), .setup)).?;
     defer alloc.free(warning);
-    try std.testing.expectEqualStrings("fx setup is deprecated and stops working in fx 0.0.18; use fx login vercel --api-key\n", warning);
-    try std.testing.expect((try deprecationWarning(alloc, testTopLevelRegistry(), .login)) == null);
+    try std.testing.expectEqualStrings("fx setup is deprecated and stops working in fx 0.0.18; use /provider in an fx session\n", warning);
+    try std.testing.expect((try deprecationWarning(alloc, testTopLevelRegistry(), .logout)) == null);
 }
 
 test "top-level help index covers visible commands once" {

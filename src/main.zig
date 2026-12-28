@@ -1168,10 +1168,6 @@ const App = struct {
         try AuthAppRuntime.beginRecoverySignIn(self, agent);
     }
 
-    pub fn runLoginCommand(self: *App, agent: *agents.Agent) !void {
-        try AuthAppRuntime.runLoginCommand(self, agent);
-    }
-
     pub fn runLogoutCommand(self: *App, target: []const u8) !void {
         try AuthAppRuntime.runLogoutCommand(self, target);
     }

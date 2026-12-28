@@ -314,7 +314,7 @@ UserCancels ==
     /\ UNCHANGED <<attempt, sameFail, lastSendWaited, savedClean, seenDeaths,
                    deaths, cleanExit, net, gateway, needUser, faults, alive>>
 
-\* `user_continue`: Enter or a successful /login after fixing what was asked.
+\* `user_continue`: Enter or a successful sign-in after fixing what was asked.
 \* Only answering the crash-loop question starts the death count over
 \* (recovery.zig onUserContinue): a sign-in says nothing about crashes. Two
 \* counted deaths while waiting for the user mean the crash-loop question.

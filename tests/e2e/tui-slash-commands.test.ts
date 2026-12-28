@@ -78,7 +78,6 @@ async function launchNoKeyAndWait(record = false): Promise<{
       FX_AUTO_UPGRADE: "0",
       FX_DISABLE_KEYCHAIN: "1",
       FX_PERMISSION_MODE: undefined,
-      FX_TEST_SKIP_ONBOARDING: "1",
       VERCEL_OIDC_TOKEN: undefined,
     },
   });

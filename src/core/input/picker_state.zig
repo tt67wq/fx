@@ -48,14 +48,13 @@ const InlinePickerSuppression = union(enum) {
 /// The composer text that opens the effort column for the current model.
 pub const effort_prefix = "/effort ";
 
-/// `/login` and `/setup` are aliases of `/provider`: all open the same
+/// `/setup` is a deprecated alias of `/provider`: both open the same
 /// columnar picker. Typed text keeps whichever spelling the user wrote;
 /// executing the bare command reseeds the composer with the canonical
 /// `/provider ` prefix.
 pub const provider_prefix = "/provider ";
-pub const login_prefix = "/login ";
 const setup_prefix = "/setup ";
-pub const provider_picker_prefixes = [_][]const u8{ provider_prefix, login_prefix, setup_prefix };
+pub const provider_picker_prefixes = [_][]const u8{ provider_prefix, setup_prefix };
 
 /// The command a model picker query belongs to. `/effort ` opens the effort
 /// column of `/model` on its own, for the current model.
@@ -70,7 +69,7 @@ pub const ModelPickerQuery = struct {
 
 pub const ProviderPickerQuery = struct {
     stage: ProviderPickerStage,
-    /// The `/provider ` or `/login ` the user typed, kept verbatim so rewriting
+    /// The `/provider ` or `/setup ` the user typed, kept verbatim so rewriting
     /// the composer does not swap one alias for the other.
     prefix: []const u8,
     query: []const u8,

@@ -664,7 +664,6 @@ const ApiKeySaveRuntime = struct {
 
 pub const InventoryRefreshDestination = enum {
     auth_picker,
-    provider_picker_login,
     provider_picker_command,
 };
 
@@ -1365,7 +1364,6 @@ pub const PickerView = struct {
     selected_choice: ?Choice,
     active_source: ?credentials.Source,
     active_provider: model_provider.ProviderId = .gateway,
-    include_skip: bool,
     stage: PickerStage = .root,
     fx_login_session_available: bool = false,
     /// A team list is loading in the background for a picker.
@@ -1384,10 +1382,7 @@ pub const PickerView = struct {
 
     pub fn choiceCount(self: PickerView) usize {
         return switch (self.stage) {
-            .root => if (self.include_skip)
-                connectionChoiceCount()
-            else
-                4,
+            .root => 4,
             .connections => connectionChoiceCount(),
             .provider => 1,
             .sign_in, .api_key => 0,
@@ -1398,7 +1393,7 @@ pub const PickerView = struct {
 
     pub fn choiceAt(self: PickerView, index: usize) ?Choice {
         return switch (self.stage) {
-            .root => if (self.include_skip) connectionChoiceAt(index) else switch (index) {
+            .root => switch (index) {
                 0 => .{ .action = .connections },
                 1 => .{ .action = .switch_provider },
                 2 => .{ .action = .change_team },
@@ -1442,7 +1437,7 @@ pub const PickerView = struct {
             .action => |action| switch (action) {
                 .connections => "Connections",
                 .login => "Sign in with Vercel",
-                .setup => if (self.include_skip) "Add an API key" else "API key",
+                .setup => "API key",
                 .change_team => "Change team",
                 .switch_credential => "Switch credential",
                 .switch_provider => "Switch provider",
@@ -1587,13 +1582,13 @@ pub const StatusSnapshot = struct {
             },
             .fx_login => switch (surface) {
                 .cli => if (self.fx_login_status == .unavailable)
-                    "The saved fx login could not be loaded. Run fx login to repair this source; no other credential was selected."
+                    "The saved fx login could not be loaded. Check credential storage and settings.json; no other credential was selected."
                 else
-                    "fx login is selected but unavailable. Run fx login to reconnect; no other credential was selected.",
+                    "fx login is selected but unavailable. Check settings.json and the saved session; no other credential was selected.",
                 .interactive => if (self.fx_login_status == .unavailable)
-                    "The saved fx login could not be loaded. Run /login to repair this source; no other credential was selected."
+                    "The saved fx login could not be loaded. Run /provider to choose an available credential; no other credential was selected."
                 else
-                    "fx login is selected but unavailable. Run /login to reconnect; no other credential was selected.",
+                    "fx login is selected but unavailable. Run /provider to choose an available credential; no other credential was selected.",
             },
             .host_managed => automatic_help,
             .configured => "The configured provider credential is unavailable. Check its auth environment variable in settings.json; no other provider was selected.",
@@ -1689,7 +1684,6 @@ pub const View = struct {
     refreshable: bool,
     stored_key_status: credentials.StoredKeyReadStatus,
     fx_login_status: credentials.FxLoginReadStatus,
-    onboarding_skipped: bool,
 
     pub fn activeSourceLabel(self: View) []const u8 {
         return sourceLabelOrMissing(self.active_source);
@@ -1734,10 +1728,8 @@ pub const Runtime = struct {
     unavailable_sources: SourceSet = .empty,
     stored_key_status: credentials.StoredKeyReadStatus = .not_attempted,
     fx_login_status: credentials.FxLoginReadStatus = .not_attempted,
-    onboarding_skipped: bool = false,
     picker_active: bool = false,
     picker_selection: ?Choice = null,
-    picker_include_skip: bool = false,
     picker_stage: PickerStage = .root,
     provider_picker_active: model_provider.ProviderId = .gateway,
     fx_login_session_available: bool = false,
@@ -1803,7 +1795,7 @@ pub const Runtime = struct {
         auth_mode: credentials.AuthMode,
     ) void {
         comptime {
-            if (@typeInfo(Self).@"struct".field_names.len != 33) {
+            if (@typeInfo(Self).@"struct".field_names.len != 31) {
                 @compileError("update Runtime.initInto for the changed field set");
             }
         }
@@ -1818,10 +1810,8 @@ pub const Runtime = struct {
         storage.unavailable_sources = .empty;
         storage.stored_key_status = .not_attempted;
         storage.fx_login_status = .not_attempted;
-        storage.onboarding_skipped = false;
         storage.picker_active = false;
         storage.picker_selection = null;
-        storage.picker_include_skip = false;
         storage.picker_stage = .root;
         storage.provider_picker_active = .gateway;
         storage.fx_login_session_available = false;
@@ -2053,7 +2043,6 @@ pub const Runtime = struct {
             .refreshable = if (active_source) |source| credentials.sourceRefreshable(source) else false,
             .stored_key_status = self.stored_key_status,
             .fx_login_status = self.fx_login_status,
-            .onboarding_skipped = self.onboarding_skipped,
         };
     }
 
@@ -2062,11 +2051,9 @@ pub const Runtime = struct {
         stored_key_status: credentials.StoredKeyReadStatus,
         fx_login_status: credentials.FxLoginReadStatus,
         load_failure: ?credentials.LoadFailure,
-        onboarding_skipped: bool,
     ) void {
         self.stored_key_status = stored_key_status;
         self.fx_login_status = fx_login_status;
-        self.onboarding_skipped = onboarding_skipped;
         if (self.auth_mode == .local and self.selected_credential == null) {
             self.credential_failure = if (load_failure) |failure| .{
                 .failure = classifyCredentialFailure(failure.source, failure.err),
@@ -2104,10 +2091,6 @@ pub const Runtime = struct {
         const task = self.provider_preparation orelse return;
         self.provider_preparation = null;
         task.deinit();
-    }
-
-    pub fn skipOnboarding(self: *Self) void {
-        self.onboarding_skipped = true;
     }
 
     pub fn refreshSourceInventory(self: *Self, alloc: Allocator) !void {
@@ -2231,19 +2214,10 @@ pub const Runtime = struct {
         active_provider: model_provider.ProviderId,
     ) void {
         self.provider_picker_active = active_provider;
-        self.openPickerWithSkip(alloc, false);
-    }
-
-    pub fn openOnboardingPicker(self: *Self, alloc: Allocator) void {
-        self.openPickerWithSkip(alloc, true);
-    }
-
-    fn openPickerWithSkip(self: *Self, alloc: Allocator, include_skip: bool) void {
         self.exitSignInStage(alloc);
         self.exitApiKeyStage(alloc, .screen_replacement);
         self.clearTeamSelection(alloc);
         self.picker_active = true;
-        self.picker_include_skip = include_skip;
         self.picker_stage = .root;
         self.picker_selection = self.pickerView().choiceAt(0);
     }
@@ -2256,7 +2230,6 @@ pub const Runtime = struct {
             .selected_choice = self.picker_selection,
             .active_source = self.credentialSource(),
             .active_provider = self.provider_picker_active,
-            .include_skip = self.picker_include_skip,
             .stage = self.picker_stage,
             .fx_login_session_available = self.fx_login_session_available,
             .team_list_loading = self.team_list_task != null,
@@ -2316,7 +2289,6 @@ pub const Runtime = struct {
         self.exitApiKeyStage(alloc, .screen_replacement);
         self.clearTeamSelection(alloc);
         self.team_selection = selection.take();
-        self.picker_include_skip = false;
         self.picker_stage = .change_team;
         self.picker_selection = self.currentTeamChoice() orelse self.pickerView().choiceAt(0);
     }
@@ -2339,7 +2311,6 @@ pub const Runtime = struct {
         self.exitApiKeyStage(alloc, .screen_replacement);
         self.clearTeamSelection(alloc);
         self.picker_active = true;
-        self.picker_include_skip = false;
         self.picker_stage = .provider;
         self.provider_picker_active = active_provider;
         self.picker_selection = .{ .provider = active_provider };
@@ -2527,9 +2498,9 @@ pub const Runtime = struct {
         const returns_to_root = self.api_key_returns_to_root;
         self.exitApiKeyStage(alloc, .saved);
         self.picker_active = returns_to_root;
-        if (!returns_to_root or self.picker_include_skip) {
+        if (!returns_to_root) {
             self.picker_stage = .root;
-            self.picker_selection = if (returns_to_root) .{ .action = .setup } else null;
+            self.picker_selection = null;
         } else {
             self.picker_stage = .connections;
             self.picker_selection = .{ .action = .setup };
@@ -2588,12 +2559,10 @@ pub const Runtime = struct {
                 self.picker_selection = null;
                 return true;
             }
-            if (!self.picker_include_skip) {
-                self.clearTeamSelection(alloc);
-                self.picker_stage = .connections;
-                self.picker_selection = .{ .action = .login };
-                return true;
-            }
+            self.clearTeamSelection(alloc);
+            self.picker_stage = .connections;
+            self.picker_selection = .{ .action = .login };
+            return true;
         }
 
         if (stage == .api_key) {
@@ -2605,12 +2574,10 @@ pub const Runtime = struct {
                 self.picker_selection = null;
                 return true;
             }
-            if (!self.picker_include_skip) {
-                self.clearTeamSelection(alloc);
-                self.picker_stage = .connections;
-                self.picker_selection = .{ .action = .setup };
-                return true;
-            }
+            self.clearTeamSelection(alloc);
+            self.picker_stage = .connections;
+            self.picker_selection = .{ .action = .setup };
+            return true;
         }
 
         self.clearTeamSelection(alloc);
@@ -2881,9 +2848,9 @@ pub const Runtime = struct {
         return true;
     }
 
-    /// Probing every source loads the Keychain framework, and the launch only
-    /// needs the inventory for onboarding, so an active credential lets the
-    /// probe wait until after the first frame.
+    /// Probing every source loads the Keychain framework, and an active
+    /// credential needs no startup probe, so it waits until after the first
+    /// frame.
     pub fn deferStartupSourceInventory(self: *Self) void {
         self.startup_inventory_deferred = true;
     }
@@ -2949,7 +2916,6 @@ pub const Runtime = struct {
             }
             self.source_inventory.remove(source);
         }
-        self.onboarding_skipped = false;
         return previous != null;
     }
 
@@ -2985,7 +2951,6 @@ pub const Runtime = struct {
             self.source_inventory.remove(source);
         }
 
-        self.onboarding_skipped = false;
         return true;
     }
 
@@ -3612,14 +3577,13 @@ test "auth runtime view preserves missing and loaded states" {
     var runtime: Runtime = .{};
     defer runtime.deinit(alloc);
 
-    runtime.recordStartupStatus(.unavailable, .unavailable, null, true);
+    runtime.recordStartupStatus(.unavailable, .unavailable, null);
     const missing = runtime.view();
     try std.testing.expect(missing.active_source == null);
     try std.testing.expect(missing.selected_team == null);
     try std.testing.expect(!missing.refreshable);
     try std.testing.expectEqual(credentials.StoredKeyReadStatus.unavailable, missing.stored_key_status);
     try std.testing.expectEqual(credentials.FxLoginReadStatus.unavailable, missing.fx_login_status);
-    try std.testing.expect(missing.onboarding_skipped);
     try std.testing.expectEqual(GatewayTeamStatus.unknown, missing.gatewayTeamStatus());
     try std.testing.expectEqual(@as(usize, 0), missing.available_inactive_sources.count());
 
@@ -3693,7 +3657,6 @@ test "startup credential failures reach only the matching provider status" {
             if (source == .stored_key) .unavailable else .not_attempted,
             if (source == .fx_login) .unavailable else .not_attempted,
             .{ .source = source, .err = error.CredentialStorageUnavailable },
-            true,
         );
 
         try std.testing.expect(runtime.credentialSource() == null);
@@ -3721,7 +3684,6 @@ test "startup credential failures clear after source removal or credential adopt
             if (source == .stored_key) .unavailable else .not_attempted,
             if (source == .fx_login) .unavailable else .not_attempted,
             .{ .source = source, .err = error.CredentialStorageUnavailable },
-            true,
         );
         runtime.applySourceInventory(.{ .available = SourceSet.initOne(source) });
         try std.testing.expect(runtime.credential_failure != null);
@@ -3735,7 +3697,7 @@ test "startup credential failures clear after source removal or credential adopt
         runtime.recordStartupStatus(.not_attempted, .not_attempted, .{
             .source = source,
             .err = error.CredentialStorageUnavailable,
-        }, true);
+        });
         var credential = try makeTestCredential(alloc, "replacement-token", .ai_gateway_api_key, null, null);
         defer credential.deinit(alloc);
         _ = runtime.adoptCredential(alloc, &credential);
@@ -3756,7 +3718,7 @@ test "startup status and inventory preserve selected and host-managed failure se
     runtime.recordStartupStatus(.not_attempted, .not_attempted, .{
         .source = .stored_key,
         .err = error.InvalidAuthSession,
-    }, true);
+    });
     runtime.applySourceInventory(.{});
     try std.testing.expectEqual(failure, runtime.credentialFailure().?);
     try std.testing.expectEqual(credentials.CatalogPublicOnlyReason.credential_refresh_failed, runtime.modelCatalogAccess().publicOnlyReason().?);
@@ -3766,7 +3728,7 @@ test "startup status and inventory preserve selected and host-managed failure se
     hosted.recordStartupStatus(.unavailable, .unavailable, .{
         .source = .stored_key,
         .err = error.InvalidAuthSession,
-    }, true);
+    });
     try std.testing.expect(hosted.credential_failure == null);
     try std.testing.expectEqual(credentials.CatalogAccess.host_managed, hosted.modelCatalogAccess());
     try std.testing.expect(hosted.statusSnapshotAt(100, model_provider.parse("local").?, null).missingHelp(.interactive) == null);
@@ -3780,7 +3742,7 @@ test "credential inventory retains startup failure while storage is unavailable"
     runtime.recordStartupStatus(.unavailable, .not_attempted, .{
         .source = .stored_key,
         .err = error.StoredKeyUnreadable,
-    }, true);
+    });
 
     try runtime.refreshSourceInventory(alloc);
 
@@ -3798,7 +3760,7 @@ test "confirmed source removal clears stale store status after adoption and logo
     runtime.recordStartupStatus(.unavailable, .not_attempted, .{
         .source = .stored_key,
         .err = error.StoredKeyUnreadable,
-    }, true);
+    });
     var login = try makeTestCredential(alloc, "login-token", .fx_login, "team_1", null);
     defer login.deinit(alloc);
     _ = runtime.adoptCredential(alloc, &login);
@@ -3923,10 +3885,10 @@ test "auth status keeps an unavailable explicit fx login distinct from automatic
             .fx_login_status = read_status,
         };
         const help = status.missingHelp(.cli).?;
-        try std.testing.expect(std.mem.find(u8, help, "Run fx login") != null);
+        try std.testing.expect(std.mem.find(u8, help, "settings.json") != null);
         try std.testing.expect(std.mem.find(u8, help, "no other credential was selected") != null);
         const interactive = status.missingHelp(.interactive).?;
-        try std.testing.expect(std.mem.find(u8, interactive, "Run /login") != null);
+        try std.testing.expect(std.mem.find(u8, interactive, "/provider") != null);
         try std.testing.expect(std.mem.find(u8, interactive, "no other credential was selected") != null);
     }
 }
@@ -4092,14 +4054,6 @@ test "auth inventory worker publishes one current action and preserves state on 
         .ready => return error.ExpectedInventoryFailure,
     }
     try std.testing.expectEqual(preserved, runtime.source_inventory);
-}
-
-test "auth runtime owns onboarding skip state" {
-    var runtime: Runtime = .{};
-
-    try std.testing.expect(!runtime.view().onboarding_skipped);
-    runtime.skipOnboarding();
-    try std.testing.expect(runtime.view().onboarding_skipped);
 }
 
 test "auth runtime pins every supported credential source to the session" {
@@ -4279,7 +4233,6 @@ test "logout replaces an active fx login with the next available source" {
     const alloc = std.testing.allocator;
     var runtime: Runtime = .{};
     defer runtime.deinit(alloc);
-    runtime.skipOnboarding();
 
     var active = try makeTestCredential(alloc, "fx-token", .fx_login, null, null);
     defer active.deinit(alloc);
@@ -4299,7 +4252,6 @@ test "logout replaces an active fx login with the next available source" {
     try std.testing.expectEqualStrings("ai_gateway_api_key", runtime.apiKey().?);
     try std.testing.expect(!runtime.source_inventory.contains(.fx_login));
     try std.testing.expect(runtime.source_inventory.contains(.stored_key));
-    try std.testing.expect(runtime.view().onboarding_skipped);
 }
 
 test "logout preserves an active non-login credential" {
@@ -4326,11 +4278,10 @@ test "logout preserves an active non-login credential" {
     try std.testing.expectEqual(@as(usize, 0), fixture.load_count);
 }
 
-test "logout clears the active login and re-enables auth selection when no source remains" {
+test "logout clears the active login when no source remains" {
     const alloc = std.testing.allocator;
     var runtime: Runtime = .{};
     defer runtime.deinit(alloc);
-    runtime.skipOnboarding();
 
     var active = try makeTestCredential(alloc, "fx-token", .fx_login, null, null);
     defer active.deinit(alloc);
@@ -4346,7 +4297,6 @@ test "logout clears the active login and re-enables auth selection when no sourc
 
     try std.testing.expect(runtime.credentialSource() == null);
     try std.testing.expectEqual(@as(usize, 0), runtime.source_inventory.count());
-    try std.testing.expect(!runtime.view().onboarding_skipped);
 }
 
 test "logout reconciliation adopts a newer concurrent fx login" {
@@ -4504,20 +4454,6 @@ test "auth picker without credentials exposes acquisition actions" {
     try std.testing.expectEqualStrings("missing", picker.activeSourceLabel());
 }
 
-test "auth onboarding picker exposes the setup paths" {
-    const alloc = std.testing.allocator;
-    var runtime: Runtime = .{};
-    runtime.openOnboardingPicker(alloc);
-
-    const picker = runtime.pickerView();
-    try std.testing.expect(picker.include_skip);
-    try std.testing.expectEqual(@as(usize, 2), picker.choiceCount());
-    try std.testing.expect((Choice{ .action = .login }).eql(picker.choiceAt(0).?));
-    try std.testing.expect((Choice{ .action = .setup }).eql(picker.choiceAt(1).?));
-    try std.testing.expectEqualStrings("Add an API key", picker.choiceLabel(picker.choiceAt(1).?));
-    try std.testing.expect(picker.choiceAt(2) == null);
-}
-
 test "clearing a remembered choice re-resolves even when no login was active" {
     const alloc = std.testing.allocator;
     var runtime: Runtime = .{};
@@ -4607,12 +4543,12 @@ test "change team stage owns fetched rows and releases them when popped" {
     try std.testing.expectEqual(@as(usize, 0), runtime.pickerView().teams.len);
 }
 
-test "team selection reached from onboarding returns to the setup hub" {
+test "team selection reached from the picker returns to the setup hub" {
     const alloc = std.testing.allocator;
     var runtime: Runtime = .{};
     defer runtime.deinit(alloc);
     runtime.fx_login_session_available = true;
-    runtime.openOnboardingPicker(alloc);
+    runtime.openPicker(alloc);
 
     var selection: login_flow.TeamSelection = .{};
     defer selection.deinit(alloc);
@@ -4622,7 +4558,6 @@ test "team selection reached from onboarding returns to the setup hub" {
     try std.testing.expect(runtime.popPickerStage(alloc));
     const root = runtime.pickerView();
     try std.testing.expectEqual(PickerStage.root, root.stage);
-    try std.testing.expect(!root.include_skip);
     try std.testing.expect((Choice{ .action = .change_team }).eql(root.selected_choice.?));
     try std.testing.expect(root.choiceEnabled(root.selected_choice.?));
 }
@@ -4678,7 +4613,6 @@ test "change team view marks the session team as current" {
         .available_sources = .empty,
         .selected_choice = .{ .team = 0 },
         .active_source = .stored_key,
-        .include_skip = false,
         .stage = .change_team,
         .teams = &teams,
         .current_team = "team_1",
