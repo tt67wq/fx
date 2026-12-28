@@ -1,6 +1,6 @@
 # ISSUE-81: admission 阶段抛错的嵌套调用不入 nested 账本
 
-状态: open
+状态: closed（341999a903 落地）
 优先级: P3（小修；模型 pcall 捕获后看不到该次失败记录，summary/UI 嵌套行/streak guard 三处都漏）
 来源: 2026-12-28 T-78-pack worker 归因 head-summary 测试时发现（.agents/tasks/T-78-pack/test-report.md 第 4 条附带观察），用户拍板「附带观察也立案走小修」
 
@@ -23,3 +23,11 @@
 - 既有 "canonicalization records nothing" 测试必须仍绿（边界不扩）。
 - E2E：pcall 包 read_file(missing) 的脚本 summary 出现 failure 行（可在 codemode-admission 或 codemode-output 加断言）。
 - streak 相关窄测仍绿。
+
+## 落地记录（2026-12-28）
+
+- 修法如拟：bridge.zig admission catch + recordNestedCall（与 dispatch catch 同模式），canonicalization 不入账边界未动。
+- 红测 "a nested call rejected during admission records the failure (ISSUE-81)"：修前 expected 1 found 0，修后绿；canonicalization records nothing / nested outcome mapping / shell failures 全绿（45/45）。
+- E2E 新增 "a pcall-caught missing read still records the nested failure (ISSUE-81)"：pcall 捕获后 summary 仍含 read_file: failure 行；全文件 33/0 EXIT=0（109.82s）。
+- 附带发现并修复：bridge.zig 的测试从未被 main.zig test 块 import（40 条既有测试一直没进 zig build test），补一行 import 后全部编入并通过。这解释了为何 worker 报告引用的 bridge 单测名此前窄跑可见但归属存疑——它们此前只在 E2E 间接覆盖。
+- fmt / check-public-surface 过；全量与 CI 留远端。
