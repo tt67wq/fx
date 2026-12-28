@@ -64,3 +64,4 @@
 
 - 2026-12-27 个人 fork 移除权限审批：运行时恒 full-access（`permission_mode`/`FX_PERMISSION_MODE`/`--ask`/`--auto` 等写什么都归一 `.yolo`，不报错兼容），删安全审查模型 provider 与 `/permissions`/`fx permissions`，TUI 不再弹黄色横幅或写 `yolo_acknowledged`；模型上下文权限提示恒为 full access。codemode 沙箱工具白名单保留；审批 UI 源码保留但不可达。红测 `3cbc3c57` -> 实现 `d9724499` -> R2 代码 `21162ac2`（reviewer R1 changes-requested 后修 5 守门恢复+TUI 横幅），`fx-perm-review` R2 approve（REVIEWED_SHA=21162ac2）。
 - [2026-12-27] 测试环境: conductor 的 run_command PATH 无 asdf shims，E2E 里裸 python3 的 shell 测试会撞 asdf「No version is set」exit 126 — 跑 E2E 需 PATH 前置 ~/.asdf/shims 且 ASDF_PYTHON_VERSION=3.15.0（setsid/daemon 系列假失败实证）
+- [2026-12-28] FX_HOME 语义：它直接命名 fx 数据目录（settings.json 放 $FX_HOME/settings.json），不是 HOME 替身；worker 隔离配置写成 $FX_HOME/.fx/settings.json 会掉 onboarding 登录屏（T-78 首次 spawn 实证）
