@@ -557,6 +557,40 @@ text("padding " .. string.rep("x", 20000))
   }
 });
 
+test("a pcall-caught missing read still records the nested failure (ISSUE-81)", async () => {
+  const root = createIsolatedRoot();
+  const script = `local ok, err = pcall(function() return tools.call("read_file", { path = "missing-81.txt" }) end)
+text("caught=" .. tostring(not ok))
+`;
+  const gateway = startGateway([
+    fakeGatewayToolCall("caught-1", "codemode", { script }),
+    fakeGatewayFinalText("CAUGHT_FINAL"),
+  ]);
+  try {
+    const result = await runFx(
+      ["ask", "--quiet", "--json", "--no-save", "run the caught test"],
+      { cwd: root.workspace, env: gatewayEnv(root, gateway), timeoutMs: TIMEOUT },
+    );
+    expect(result.code, "stderr: " + result.stderr.slice(0, 400)).toBe(0);
+    const request = JSON.parse(gateway.requests[1]!.body) as {
+      prompt?: Array<{ content?: Array<Record<string, unknown>> }>;
+    };
+    const toolResult = (request.prompt ?? [])
+      .flatMap((message) => message.content ?? [])
+      .find((part) => part.type === "tool-result" && part.toolCallId === "caught-1");
+    expect(toolResult).toBeDefined();
+    const output = toolResult!.output as { type: string; value: string };
+    expect(output.type).toBe("text");
+    expect(output.value).toContain("caught=true");
+    // The pcall hides the raise from the script, never from the ledger:
+    // the admission-stage FileNotFound must appear as a failure record.
+    expect(output.value).toContain("Nested tool calls (not undone):");
+    expect(output.value).toContain("- read_file: failure (");
+  } finally {
+    rmSync(root.workspace, { recursive: true, force: true });
+  }
+});
+
 test("run_script python runs through the configured codemode_python interpreter", async () => {
   const root = createIsolatedRoot();
   // A wrapper interpreter under a path with a space: it prints a sentinel,

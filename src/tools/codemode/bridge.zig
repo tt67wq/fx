@@ -150,13 +150,20 @@ fn call(
         .current_turn_untrusted_messages = ctx.current_turn_messages,
     };
 
-    const outcome = try tool_admission.requestPermissionOutcome(
+    // ISSUE-81: an admission-stage raise (a missing read target resolves to
+    // FileNotFound before dispatch) must reach the ledger like a dispatch
+    // raise does, so the summary, the UI nested lines, and the failure
+    // streak all see the call the script made.
+    const outcome = tool_admission.requestPermissionOutcome(
         check.admissionInput(),
         arena,
         nested_call,
         check.permission_mode,
         check.session_grants,
-    );
+    ) catch |err| {
+        state.recordNestedCall(tool.name, mapNestedOutcome(null, err), nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, null, canonical.streak_arguments_json);
+        return err;
+    };
     if (outcome.decision.isDenied() or outcome.tool_failure != null) {
         const reason = try deniedReason(arena, tool.name, outcome);
         state.recordNestedCall(tool.name, if (outcome.tool_failure != null) .failure else .denied, nestedDurationMs(started_ms, io_mod.milliTimestamp()), canonical.arguments_json, reason, canonical.streak_arguments_json);
@@ -1802,6 +1809,34 @@ test "a nested call that fails canonicalization records nothing" {
     // The sequence still advances: the call id was minted before the
     // canonicalization error, but no record exists.
     try std.testing.expectEqual(@as(usize, 1), state.call_sequence);
+}
+
+test "a nested call rejected during admission records the failure (ISSUE-81)" {
+    const allocator = std.testing.allocator;
+    var fixture = TestCodemodeRuntime{};
+    defer fixture.deinit(allocator);
+    var state = tool_runtime.CodemodeHostState{
+        .runtime = fixture.context(),
+        .script_call = .{
+            .id = "codemode-call",
+            .name = "codemode",
+            .arguments_json = "{}",
+        },
+    };
+    // The path resolves inside the fixture workspace but does not exist,
+    // so admission's target resolution raises FileNotFound before dispatch.
+    const missing_path = "/tmp/fx-issue81-missing-admission-target.txt";
+    std.Io.Dir.cwd().deleteFile(std.testing.io, missing_path) catch {};
+    const args = try allocator.print("{{\"path\":\"{s}\"}}", .{missing_path});
+    defer allocator.free(args);
+    const result = call(&state, allocator, .{ .name = "read_file" }, args);
+    try std.testing.expectError(error.FileNotFound, result);
+    // The failure must reach the ledger: summary, UI nested lines, and the
+    // failure streak all read it. A pcall in the script hides the raise but
+    // never the record.
+    try std.testing.expectEqual(@as(usize, 1), state.nestedCallCount());
+    try std.testing.expectEqual(tool_runtime.NestedCallOutcome.failure, state.nested_calls[0].outcome);
+    try std.testing.expectEqualStrings("read_file", state.nested_calls[0].name);
 }
 
 fn gatherNoopBridgeContext(_: std.mem.Allocator, _: context_contract.InitialContextInput) context_contract.ProviderError!context_contract.ProviderContext {

@@ -5215,6 +5215,7 @@ test {
     _ = @import("tools/web/http_fetch.zig");
     _ = @import("tools/filesystem/read_file.zig");
     _ = @import("tools/codemode/lua_host_tests.zig");
+    _ = @import("tools/codemode/bridge.zig");
     _ = @import("tools/codemode/lua_discovery_tests.zig");
     _ = @import("tools/session/read_tool_result.zig");
     _ = @import("tools/skills/install_skill.zig");
