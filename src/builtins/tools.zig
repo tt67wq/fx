@@ -679,7 +679,7 @@ pub const read_tool_result = ToolSpec{
 };
 
 pub const codemode_description =
-    "Lua 5.4 sandbox for multi-step work in one call. Call sync tools: local r = tools.call(\"run_command\", {command = \"...\"}) or tools.read_file({path = \"...\"}). Results are Lua tables or strings: access fields directly (run_command: r.output/.exit_code). Confirm names via searchTools, never from memory; searchTools/describeTool/text/store/load are globals, not tools.X. Pure Lua stdlib only; no Node.js or Python APIs. tools.list() may be budgeted; searchTools(query) searches all; describeTool(name) returns one full schema. Defaults: 30s wall clock, 1MiB capture cap; text/console keep head+tail plus omitted byte count; read_tool_result reads the full output. First non-empty line `-- @options: {\"timeout_ms\": N, \"max_output_tokens\": N}` raises the budget (timeout min(requested, remaining budget) from its own start). Wrap embedded code in [==[...]==]; bare [[...]] breaks at the first ]]. store(key, value)/load(key) keep JSON values across calls; failed scripts drop their writes.";
+    "Lua 5.4 sandbox for multi-step work in one call. Call sync tools: local r = tools.call(\"run_command\", {command = \"...\"}) or tools.call(\"read_file\", {path = \"...\"}). Results are Lua tables or strings: access fields directly (run_command: r.output/.exit_code). Confirm names via searchTools, never from memory; searchTools/describeTool/text/store/load are globals, not tools.X. Pure Lua stdlib only; no Node.js or Python APIs. tools.list() may be budgeted; searchTools(query) searches all; describeTool(name) returns one full schema. Defaults: 30s wall clock, 1MiB capture cap; text/console keep head+tail plus omitted byte count; read_tool_result reads the full output. First non-empty line `-- @options: {\"timeout_ms\": N, \"max_output_tokens\": N}` raises the budget (timeout min(requested, remaining budget) from its own start). Wrap embedded code in [==[...]==]; bare [[...]] breaks at the first ]]. store(key, value)/load(key) keep JSON values across calls; failed scripts drop their writes.";
 
 pub const codemode = ToolSpec{
     .name = "codemode",
@@ -1727,4 +1727,24 @@ test "codemode tool is invisible while the gate is off and advertised when on" {
     // Gating on changes nothing else: every base tool keeps its slot.
     try std.testing.expectEqual(base.order.len + 1, gated.order.len);
     try std.testing.expectEqual(base.registry.tools.len + 1, gated.registry.tools.len);
+}
+
+test "codemode description names only tools.call and tools.list on the tools table" {
+    // ISSUE-83: the description taught `tools.read_file({path = "..."})`,
+    // which the Lua host never registers; the sandbox face is bare
+    // tools.call and tools.list. Pin every `tools.` mention so the prose
+    // cannot drift back to a member the sandbox does not have.
+    const text = codemode_description;
+    var index: usize = 0;
+    var checked: usize = 0;
+    while (std.mem.indexOf(u8, text[index..], "tools.")) |rel| {
+        index += rel + "tools.".len;
+        const rest = text[index..];
+        // The prose "not tools.X" is the description's own counterexample.
+        if (std.mem.startsWith(u8, rest, "X")) continue;
+        checked += 1;
+        try std.testing.expect(std.mem.startsWith(u8, rest, "call(") or
+            std.mem.startsWith(u8, rest, "list("));
+    }
+    try std.testing.expect(checked >= 2);
 }
