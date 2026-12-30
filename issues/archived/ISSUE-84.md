@@ -1,6 +1,6 @@
 # ISSUE-84: codemode 内联卡片 —— compact transcript 按参考截图渲染脚本 / 嵌套调用 / 输出 / 耗时
 
-状态: done
+状态: closed（c46153b3e0 落地，含分组修正与 Ctrl+O 专用详情移除）
 优先级: P2（纯展示，不改行为）
 来源: 2026-12-30 用户给参考截图（blood-code 的 codemode 卡片样式）要求照改
 关联: ISSUE-79（Ctrl+O 全屏详情，本次不动）

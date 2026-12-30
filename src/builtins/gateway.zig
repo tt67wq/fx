@@ -400,7 +400,7 @@ test "agent request builder keeps default reasoning silent and emits output limi
         .instructions = &instructions,
         .messages = &messages,
         .tool_choice = .auto,
-        .provider_options = resolveGatewayProviderOptions("anthropic/claude-opus-4.8", .auto, "anthropic/claude-opus-4.8"),
+        .provider_options = resolveGatewayProviderOptions("anthropic/claude-opus-4.8", .auto),
         .max_output_tokens = 32_000,
     });
     defer std.testing.allocator.free(body);
@@ -566,7 +566,7 @@ test "agent request builder overlays selected dynamic schemas" {
             .description = "Read",
             .input_schema = selected_schema.value,
         }} },
-        .provider_options = resolveGatewayProviderOptions("anthropic/claude", .auto, "anthropic/claude"),
+        .provider_options = resolveGatewayProviderOptions("anthropic/claude", .auto),
         .max_output_tokens = 64_000,
     });
     defer std.testing.allocator.free(body);
@@ -634,7 +634,7 @@ test "required vision request contains only the registered vision schema" {
         .messages = &messages,
         .tool_choice = .none,
         .vision_mode = .required,
-        .provider_options = resolveGatewayProviderOptions("zai/glm-5.2", .auto, "zai/glm-5.2"),
+        .provider_options = resolveGatewayProviderOptions("zai/glm-5.2", .auto),
         .max_output_tokens = 128_000,
     });
     defer std.testing.allocator.free(body);

@@ -6091,35 +6091,30 @@ test "request capabilities resolve before capacity planning and Vision routing" 
         false,
         true,
         .auto,
-        false,
         .{},
     ));
     try std.testing.expect(requiresResolvedRequestCapabilities(
         false,
         false,
         .auto,
-        false,
         .{},
     ));
     try std.testing.expect(!requiresResolvedRequestCapabilities(
         false,
         true,
         .auto,
-        false,
         .{ .context_window = 128_000, .image_input_support = .non_native },
     ));
     try std.testing.expect(!requiresResolvedRequestCapabilities(
         false,
         true,
         .auto,
-        false,
         .{ .context_window = 128_000, .image_input_support = .native },
     ));
     try std.testing.expect(!requiresResolvedRequestCapabilities(
         false,
         false,
         .auto,
-        false,
         .{ .context_window = 128_000 },
     ));
 }

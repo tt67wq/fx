@@ -1,6 +1,6 @@
 # ISSUE-83: codemode 描述教模型 `tools.read_file(...)`，但 Lua 沙箱里没有这个函数
 
-状态: open
+状态: closed（057da99c74 落地）
 优先级: P2（模型照描述写脚本会 Lua 报错 nil value，浪费一整轮）
 来源: 2026-12-30 用户问「codemode 是否支持批量 tool 执行」，核源码时发现
 关联: ISSUE-73（同属描述教错脚本写法的先例）

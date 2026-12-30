@@ -1545,7 +1545,6 @@ test "Gateway automatic caching preserves transient context and grouped tool res
     };
     const body = try buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{
         .prompt_caching = true,
-        .fast = true,
         .parallel_tool_calls = false,
     }, .auto);
     defer alloc.free(body);
@@ -1555,7 +1554,6 @@ test "Gateway automatic caching preserves transient context and grouped tool res
     const gateway = options.get("gateway").?.object;
     const caching = gateway.get("caching") orelse return error.TestExpectedAutomaticCaching;
     try std.testing.expectEqualStrings("auto", caching.string);
-    try std.testing.expectEqualStrings("fast", gateway.get("speed").?.string);
     try std.testing.expect(!options.get("xai").?.object.get("parallelToolCalls").?.bool);
     try std.testing.expect(std.mem.find(u8, body, "cacheControl") == null);
     const prompt = parsed.value.object.get("prompt").?.array.items;
@@ -1566,7 +1564,7 @@ test "Gateway automatic caching preserves transient context and grouped tool res
     try std.testing.expectEqualStrings("B", results[1].object.get("output").?.object.get("value").?.string);
 
     const default_body = try buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{
-        .fast = true,
+        .prompt_caching = true,
         .parallel_tool_calls = false,
     }, .auto);
     defer alloc.free(default_body);
@@ -1789,7 +1787,7 @@ test "pending tool review rejects missing or duplicate target ids" {
     );
 }
 
-test "buildGatewayRequestBodyWithOptions serializes Gateway Fast provider options" {
+test "buildGatewayRequestBodyWithOptions passes reasoning through and stays silent by default" {
     const alloc = std.testing.allocator;
     const messages = [_]ChatMessage{
         .{ .role = .user, .content = "question" },
@@ -1797,7 +1795,6 @@ test "buildGatewayRequestBodyWithOptions serializes Gateway Fast provider option
 
     const body = try buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{
         .reasoning = types.ReasoningEffort.literal("future-tier"),
-        .fast = true,
     }, .auto);
     defer alloc.free(body);
 
@@ -1805,9 +1802,7 @@ test "buildGatewayRequestBodyWithOptions serializes Gateway Fast provider option
     defer parsed.deinit();
     try std.testing.expectEqualStrings("future-tier", parsed.value.object.get("reasoning").?.string);
     try std.testing.expect(parsed.value.object.get("fast") == null);
-    const provider_options = parsed.value.object.get("providerOptions").?;
-    const gateway = provider_options.object.get("gateway").?;
-    try std.testing.expectEqualStrings("fast", gateway.object.get("speed").?.string);
+    try std.testing.expect(parsed.value.object.get("providerOptions") == null);
 
     const automatic = try buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{}, .auto);
     defer alloc.free(automatic);
@@ -1839,27 +1834,25 @@ test "buildGatewayRequestBodyWithOptions serializes provider routing options" {
     try std.testing.expectEqualStrings("anthropic", order_items[1].string);
 
     const strict = try buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{
-        .fast = true,
         .provider_order = &order,
         .provider_strict = true,
     }, .auto);
     defer alloc.free(strict);
-    try std.testing.expect(std.mem.find(u8, strict, "\"gateway\":{\"speed\":\"fast\",\"only\":[\"azure\",\"anthropic\"]}") != null);
+    try std.testing.expect(std.mem.find(u8, strict, "\"gateway\":{\"only\":[\"azure\",\"anthropic\"]}") != null);
 }
 
-test "buildGatewayRequestBodyWithOptions combines Gateway Fast and xai options" {
+test "buildGatewayRequestBodyWithOptions serializes xai parallel tool calls" {
     const alloc = std.testing.allocator;
     const messages = [_]ChatMessage{
         .{ .role = .user, .content = "question" },
     };
 
     const body = try buildGatewayRequestBodyWithOptions(alloc, "[]", &messages, .{
-        .fast = true,
         .parallel_tool_calls = true,
     }, .auto);
     defer alloc.free(body);
 
-    try std.testing.expect(std.mem.find(u8, body, "\"providerOptions\":{\"gateway\":{\"speed\":\"fast\"},\"xai\":{\"parallelToolCalls\":true}}") != null);
+    try std.testing.expect(std.mem.find(u8, body, "\"providerOptions\":{\"xai\":{\"parallelToolCalls\":true}}") != null);
 }
 
 test "formatGatewayRequestShapeSummary reports content kinds without request content" {

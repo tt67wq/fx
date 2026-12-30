@@ -164,8 +164,6 @@ const Fixture = struct {
             alloc,
             "provider/model",
             2,
-            true,
-            false,
             .effort,
         );
         self.picker.slash_completion_index = 4;
