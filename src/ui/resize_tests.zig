@@ -7011,8 +7011,8 @@ test "visual epoch reset reanchors at row one and preserves viewport reservation
     try std.testing.expectEqual(min_rows, h.shell.min_visible_viewport_rows);
 }
 
-// ISSUE-79: the codemode detail's new sections reflow through the width
-// matrix without exceeding the projection width on any physical row.
+// The generic codemode detail reflows through the width matrix without
+// exceeding the projection width on any physical row.
 test "codemode detail sections stay inside every matrix width" {
     const alloc = std.testing.allocator;
     var runtime = TranscriptRuntime{ .layout = .{
@@ -7064,16 +7064,19 @@ test "codemode detail sections stay inside every matrix width" {
             null,
         );
         defer alloc.free(full);
-        try std.testing.expect(std.mem.find(u8, full, "Script completed") != null);
-        // The wall-clock line appears only when at least 1ms elapsed
-        // between the start entry and the terminal commit.
-        const detail = runtime.toolDetailForEntry(runtime.toolActivityRecord(id).?.entry_id).?;
-        if (detail.origin == .live and detail.created_at_ms > 0 and detail.ended_at_ms > detail.created_at_ms) {
-            try std.testing.expect(std.mem.find(u8, full, "Wall time") != null);
-        }
+        // The detail is the generic layout: the script argument row and the
+        // full result body with its nested summary head. The retired
+        // pi-style sections never render.
+        try std.testing.expect(std.mem.find(u8, full, "script:") != null);
         try std.testing.expect(std.mem.find(u8, full, "OUTPUT_BODY") != null);
-        try std.testing.expect(std.mem.find(u8, full, "\u{2713}") != null);
-        try std.testing.expect(std.mem.find(u8, full, "\u{2717}") != null);
+        // Narrow widths wrap the summary record lines; the full strings
+        // only survive intact when the row fits.
+        if (cols >= 40) {
+            try std.testing.expect(std.mem.find(u8, full, "- run_command: ok (12ms)") != null);
+            try std.testing.expect(std.mem.find(u8, full, "- read_file: failure (3ms)") != null);
+        }
+        try std.testing.expect(std.mem.find(u8, full, "Script completed") == null);
+        try std.testing.expect(std.mem.find(u8, full, "Wall time") == null);
         var lines = std.mem.splitScalar(u8, full, '\n');
         while (lines.next()) |line| {
             // The metadata timestamp header is a pre-existing full-width

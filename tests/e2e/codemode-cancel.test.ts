@@ -11,6 +11,7 @@ import {
   TmuxSession,
   tmuxAvailable,
 } from "./tmux-helpers";
+import { FX_BIN } from "../evals/eval-helpers";
 
 // TUI cancel-disposition coverage for long-running tool submissions.
 //
@@ -92,6 +93,7 @@ describe.skipIf(SKIP)("tui: codemode cancel", () => {
         stderrPath,
         width: 120,
         height: 40,
+        cmd: `${JSON.stringify(FX_BIN)} --profile main`,
         env: {
           HOME: home,
           AI_GATEWAY_API_KEY: "fake-codemode-cancel-key",
@@ -175,8 +177,9 @@ describe.skipIf(SKIP)("tui: codemode cancel", () => {
       await session.waitForComposer(TIMEOUT);
       await session.sendText("Run the endless codemode script.");
 
-      // The codemode activity row proves the tool is gated in and running.
-      await session.waitForText("Running script", TIMEOUT);
+      // The codemode card proves the tool is gated in and running.
+      await session.waitForText("╭─ codemode", TIMEOUT);
+      await session.waitForText("Running…", TIMEOUT);
       expect(gateway.requestCount()).toBe(1);
       expect(gateway.classifierRequests).toHaveLength(0);
 

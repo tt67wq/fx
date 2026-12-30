@@ -12,6 +12,7 @@ const code_highlight = @import("../../core/agent/presentation/code_highlight.zig
 const code_highlight_languages = @import("../../core/agent/presentation/code_highlight_languages.zig");
 const text_utils = @import("../../core/shared/text_utils.zig");
 const vt_emulator = @import("../../core/terminal/engine.zig");
+const codemode_card = @import("codemode_card.zig");
 
 const TranscriptEntry = transcript_blocks.TranscriptEntry;
 const ToolDetailRecord = transcript_blocks.ToolDetailRecord;
@@ -551,6 +552,65 @@ fn formatGroupSummary(alloc: std.mem.Allocator, summary: Summary) ![]u8 {
 
 const GroupBlock = struct { bytes: []u8, lines: []const transcript_blocks.LineProvenance };
 
+fn codemodeCardBlock(
+    alloc: std.mem.Allocator,
+    entry: TranscriptEntry,
+    details: []const ToolDetailRecord,
+    detail_indices: *const std.AutoHashMapUnmanaged(u32, usize),
+    cols: u16,
+    style: SummaryStyle,
+    styles: transcript_blocks.Styles,
+) !?GroupBlock {
+    const entry_id = toolStatusEntryId(entry) orelse return null;
+    const detail = detailForEntry(details, detail_indices, entry_id, null) orelse return null;
+    if (!std.mem.eql(u8, detail.tool_name, "codemode")) return null;
+    if (detail.outcome == .cancelled) return null;
+    const title_style = if (styles.system_notice_label_style.len > 0)
+        styles.system_notice_label_style
+    else
+        style.text_style;
+    const bytes = (try codemode_card.render(alloc, detail, .{
+        .cols = cols,
+        .title_style = title_style,
+        .text_style = style.text_style,
+        .reset_style = style.reset_style,
+        .dim_style = styles.dim_style,
+        .success_style = styles.notice_success_style,
+        .error_style = styles.notice_error_style,
+    })) orelse return null;
+    errdefer alloc.free(bytes);
+
+    var lines: std.ArrayList(transcript_blocks.LineProvenance) = .empty;
+    errdefer lines.deinit(alloc);
+    const row_count = std.mem.count(u8, bytes, "\n") + 1;
+    try lines.append(alloc, .{ .entry = .{ .entry_id = entry_id, .entry_class = .tool_status, .projection_part = .group_header } });
+    try lines.appendNTimes(alloc, .{ .entry = .{ .entry_id = entry_id, .entry_class = .tool_status, .projection_part = .group_child } }, row_count - 1);
+    return .{ .bytes = bytes, .lines = try lines.toOwnedSlice(alloc) };
+}
+
+// True when every status in the group renders as a codemode card under the
+// current presentation flags. The installer keeps each entry visible with its
+// own card instead of hiding the group behind one combined block.
+fn groupRendersPerCallCards(
+    entries: []const TranscriptEntry,
+    status_indices: []const usize,
+    details: []const ToolDetailRecord,
+    detail_indices: *const std.AutoHashMapUnmanaged(u32, usize),
+    focused_entry_id: ?u32,
+    collapse_tool_calls: bool,
+) bool {
+    if (collapse_tool_calls or focused_entry_id != null or status_indices.len == 0) return false;
+    for (status_indices) |status_index| {
+        const entry = entries[status_index];
+        const entry_id = toolStatusEntryId(entry) orelse return false;
+        const detail = detailForEntry(details, detail_indices, entry_id, null) orelse return false;
+        if (!std.mem.eql(u8, detail.tool_name, "codemode")) return false;
+        if (detail.outcome == .cancelled) return false;
+        if (detail.arguments_json == null) return false;
+    }
+    return true;
+}
+
 fn formatGroupBlock(
     alloc: std.mem.Allocator,
     entries: []const TranscriptEntry,
@@ -564,6 +624,61 @@ fn formatGroupBlock(
     style: SummaryStyle,
     styles: transcript_blocks.Styles,
 ) !GroupBlock {
+    // A group made only of codemode calls renders one card per call: the
+    // script preview, the nested calls, the output preview and the wall-clock
+    // footer replace the generic group summary, so a long run of scripts never
+    // falls back to the old N-tool-call rows. Focused rows, collapsed groups
+    // and cancelled calls keep the plain one-line rendering.
+    if (!collapse_tool_calls and focused_entry_id == null) {
+        var all_cards = true;
+        var cards: std.ArrayList(GroupBlock) = .empty;
+        var cards_owned = true;
+        errdefer if (cards_owned) {
+            for (cards.items) |card| {
+                alloc.free(card.bytes);
+                alloc.free(card.lines);
+            }
+            cards.deinit(alloc);
+        };
+        for (status_indices) |status_index| {
+            const card = try codemodeCardBlock(alloc, entries[status_index], details, detail_indices, cols, style, styles);
+            if (card == null) {
+                all_cards = false;
+                break;
+            }
+            try cards.append(alloc, card.?);
+        }
+        if (all_cards and cards.items.len > 0) {
+            var total: usize = 0;
+            var row_count: usize = 0;
+            for (cards.items) |card| {
+                total += card.bytes.len;
+                row_count += card.lines.len;
+            }
+            const bytes = try alloc.alloc(u8, total);
+            errdefer alloc.free(bytes);
+            var lines: std.ArrayList(transcript_blocks.LineProvenance) = .empty;
+            errdefer lines.deinit(alloc);
+            var offset: usize = 0;
+            for (cards.items) |card| {
+                @memcpy(bytes[offset..][0..card.bytes.len], card.bytes);
+                offset += card.bytes.len;
+                try lines.appendSlice(alloc, card.lines);
+                alloc.free(card.bytes);
+                alloc.free(card.lines);
+            }
+            cards.deinit(alloc);
+            cards_owned = false;
+            return .{ .bytes = bytes, .lines = try lines.toOwnedSlice(alloc) };
+        }
+        for (cards.items) |card| {
+            alloc.free(card.bytes);
+            alloc.free(card.lines);
+        }
+        cards.deinit(alloc);
+        cards_owned = false;
+    }
+
     const header = try formatGroupHeader(alloc, summary, cols, style);
     defer alloc.free(header);
     var lines: std.ArrayList(transcript_blocks.LineProvenance) = .empty;
@@ -1316,6 +1431,26 @@ fn buildWithStyleAndStats(
 
         if (presentation_group_indices[index]) |group_index| {
             const group = &presentation_groups.items[group_index];
+            if (groupRendersPerCallCards(entries, group.status_indices.items, details, &detail_indices, focused_entry_id, collapse_tool_calls)) {
+                const single = [_]usize{index};
+                const card = try formatGroupBlock(
+                    alloc,
+                    entries,
+                    &single,
+                    details,
+                    &detail_indices,
+                    group.summary,
+                    focused_entry_id,
+                    collapse_tool_calls,
+                    cols,
+                    style,
+                    styles,
+                );
+                try projection.setOwnedGroup(alloc, index, card);
+                hideAttachedRows(entries, projection.entry_actions.items, index);
+                index += 1;
+                continue;
+            }
             if (index != group.anchor_index) {
                 projection.entry_actions.items[index] = .hide;
                 index += 1;
@@ -1378,6 +1513,26 @@ fn buildWithStyleAndStats(
             if (!isTransparentCompactEntry(entries[index])) break;
         }
 
+        if (groupRendersPerCallCards(entries, status_indices.items, details, &detail_indices, focused_entry_id, collapse_tool_calls)) {
+            for (status_indices.items) |status_index| {
+                const single = [_]usize{status_index};
+                const card = try formatGroupBlock(
+                    alloc,
+                    entries,
+                    &single,
+                    details,
+                    &detail_indices,
+                    summary,
+                    focused_entry_id,
+                    collapse_tool_calls,
+                    cols,
+                    style,
+                    styles,
+                );
+                try projection.setOwnedGroup(alloc, status_index, card);
+            }
+            continue;
+        }
         const bytes = try formatGroupBlock(
             alloc,
             entries,
@@ -3205,4 +3360,84 @@ test "prose-prefixed command rows highlight only the trailing stored command" {
     try std.testing.expect(std.mem.find(u8, rows, "\n└ Reading project instructions before continuing: \x1b[38;5;252mcat\x1b[39m") != null);
     try std.testing.expect(std.mem.find(u8, rows, "\x1b[38;5;252m&&\x1b[39m") != null);
     try std.testing.expect(std.mem.find(u8, rows, "\x1b[38;5;252mprintf\x1b[39m") != null);
+}
+
+test "a lone codemode call renders as the inline card" {
+    const alloc = std.testing.allocator;
+    const script = "local ok = tools.call(\"read_file\", {path = \"probe.txt\"})\nreturn 1";
+    const arguments_json = try alloc.print("{{\"script\":{f}}}", .{std.json.fmt(script, .{})});
+    defer alloc.free(arguments_json);
+    const entries = [_]TranscriptEntry{
+        .{ .raw_bytes = .{ .id = 1, .bytes = @constCast("● Ran script\n"), .class = .tool_status } },
+    };
+    const nested = [_]types.NestedCallSnapshot{
+        .{ .name = "read_file", .outcome = .ok, .duration_ms = 4, .arguments_preview = "{\"path\":\"probe.txt\"}" },
+    };
+    const details = [_]ToolDetailRecord{.{
+        .entry_id = 1,
+        .tool_name = @constCast("codemode"),
+        .arguments_json = arguments_json,
+        .result = @constCast("Nested tool calls (not undone):\n- read_file: ok (4ms)\n\nBODY\n"),
+        .outcome = .completed,
+        .created_at_ms = 100,
+        .ended_at_ms = 141,
+        .nested_calls = &nested,
+    }};
+
+    var projection = try buildStyledFocused(alloc, &entries, &details, 100, null, false, .{}, .{});
+    defer projection.deinit(alloc);
+    const row = projection.entry_actions.items[0].override.bytes;
+    try std.testing.expect(std.mem.startsWith(u8, row, "\u{256d}\u{2500} codemode "));
+    try std.testing.expect(std.mem.find(u8, row, "local ok = tools.call(\"read_file\", {path = \"probe.txt\"})") != null);
+    try std.testing.expect(std.mem.find(u8, row, "\u{2713} read_file {\"path\":\"probe.txt\"} 4ms") != null);
+    try std.testing.expect(std.mem.find(u8, row, "BODY") != null);
+    try std.testing.expect(std.mem.find(u8, row, "Took 41ms") != null);
+    // The generic group summary and the status phrase are replaced.
+    try std.testing.expect(std.mem.find(u8, row, "1 tool call") == null);
+    try std.testing.expect(std.mem.find(u8, row, "Ran script") == null);
+    // The model-visible nested summary head is not repeated inside the card.
+    try std.testing.expect(std.mem.find(u8, row, "Nested tool calls (not undone):") == null);
+
+    // Collapsed groups and focused rows keep the one-line summary.
+    var collapsed = try buildStyledFocused(alloc, &entries, &details, 100, null, true, .{}, .{});
+    defer collapsed.deinit(alloc);
+    try std.testing.expect(std.mem.find(u8, collapsed.entry_actions.items[0].override.bytes, "1 tool call") != null);
+    var focused = try buildStyledFocused(alloc, &entries, &details, 100, 1, false, .{}, .{});
+    defer focused.deinit(alloc);
+    try std.testing.expect(std.mem.find(u8, focused.entry_actions.items[0].override.bytes, "1 tool call") != null);
+
+    // A run of codemode calls in one presentation group renders one card
+    // per call, never the generic N-tool-call summary: the card is the only
+    // codemode presentation, so grouping must not bring the old rows back.
+    const pair_entries = [_]TranscriptEntry{
+        .{ .raw_bytes = .{ .id = 1, .bytes = @constCast("● Ran script\n"), .class = .tool_status } },
+        .{ .raw_bytes = .{ .id = 2, .bytes = @constCast("● Ran script\n"), .class = .tool_status } },
+    };
+    const pair_details = [_]ToolDetailRecord{
+        .{
+            .entry_id = 1,
+            .tool_name = @constCast("codemode"),
+            .arguments_json = arguments_json,
+            .outcome = .completed,
+            .presentation_group_id = .{ .turn_id = 1, .anchor_step_id = 4 },
+        },
+        .{
+            .entry_id = 2,
+            .tool_name = @constCast("codemode"),
+            .arguments_json = arguments_json,
+            .outcome = .completed,
+            .presentation_group_id = .{ .turn_id = 1, .anchor_step_id = 4 },
+        },
+    };
+    var pair = try buildStyledFocused(alloc, &pair_entries, &pair_details, 100, null, false, .{}, .{});
+    defer pair.deinit(alloc);
+    const first_row = pair.entry_actions.items[0].override.bytes;
+    const second_row = pair.entry_actions.items[1].override.bytes;
+    try std.testing.expect(std.mem.startsWith(u8, first_row, "\u{256d}\u{2500} codemode "));
+    try std.testing.expect(std.mem.startsWith(u8, second_row, "\u{256d}\u{2500} codemode "));
+    try std.testing.expect(std.mem.find(u8, first_row, "tool calls") == null);
+}
+
+test {
+    _ = @import("codemode_card.zig");
 }

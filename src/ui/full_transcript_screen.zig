@@ -887,12 +887,10 @@ test "full tool detail keeps wrapped rails primary while output stays secondary"
     );
 }
 
-// ISSUE-79: the codemode detail renders pi-style sections: the highlighted
-// script, one line per nested call with its outcome symbol and arguments
-// preview, then the completion summary with the wall clock and the output
-// preview. The model-visible summary lines inside the result body are not
-// repeated.
-test "codemode detail renders script, nested calls, and completion summary" {
+// The codemode detail uses the generic tool layout: the script arrives as
+// a semantic argument row and the result body keeps its nested summary head.
+// The inline card owns the compact transcript; no dedicated detail sections.
+test "codemode detail renders generic arguments and the full result body" {
     const alloc = std.testing.allocator;
     const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
         .id = 1,
@@ -929,25 +927,19 @@ test "codemode detail renders script, nested calls, and completion summary" {
     const source = try renderProjectionViewportSource(alloc, &projection, null, 100, 40, 0);
     defer alloc.free(source);
 
-    // Section 1: the script, highlighted (lua keywords carry SGR color).
-    // The keyword "local" carries SGR, so assert the plain tail and the
-    // styled keyword separately.
-    try std.testing.expect(std.mem.find(u8, source, "r = tools.call(") != null);
-    try std.testing.expect(std.mem.find(u8, source, "local") != null);
-    try std.testing.expect(std.mem.find(u8, source, "\x1b[38;5;") != null);
-    // Section 2: one line per nested call, symbol + name + preview + ms.
-    try std.testing.expect(std.mem.find(u8, source, "\u{2713} read_file {\"path\":\"probe.txt\"} 9ms") != null);
-    try std.testing.expect(std.mem.find(u8, source, "\u{2717} run_command {\"command\":\"exit 3\"} 77ms") != null);
-    // Section 3: completion summary, wall clock, output preview.
-    try std.testing.expect(std.mem.find(u8, source, "Script completed") != null);
-    try std.testing.expect(std.mem.find(u8, source, "Wall time 1.5 seconds") != null);
+    // The script reaches the detail through the generic argument rows.
+    try std.testing.expect(std.mem.find(u8, source, "script:") != null);
+    try std.testing.expect(std.mem.find(u8, source, "tools.call(") != null);
+    // The result body keeps its model-visible nested summary head.
+    try std.testing.expect(std.mem.find(u8, source, "Nested tool calls (not undone):") != null);
+    try std.testing.expect(std.mem.find(u8, source, "- read_file: ok (9ms)") != null);
     try std.testing.expect(std.mem.find(u8, source, "PROBE_OUTPUT_BODY") != null);
-    // The model-visible summary head is not repeated in the detail body.
-    try std.testing.expect(std.mem.find(u8, source, "- read_file: ok (9ms)") == null);
-    try std.testing.expect(std.mem.find(u8, source, "Nested tool calls (not undone):") == null);
+    // The retired pi-style sections never render.
+    try std.testing.expect(std.mem.find(u8, source, "Script completed") == null);
+    try std.testing.expect(std.mem.find(u8, source, "Wall time") == null);
 }
 
-test "failed codemode detail says Script failed without fabricating a wall clock" {
+test "failed codemode detail keeps the failure body without dedicated sections" {
     const alloc = std.testing.allocator;
     const entries = [_]transcript_blocks.TranscriptEntry{.{ .raw_bytes = .{
         .id = 1,
@@ -978,9 +970,9 @@ test "failed codemode detail says Script failed without fabricating a wall clock
     const source = try renderProjectionViewportSource(alloc, &projection, null, 100, 40, 0);
     defer alloc.free(source);
 
-    try std.testing.expect(std.mem.find(u8, source, "Script failed") != null);
-    try std.testing.expect(std.mem.find(u8, source, "Wall time") == null);
     try std.testing.expect(std.mem.find(u8, source, "codemode script failed: ScriptError: boom") != null);
+    try std.testing.expect(std.mem.find(u8, source, "Script failed") == null);
+    try std.testing.expect(std.mem.find(u8, source, "Wall time") == null);
 }
 
 test "full projection retains consecutive in-memory tool details" {
@@ -6716,212 +6708,6 @@ fn argumentVisibleInToolHeading(
     return false;
 }
 
-fn isCodemodeDetail(detail: *const ToolDetailRecord) bool {
-    return std.mem.eql(u8, detail.tool_name, "codemode");
-}
-
-/// The model-visible nested summary titles appendNestedCallSummary writes
-/// at the head of a codemode result body. The detail view renders its own
-/// per-call lines from the snapshot, so these lines are not repeated.
-const codemode_nested_summary_titles = [_][]const u8{
-    "Nested tool calls (not undone):",
-    "Nested tool calls before failure (not undone):",
-};
-
-/// Drops the leading model-visible nested summary block (title line plus
-/// `- name: outcome (Nms)` record lines) from a codemode result body. Any
-/// other body is returned unchanged.
-fn codemodeDisplayBody(result: []const u8) []const u8 {
-    var matched = false;
-    for (codemode_nested_summary_titles) |title| {
-        if (std.mem.startsWith(u8, result, title)) {
-            matched = true;
-            break;
-        }
-    }
-    if (!matched) return result;
-    var rest = result;
-    while (rest.len > 0) {
-        const line_end = std.mem.findScalar(u8, rest, '\n') orelse rest.len;
-        const line = rest[0..line_end];
-        const consumes = std.mem.startsWith(u8, line, "- ") or
-            for (codemode_nested_summary_titles) |title| {
-                if (std.mem.eql(u8, line, title)) break true;
-            } else false;
-        if (!consumes) break;
-        rest = if (line_end < rest.len) rest[line_end + 1 ..] else rest[line_end..];
-    }
-    return std.mem.trimStart(u8, rest, "\r\n");
-}
-
-/// ISSUE-79: the pi-style codemode detail. From the top: the full script
-/// with lua syntax highlighting, one line per nested call (outcome symbol,
-/// name, bounded arguments preview, duration), then the completion summary
-/// with the measured wall clock and the output preview. The collapsed
-/// one-line activity summary is a different path and stays unchanged.
-fn appendCodemodeDetailContent(
-    writer: *std.Io.Writer,
-    alloc: Allocator,
-    detail: *const ToolDetailRecord,
-    styles: transcript_blocks.Styles,
-    cols: u16,
-    checkpoint: ?*BuildCheckpoint,
-) !void {
-    // Section 1: the script, highlighted with the active theme's palette.
-    if (detail.arguments_json) |arguments_json| {
-        if (codemodeScriptFromArguments(alloc, arguments_json)) |script| {
-            defer alloc.free(script);
-            // Terminal-safe first (the encoder escapes control bytes), then
-            // highlight: the wrapper below preserves the SGR runs, while the
-            // plain terminal-safe painter would escape them.
-            var encoded: std.Io.Writer.Allocating = .init(alloc);
-            defer encoded.deinit();
-            var encoder = text_utils.IncrementalTerminalSafeEncoder{};
-            // Raw newlines and tabs inside the script become layout spaces
-            // and indent, matching the plain argument renderer; other
-            // control bytes stay escaped by the encoder.
-            var start: usize = 0;
-            while (start < script.len) {
-                var stop = start;
-                while (stop < script.len and script[stop] != '\n' and script[stop] != '\t') : (stop += 1) {}
-                try encoder.append(&encoded.writer, script[start..stop]);
-                if (stop == script.len) break;
-                try encoded.writer.writeAll(if (script[stop] == '\n') " " else "    ");
-                start = stop + 1;
-            }
-            try encoder.finish(&encoded.writer);
-            const profile = code_highlight_languages.resolve("lua");
-            const highlighted = if (profile) |resolved|
-                try code_highlight.highlight(alloc, encoded.written(), resolved, styles.code_highlight_theme, null)
-            else
-                try alloc.dupe(u8, encoded.written());
-            defer alloc.free(highlighted);
-            try appendStyledScriptRows(writer, alloc, styles, highlighted, cols, checkpoint);
-        }
-    }
-
-    // Section 2: one line per nested call. ✓ green, ✗ red; Unicode symbols,
-    // never emoji. The preview is already bounded and single-line.
-    for (detail.nested_calls) |call| {
-        const ok = call.outcome == .ok;
-        var line: std.Io.Writer.Allocating = .init(alloc);
-        defer line.deinit();
-        try line.writer.writeAll(if (ok) styles.notice_success_style else styles.notice_error_style);
-        try line.writer.writeAll(if (ok) "\u{2713}" else "\u{2717}");
-        try line.writer.writeAll(styles.reset_style);
-        try line.writer.print(" {s}", .{call.name});
-        if (call.arguments_preview.len > 0) try line.writer.print(" {s}", .{call.arguments_preview});
-        try line.writer.print(" {d}ms", .{call.duration_ms});
-        try line.writer.writeAll(styles.reset_style);
-        try appendStyledScriptRows(writer, alloc, styles, line.written(), cols, checkpoint);
-    }
-    if (detail.nested_call_overflow) {
-        try writeSecondaryRailLine(writer, styles, "  ... additional calls not recorded");
-    }
-
-    // Section 3: completion summary and the measured wall clock. Recorded
-    // details have no reliable start/end pair, so they show no wall time.
-    if (detail.outcome) |outcome| {
-        const summary: ?[]const u8 = switch (outcome) {
-            .completed => "Script completed",
-            .failed => "Script failed",
-            .cancelled => "Script cancelled",
-            .denied, .deferred => null,
-        };
-        if (summary) |text| {
-            try writeSecondaryRailLineStart(writer, styles);
-            try writer.writeAll(text);
-            try writer.writeAll(styles.reset_style);
-            try writer.writeByte('\n');
-        }
-        if (detail.origin == .live and detail.created_at_ms > 0 and
-            detail.ended_at_ms > detail.created_at_ms)
-        {
-            const elapsed_ms: u64 = @intCast(detail.ended_at_ms - detail.created_at_ms);
-            var buf: [64]u8 = undefined;
-            const line = std.mem.print(&buf, "Wall time {d}.{d} seconds", .{
-                elapsed_ms / std.time.ms_per_s,
-                (elapsed_ms % std.time.ms_per_s) / 100,
-            }) catch "Wall time unavailable";
-            var gutter_buf: [80]u8 = undefined;
-            const gutter_line = std.mem.print(&gutter_buf, "  {s}", .{line}) catch line;
-            try writeSecondaryRailLine(writer, styles, gutter_line);
-        }
-    }
-
-    // Output preview: the existing body, minus the model-visible nested
-    // summary head the per-call lines above already present.
-    if (detail.result) |result| {
-        const body = codemodeDisplayBody(tool_result_display.contentForDisplay(result));
-        if (body.len > 0) {
-            try writeSecondaryRailLine(writer, styles, "  Output:");
-            try appendTerminalSafeToolOutputInterruptible(writer, alloc, styles, body, cols, checkpoint);
-        }
-    }
-}
-
-/// Wraps SGR-bearing script text with the SGR-aware literal wrapper and
-/// paints each physical row on the secondary rail, mirroring the plain
-/// tool-output painter's rail styling.
-fn appendStyledScriptRows(
-    writer: *std.Io.Writer,
-    alloc: Allocator,
-    styles: transcript_blocks.Styles,
-    styled: []const u8,
-    cols: u16,
-    checkpoint: ?*BuildCheckpoint,
-) !void {
-    if (styled.len == 0) return;
-    const ends_with_newline = std.mem.endsWith(u8, styled, "\n");
-    const wrap_source = styled[0 .. styled.len - @intFromBool(ends_with_newline)];
-    const wrapped = try assistant_wrap.wrapLiteralToolOutputInterruptible(alloc, wrap_source, cols, checkpoint);
-    defer alloc.free(wrapped);
-    var row_start: usize = 0;
-    while (row_start < wrapped.len) {
-        const newline_offset = std.mem.findScalar(u8, wrapped[row_start..], '\n');
-        const row_end = if (newline_offset) |offset| row_start + offset else wrapped.len;
-        const row = wrapped[row_start..row_end];
-        if (std.mem.startsWith(u8, row, "\u{2502}")) {
-            try writer.writeAll(styles.reset_style);
-            try writer.writeAll("\u{2502}");
-            try writer.writeAll(styles.dim_style);
-            try writer.writeAll(row["\u{2502}".len..]);
-        } else {
-            try writer.writeAll(styles.dim_style);
-            try writer.writeAll(row);
-        }
-        try writer.writeAll(styles.reset_style);
-        if (newline_offset == null) break;
-        try writer.writeByte('\n');
-        row_start = row_end + 1;
-    }
-    if (wrapped.len > 0 or ends_with_newline) try writer.writeByte('\n');
-}
-
-fn writeSecondaryRailLineStart(writer: *std.Io.Writer, styles: transcript_blocks.Styles) !void {
-    try writer.writeAll(styles.reset_style);
-    try writer.writeAll("\u{2502}");
-    try writer.writeAll(styles.dim_style);
-    try writer.writeAll("  ");
-}
-
-/// Extracts the script string from a codemode arguments JSON. Malformed
-/// arguments or a missing script return null: the detail then shows only
-/// the sections it can prove.
-fn codemodeScriptFromArguments(alloc: Allocator, arguments_json: []const u8) ?[]u8 {
-    var parsed = std.json.parseFromSlice(std.json.Value, alloc, arguments_json, .{}) catch return null;
-    defer parsed.deinit();
-    const object = switch (parsed.value) {
-        .object => |value| value,
-        else => return null,
-    };
-    const script = switch (object.get("script") orelse return null) {
-        .string => |text| text,
-        else => return null,
-    };
-    return alloc.dupe(u8, script) catch null;
-}
-
 fn appendFullSemanticArguments(
     writer: *std.Io.Writer,
     alloc: Allocator,
@@ -6932,9 +6718,6 @@ fn appendFullSemanticArguments(
     checkpoint: ?*BuildCheckpoint,
 ) !bool {
     const arguments_json = detail.arguments_json orelse return false;
-    // ISSUE-79: a codemode detail renders its script through the dedicated
-    // pi-style layout instead of the generic key: value argument rows.
-    if (isCodemodeDetail(detail)) return false;
     var parsed = std.json.parseFromSlice(std.json.Value, alloc, arguments_json, .{}) catch {
         var fallback: std.Io.Writer.Allocating = .init(alloc);
         defer fallback.deinit();
@@ -7089,10 +6872,6 @@ fn appendDetailContent(
     if (!has_detail) return .{};
 
     try out.writer.writeByte('\n');
-    if (isCodemodeDetail(detail)) {
-        try appendCodemodeDetailContent(&out.writer, alloc, detail, styles, builder.projection_cols, checkpoint);
-        return .{ .attached = true, .ends_with_newline = true };
-    }
     var ends_with_newline = has_semantic_arguments;
     if (has_semantic_arguments) try out.writer.writeAll(semantic_arguments.written());
     if (stored_result) |stored_value| {
