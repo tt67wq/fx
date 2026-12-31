@@ -109,7 +109,7 @@ const hooks = @import("core/hooks/hooks.zig");
 const github_publish = @import("core/github/github_publish.zig");
 const subagent_domain = @import("core/subagent/domain.zig");
 const subagent_execution = @import("core/subagent/execution.zig");
-const subagent_reports = @import("core/subagent/reports.zig");
+const agent_mail = @import("core/shared/agent_mail.zig");
 const agent_frame = @import("core/shared/agent_frame.zig");
 const subagent_tool_host = @import("core/subagent/tool_host.zig");
 const types = @import("core/shared/types.zig");
@@ -1409,7 +1409,7 @@ const App = struct {
     ) !void {
         // A turn a subagent's report or message started is not the user's
         // words, so it shows as a short card rather than as a prompt.
-        if (try subagent_reports.card(self.alloc, user)) |shown| {
+        if (try agent_mail.card(self.alloc, user)) |shown| {
             defer shown.deinit(self.alloc);
             for (shown.notices()) |notice| try self.writeDomainNotice(notice, true);
             return;

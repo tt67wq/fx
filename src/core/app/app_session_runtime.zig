@@ -51,7 +51,7 @@ const session_catalog_cache = @import("../session/session_catalog_cache.zig");
 const session_summary_codec = @import("../session/session_summary_codec.zig");
 const subagent_tool_host = @import("../subagent/tool_host.zig");
 const subagent_child_state = @import("../subagent/child_state.zig");
-const subagent_reports = @import("../subagent/reports.zig");
+const agent_mail = @import("../shared/agent_mail.zig");
 const agent_frame = @import("../shared/agent_frame.zig");
 const subagent_authority = @import("../subagent/authority.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
@@ -2823,7 +2823,7 @@ pub fn Runtime(comptime App: type) type {
 
                 fn appendUserTurn(self: *Self, user: types.UserTurn, _: bool) !void {
                     // A report's turn comes back as its card, as it showed live.
-                    if (try subagent_reports.card(self.projection.alloc, user)) |shown| {
+                    if (try agent_mail.card(self.projection.alloc, user)) |shown| {
                         defer shown.deinit(self.projection.alloc);
                         for (shown.notices()) |notice| _ = try self.projection.appendNotice(notice);
                         return;
