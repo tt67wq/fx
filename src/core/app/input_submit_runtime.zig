@@ -701,7 +701,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             const left_trimmed = std.mem.trimStart(u8, expanded.text, " \t\r\n");
             const resolved_slash_submission = resolvedSlashSubmission(app, agents.screenAgentOf(app), left_trimmed);
             if (knownSlashCommand(app, resolved_slash_submission)) |command| {
-                if (try refuseSessionCommandOnSubagentScreen(app, command)) return;
                 if (requiresPromptCredential(command, resolved_slash_submission) and !try preflightQueuedPrompt(app, agents.screenAgentOf(app))) return;
                 try submitSlashCommand(app, agents.screenAgentOf(app), left_trimmed, null, max_prompt_history);
                 return;
@@ -754,27 +753,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             }
 
             const trimmed = std.mem.trim(u8, expanded.text, " \t\r\n");
-
-            // On a subagent's screen the text is that subagent's own turn, as
-            // on main, readied first so its profile limits it.
-            if (comptime @hasDecl(App, "prepareSubagentOnScreen")) {
-                app.prepareSubagentOnScreen(agents.screenAgentOf(app)) catch |err| {
-                    debug_trace.logf("host", "own turn refused agent={s} reason={s}", .{ app.screenAgentId(), @errorName(err) });
-                    var name_buf: [32]u8 = undefined;
-                    var body_buf: [160]u8 = undefined;
-                    const home = homeHint(app, &name_buf);
-                    try app.writeDomainNotice(.{
-                        .topic = "subagent",
-                        .tone = .@"error",
-                        .body = if (err == error.OneOffChild)
-                            std.mem.print(&body_buf, "This subagent ran a single task and can't take messages. Press {s} and pick {s} to go back.", .{ home.key, home.name }) catch
-                                "This subagent ran a single task and can't take messages."
-                        else
-                            "This subagent can't take a message right now, so your message wasn't sent.",
-                    }, true);
-                    return;
-                };
-            }
 
             if (trimmed.len == 0) {
                 if (agents.screenAgentOf(app).pending_images.items.len > 0) {
@@ -932,38 +910,6 @@ pub fn SubmitRuntime(comptime App: type) type {
             if (acceptedPromptNeedsImmediateFooter(app, agents.screenAgentOf(app))) {
                 app.shell.render_requests.request(.footer);
             }
-        }
-
-        /// The instance a notice on a subagent's screen sends the user back
-        /// to, and the key that opens the agent list to pick it; `main` and
-        /// ↓ for an app without instances.
-        fn homeHint(app: *App, name_buf: []u8) struct { name: []const u8, key: []const u8 } {
-            if (comptime @hasDecl(App, "subagentHome")) {
-                if (app.subagentHome(name_buf)) |home| return .{ .name = home.name, .key = home.key };
-            }
-            return .{ .name = "main", .key = "↓" };
-        }
-
-        /// `/resume`, `/new`, `/fork`, `/clear`, and `/reset` replace main's
-        /// session, so they don't run on a subagent's screen. On a
-        /// subagent they would swap its saved conversation for a fresh one
-        /// that is never saved. Returns true when it refused.
-        fn refuseSessionCommandOnSubagentScreen(app: *App, command: *const command_specs.SlashSpec) !bool {
-            if (comptime !@hasDecl(App, "subagentOnScreen")) return false;
-            if (!app.subagentOnScreen()) return false;
-            switch (command.kind) {
-                .new_session, .resume_session, .fork_session, .clear_screen, .reset_session => {},
-                else => return false,
-            }
-            var name_buf: [32]u8 = undefined;
-            var body_buf: [192]u8 = undefined;
-            const home = homeHint(app, &name_buf);
-            const body = std.mem.print(&body_buf, "{s} works on {s}'s screen. Press {s} and pick {s} to go back.", .{ command.command, home.name, home.key, home.name }) catch
-                "This command works on an fx instance's screen, not a subagent's.";
-            try app.writeDomainNotice(.{ .topic = "subagent", .tone = .neutral, .body = body }, true);
-            app.input_runtime.inputResetState().clearCurrent(app.alloc);
-            app.shell.render_requests.request(.footer);
-            return true;
         }
 
         fn acceptedPromptNeedsImmediateFooter(_: *const App, agent: *const AppAgent) bool {

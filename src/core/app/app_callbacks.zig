@@ -31,8 +31,6 @@ const gateway_error_format = @import("../shared/gateway_error_format.zig");
 const execution_memory = @import("../agent/execution_memory.zig");
 const io_mod = @import("../shared/io.zig");
 const session_runtime = @import("../session/session.zig");
-const subagent_tool_host = @import("../subagent/tool_host.zig");
-const subagent_model_contract = @import("../subagent/model_contract.zig");
 const result_store = @import("../session/result_store.zig");
 const tool_result_limits = @import("../tooling/tool_result_limits.zig");
 const types = @import("../shared/types.zig");
@@ -323,7 +321,6 @@ pub fn Bindings(comptime App: type) type {
                 .describe_tool_action = agentDescribeToolAction,
                 .describe_tool_action_completed = agentDescribeToolActionCompleted,
                 .describe_tool_action_denied = agentDescribeToolActionDenied,
-                .subagent_status_renderer = subagentStatusRenderer(agent),
                 .permission_target_for_call = agentPermissionTargetForCall,
                 .execute_tool_call = agentExecuteToolCall,
                 .publish_committed_file_handoff = agentPublishCommittedFileHandoff,
@@ -436,14 +433,6 @@ pub fn Bindings(comptime App: type) type {
             return .{
                 .ctx = @ptrCast(agent),
                 .resolve_fn = agentResolveModelCapabilities,
-            };
-        }
-
-        /// Resolves a subagent's model override for the agent starting it.
-        pub fn modelOverrideResolver(agent: *AppAgent) subagent_tool_host.ModelOverrideResolver {
-            return .{
-                .context = @ptrCast(agent),
-                .resolve_fn = resolveSubagentModelOverride,
             };
         }
 
@@ -708,7 +697,7 @@ pub fn Bindings(comptime App: type) type {
                 .id = lifecycle_id,
                 .text = text,
             } }) catch |err| {
-                debug_trace.logf("subagent", "failed to publish subagent progress err={s}", .{@errorName(err)});
+                debug_trace.logf("tool", "failed to publish tool progress err={s}", .{@errorName(err)});
             };
         }
 
@@ -717,43 +706,6 @@ pub fn Bindings(comptime App: type) type {
         pub fn pushNestedToolLifecycle(ctx: *anyopaque, event: types.ToolLifecycleEvent) !void {
             const agent: *AppAgent = @ptrCast(@alignCast(ctx));
             try app_worker_runtime.Runtime(App).pushToolLifecycle(appOf(agent), agent, event);
-        }
-
-        fn renderSubagentStatusLine(ctx: *anyopaque, buf: []u8, status: types.SubagentStatus) []const u8 {
-            const agent: *AppAgent = @ptrCast(@alignCast(ctx));
-            const app = appOf(agent);
-            const show_context = if (comptime @hasField(App, "statusline_context")) app.statusline_context else false;
-            const show_session = if (comptime @hasField(App, "statusline_session")) app.statusline_session else false;
-            var items: ui_render.StatuslineItems = .{
-                .context_used = if (show_context) status.input_tokens else 0,
-                .context_total = if (show_context) status.context_window else null,
-                .session_title = if (show_session) status.session_title else null,
-            };
-            if (comptime @hasField(App, "workspace_identity")) {
-                if (app.workspace_identity.enabled) {
-                    const identity = app.workspace_identity.snapshot();
-                    items.workspace_label = identity.workspace_label;
-                    items.git_branch = identity.git_branch;
-                }
-            }
-            // Under the provider of the agent whose subagent this is.
-            const caps = if (comptime @hasDecl(App, "resolvedModelCapabilitiesOf"))
-                app.resolvedModelCapabilitiesOf(agent, status.model)
-            else
-                model_capabilities.resolveForApp(App, app, status.model);
-            return ui_render.buildSessionStatusLine(
-                status.model,
-                status.effort,
-                caps.supports_reasoning,
-                items,
-                ui_render.subagent_status_width,
-                buf,
-            );
-        }
-
-        /// Renders a subagent's status line for the agent whose subagent it is.
-        pub fn subagentStatusRenderer(agent: *AppAgent) types.SubagentStatusRenderer {
-            return .{ .ctx = agent, .render_fn = renderSubagentStatusLine };
         }
 
         pub fn onWebSearchProgress(ctx: *anyopaque, call_id: []const u8, progress: types.WebSearchProgress) void {
@@ -837,25 +789,6 @@ pub fn Bindings(comptime App: type) type {
                 return app.isModelCacheFailed();
             }
             return false;
-        }
-
-        fn resolveSubagentModelOverride(ctx: ?*anyopaque, alloc: Allocator, raw_model: []const u8) Allocator.Error!subagent_model_contract.ModelCatalogMatch {
-            const agent: *AppAgent = @ptrCast(@alignCast(ctx.?));
-            const app = appOf(agent);
-            if (comptime @hasDecl(App, "resolveModelCapabilitiesForRequest")) {
-                // Wait out a still-loading catalog so early delegation does not
-                // skip matching. Only cancellation maps to passthrough.
-                _ = app.resolveModelCapabilitiesForRequest(agent, raw_model) catch return .no_catalog;
-            }
-            if (comptime @hasDecl(App, "snapshotCachedModelIds")) {
-                var ids = (try app.snapshotCachedModelIds(alloc)) orelse return .no_catalog;
-                defer {
-                    for (ids.items) |id| alloc.free(id);
-                    ids.deinit(alloc);
-                }
-                return subagent_model_contract.matchCatalogModel(alloc, ids.items, raw_model);
-            }
-            return .no_catalog;
         }
 
         fn agentResolveModelCapabilities(ctx: *anyopaque, _: Allocator, model: []const u8) model_capabilities.ResolveError!model_capabilities.Capabilities {
@@ -1318,16 +1251,6 @@ pub fn Bindings(comptime App: type) type {
             else
                 try gateway_error_format.formatHttpErrorMessage(std.heap.c_allocator, status, detail);
             defer std.heap.c_allocator.free(message);
-            // A subagent's parent is told why its turn failed. This runs on
-            // the subagent's worker before its turn finishes, and the slot
-            // thread reads it only after the main loop ends the run.
-            if (comptime agents.hasAgentField(App, "child_run")) {
-                if (agent.child_run) |*run| if (run.turn) |turn| {
-                    const masked = try execution_memory.maskTextForDisplay(std.heap.c_allocator, message);
-                    defer std.heap.c_allocator.free(masked);
-                    turn.setFailureDiagnostic("provider_http_error", masked);
-                };
-            }
             const label = if (auth_failure) |failure|
                 try std.heap.c_allocator.print(
                     "⚠ {s} · {s}",
@@ -2688,47 +2611,6 @@ test "web progress callback keeps typed lifecycle facts during cancellation" {
         .query_started = "ignored",
     });
     try std.testing.expectEqual(@as(usize, 1), app.agent().worker.events.items.len);
-}
-
-test "subagent status renderer honors session and parent workspace toggles" {
-    const StatusApp = struct {
-        main_agent: struct {} = .{},
-        statusline_context: bool = true,
-        statusline_session: bool = true,
-        workspace_identity: @import("../workspace/statusline_identity.zig").Runtime = .{
-            .enabled = true,
-            .workspace_label = @constCast("~/fx"),
-            .branch_label = @constCast("feature/status"),
-        },
-
-        pub fn resolvedModelCapabilities(_: *@This(), _: []const u8) model_capabilities.Capabilities {
-            return .{ .supports_reasoning = true };
-        }
-
-        pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
-            return &self.main_agent;
-        }
-    };
-    var app = StatusApp{};
-    const renderer = Bindings(StatusApp).subagentStatusRenderer((&app).agent());
-    var buf: [256]u8 = undefined;
-    const status = types.SubagentStatus{
-        .model = "openai/gpt-5.5",
-        .effort = types.ReasoningEffort.literal("high"),
-        .input_tokens = 12_000,
-        .context_window = 100_000,
-        .session_title = "reviewer",
-    };
-
-    try std.testing.expectEqualStrings(
-        "gpt-5.5 · high · reviewer · 12k/100k 12% · ~/fx (feature/status)",
-        renderer.render(&buf, status),
-    );
-
-    app.statusline_context = false;
-    app.statusline_session = false;
-    app.workspace_identity.enabled = false;
-    try std.testing.expectEqualStrings("gpt-5.5 · high", renderer.render(&buf, status));
 }
 
 test "agent context and system notices share semantic transport with distinct fields" {

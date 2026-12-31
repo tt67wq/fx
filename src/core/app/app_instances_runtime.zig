@@ -534,15 +534,10 @@ pub fn Runtime(comptime App: type) type {
             }
         }
 
-        /// `/close`: closes the instance on screen and every subagent in its
-        /// tree. The next instance takes over and the host keeps running, the
-        /// first instance included. Closing the only open instance ends the
-        /// host, as `/exit` does.
+        /// `/close`: closes the instance on screen. The next instance takes
+        /// over and the host keeps running, the first instance included.
+        /// Closing the only open instance ends the host, as `/exit` does.
         pub fn closeOnScreen(app: *App) !void {
-            if (app.agent_on_screen) |child| if (child.agent.role == .subagent) {
-                try app.writeDomainNotice(.{ .topic = "instances", .tone = .neutral, .body = "/close closes an fx instance. This screen is a subagent's." }, true);
-                return;
-            };
             if (AgentsRuntime.openInstanceCount(app) <= 1) {
                 SessionRuntime.requestResumeHandoff(agents.screenAgentOf(app));
                 app.should_exit = true;

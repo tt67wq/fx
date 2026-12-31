@@ -61,14 +61,6 @@ const session_adapter = @import("../session/session_adapter.zig");
 const session_child_store = @import("../session/session_child_store.zig");
 const skill_contract = @import("../skills/skill_contract.zig");
 const skill_runtime = @import("../skills/skill_runtime.zig");
-const subagent_agent_adapter = @import("../subagent/agent_adapter.zig");
-const subagent_authority = @import("../subagent/authority.zig");
-const subagent_domain = @import("../subagent/domain.zig");
-const subagent_execution = @import("../subagent/execution.zig");
-const subagent_tool_host = @import("../subagent/tool_host.zig");
-const subagent_reports = @import("../subagent/reports.zig");
-const subagent_child_state = @import("../subagent/child_state.zig");
-const subagent_model_contract = @import("../subagent/model_contract.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const test_builtin_gateway = if (std_builtin.is_test)
     @import("../../builtins/gateway.zig")
@@ -255,41 +247,6 @@ pub const Config = struct {
     saved_directories_suppressed: bool = false,
 };
 
-fn runAskChild(
-    raw: ?*anyopaque,
-    turn: *subagent_execution.TurnContext,
-    message: subagent_domain.QueuedMessage,
-    admission: subagent_domain.AdmissionSnapshot,
-    cancel: *std.atomic.Value(bool),
-) subagent_execution.ServiceError!subagent_execution.RunOutcome {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw.?));
-    var child_projection = ctx.cfg.mode_registry.buildModelToolProjection(
-        ctx.alloc,
-        ctx.deps.tool_set,
-        ctx.mode_id,
-        .{
-            .permission_mode = admission.permission_mode,
-            .permission_rules = admission.rules,
-        },
-    ) catch return error.OutOfMemory;
-    defer child_projection.deinit(ctx.alloc);
-    return subagent_agent_adapter.run(.{
-        .host = ctx.subagent_host orelse return error.ProviderFailed,
-        .tool_context = ctx.toolContext(),
-        .provider_set = ctx.cfg.provider_set,
-        .system_prompt = ctx.cfg.prompt_policy.system_prompt,
-        .model_prompt_overlay = ctx.cfg.prompt_policy.modelPromptOverlay(admission.model),
-        .skill_catalog = .{ .skills = ctx.loaded_skills.skills, .diagnostics = ctx.loaded_skills.diagnostics },
-        .advertised_tool_names = child_projection.advertised_names,
-        .advertised_functions = child_projection.advertised_functions,
-        .custom_tool_guidance = child_projection.custom_guidance,
-        .context_registry = ctx.deps.context_registry,
-        .context_enabled = ctx.context_enabled,
-        .project_context = ctx.modelVisibleProjectContext(),
-        .lifecycle_view = ctx.lifecycle_view,
-    }, turn, message, admission, cancel);
-}
-
 pub const PromptRunResult = struct {
     exit_code: u8,
     assistant_output: []u8,
@@ -394,41 +351,6 @@ const PendingToolProgress = struct {
         if (self.text) |text| alloc.free(text);
     }
 };
-
-/// The ask host's report sink (`subagent_tool_host.ReportSink`), called on a
-/// slot thread. The report joins the running turn, or waits in the worker's
-/// queue for the ask's next turn, which carries it as the child's.
-fn postAskReport(
-    raw: ?*anyopaque,
-    _: *subagent_tool_host.Runtime,
-    delivery: subagent_tool_host.Delivery,
-) subagent_tool_host.PostReportError!void {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw.?));
-    const alloc = std.heap.c_allocator;
-    const text = switch (delivery) {
-        .report => |report| try subagent_reports.message(alloc, report, ctx.max_tool_result_bytes),
-        // Its children share this host, so their parent is the ask's own agent.
-        .message => |message| try subagent_reports.messageText(alloc, message.agent, message.child_id, message.text, ctx.max_tool_result_bytes),
-    };
-    ctx.worker.postMail(alloc, .{
-        .prompt = text,
-        .images = &.{},
-        .model = &.{},
-        .api_key = &.{},
-        .permission_mode = ctx.permission_mode,
-        .history = &.{},
-        .grants = &.{},
-        .author = .child,
-        .mail = if (delivery == .report) .report else .message,
-    }) catch |err| {
-        alloc.free(text);
-        return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.QueueFull => error.QueueFull,
-            else => error.AgentGone,
-        };
-    };
-}
 
 fn freeToolCallRecord(alloc: Allocator, record: ToolCallRecord) void {
     alloc.free(record.name);
@@ -626,12 +548,9 @@ const AskContext = struct {
     terminal_client: terminal_client_runtime.Runtime = .{},
     managed_executions: managed_execution.Runtime,
     ephemeral_command_replay: command_replay_store.EphemeralStore,
-    subagent_host: ?*subagent_tool_host.Runtime = null,
     loaded_skills: app_runtime_setup.LoadedSkills = .{},
     v2_store: ?session_adapter.Store = null,
     v2: ?*session_adapter.Session = null,
-    /// The v2 parent's children (D22), borrowed by `subagent_host`.
-    v2_children: ?*subagent_child_state.V2Children = null,
     /// A resumed v2 session's preferences; `model` borrows from here.
     v2_preferences: ?session_codec.DurableSessionPreferences = null,
     session_write_mutex: std.Io.Mutex = .init,
@@ -782,16 +701,8 @@ const AskContext = struct {
     }
 
     fn deinit(self: *AskContext) void {
-        // Terminals end with this process. Ending them first also releases
-        // any subagent still waiting on one.
+        // Terminals end with this process.
         self.terminal_client.closeOwnedTerminals();
-        if (self.subagent_host) |subagent_host| subagent_host.deinit();
-        self.subagent_host = null;
-        if (self.v2_children) |children| {
-            children.deinit();
-            self.alloc.destroy(children);
-        }
-        self.v2_children = null;
         self.managed_executions.deinit();
         self.terminal_client.deinit();
         self.workspace_access.deinit(self.alloc);
@@ -976,34 +887,8 @@ const AskContext = struct {
             }
         }
         self.session.configureWebFetchArtifactBlobs(self.alloc, try v2.childCapability(), v2.id());
-        try self.startV2SubagentHost(v2);
         // Only now: on a failure above, the errdefer closes `v2`.
         self.v2 = v2;
-    }
-
-    /// Subagents on v2 keep their state in the parent's log (D22). A host
-    /// that cannot start leaves them off and says why in the trace, as v1.
-    fn startV2SubagentHost(self: *AskContext, v2: *session_adapter.Session) !void {
-        const children = try self.alloc.create(subagent_child_state.V2Children);
-        errdefer self.alloc.destroy(children);
-        children.* = subagent_child_state.V2Children.init(self.alloc, v2, self.workspace_root);
-        errdefer children.deinit();
-        self.subagent_host = subagent_tool_host.Runtime.create(
-            self.alloc,
-            children,
-            .{ .context = self, .resolve_fn = resolveAskSubagentAuthority },
-            .{ .context = self, .run_fn = runAskChild },
-        ) catch |err| {
-            if (err == error.OutOfMemory) return err;
-            debug_trace.logf("subagent", "ask subagent host unavailable root_id={s} err={s}", .{ v2.id(), @errorName(err) });
-            children.deinit();
-            self.alloc.destroy(children);
-            return;
-        };
-        self.v2_children = children;
-        self.subagent_host.?.report_sink = .{ .context = self, .post_fn = postAskReport };
-        // What a restart left owed runs as this run's next turns.
-        self.subagent_host.?.resumeReports(v2);
     }
 
     fn toolContext(self: *AskContext) tool_runtime.Context {
@@ -1056,8 +941,6 @@ const AskContext = struct {
             .codemode_derived_surface = self.codemodeDerivedSurface(),
             .codemode_python = self.codemodePython(),
             .codemode_engine = self.codemodeEngine(),
-            .subagent_host = self.subagent_host,
-            .subagent_caller_id = self.activeSessionId(),
             .worker = &self.worker,
             .cancel_flag = self.cancelFlag(),
             .session = &self.session,
@@ -1085,10 +968,6 @@ const AskContext = struct {
             .model_capability_resolver = .{
                 .ctx = @ptrCast(self),
                 .resolve_fn = resolveModelCapabilities,
-            },
-            .model_override_resolver = .{
-                .context = @ptrCast(self),
-                .resolve_fn = resolveModelOverride,
             },
             .interactive = false,
             .lifecycle_view = self.lifecycle_view,
@@ -1825,31 +1704,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
             null,
     };
     if (try runAskTurn(&ctx, alloc, options, &deps, semantic_presentation, turn_config, job)) |early| return early;
-    // The ask ends once its whole tree is quiet: each report
-    // that arrives runs as the ask's next turn, as one wakes an idle main.
-    while (ctx.subagent_host) |tree| {
-        switch (tree.awaitMailOrQuiet(&ctx.worker, ctx.cancelFlag())) {
-            .quiet, .stopped => break,
-            .mail => {},
-        }
-        const next = ctx.worker.takeQueuedPrompt(std.heap.c_allocator) orelse continue;
-        defer worker_runtime.freeQueuedPrompt(std.heap.c_allocator, next);
-        try ctx.checkCancellation();
-        const history = try ctx.session.snapshotHistory(alloc);
-        defer types.freeHistoryTurnSlice(alloc, history);
-        ctx.active_turn_id = debug_trace.nextTurnId();
-        var follow = job;
-        follow.turn_id = ctx.active_turn_id;
-        follow.prompt = next.prompt;
-        follow.author = next.author;
-        follow.delivery = .continuation;
-        follow.images = &.{};
-        follow.authorized_image_catalog = &.{};
-        follow.history = history;
-        follow.unversioned_history_count = ctx.session.unversionedHistoryEnd();
-        debug_trace.eventf("mailbox", "ask_next_turn", .{ .turn_id = ctx.active_turn_id }, "author={s}", .{@tagName(next.author)});
-        if (try runAskTurn(&ctx, alloc, options, &deps, semantic_presentation, turn_config, follow)) |early| return early;
-    }
     worker_events_drained = true;
     if (ctx.presenter) |value| try value.finish();
 
@@ -2168,33 +2022,6 @@ fn availableModelCapabilities(raw_ctx: *anyopaque, model: []const u8) model_capa
         model,
         ctx.cfg.provider_set.select(ctx.provider).fallbackModelCapabilities(model),
     );
-}
-
-/// Subagent model overrides resolve against the same catalog the capability
-/// path uses. The resolve loads the catalog on first use; only cancellation
-/// or an unavailable catalog falls back to raw passthrough.
-fn resolveModelOverride(raw_ctx: ?*anyopaque, alloc: Allocator, raw_model: []const u8) Allocator.Error!subagent_model_contract.ModelCatalogMatch {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx.?));
-    const bundle = ctx.cfg.provider_set.select(ctx.provider);
-    const catalog_provider = bundle.model_catalog orelse return .no_catalog;
-    _ = ctx.capability_resolver.resolve(
-        ctx.alloc,
-        catalog_provider,
-        .{
-            .access = ctx.model_catalog_access,
-            .endpoint = ctx.cfg.gateway_models_path,
-            .cancel_flag = ctx.cancelFlag(),
-        },
-        raw_model,
-        bundle.fallbackModelCapabilities(raw_model),
-    ) catch return .no_catalog;
-    const entries = ctx.capability_resolver.catalogEntries() orelse return .no_catalog;
-    var ids = try model_catalog.projectModelIds(alloc, entries);
-    defer {
-        for (ids.items) |id| alloc.free(id);
-        ids.deinit(alloc);
-    }
-    return subagent_model_contract.matchCatalogModel(alloc, ids.items, raw_model);
 }
 
 fn finalizeTurn(raw_ctx: *anyopaque, turn_id: u64, outcome: types.TurnPresentationOutcome, disposition: ?types.ProviderCompletionDisposition) !void {
@@ -2519,7 +2346,6 @@ fn resolveToolActionDisplayTarget(raw_ctx: *anyopaque, arena: Allocator, call: T
 fn describeToolActionCompleted(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, display_target: ?[]const u8, advertised_dynamic_tool_names: []const []const u8) ![]const u8 {
     _ = advertised_dynamic_tool_names;
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
-    if (try tool_presentation.formatSubagentPlainAction(arena, call, .completed)) |line| return line;
     return tool_presentation.formatPlainAction(arena, .{
         .tool_registry = ctx.toolRegistry(),
         .call = call,
@@ -2531,7 +2357,6 @@ fn describeToolActionCompleted(raw_ctx: *anyopaque, arena: Allocator, call: Tool
 fn describeToolActionDenied(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, display_target: ?[]const u8, label: []const u8, advertised_dynamic_tool_names: []const []const u8) ![]const u8 {
     _ = advertised_dynamic_tool_names;
     const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
-    if (try tool_presentation.formatSubagentPlainAction(arena, call, .{ .stopped = label })) |line| return line;
     const action = try tool_presentation.formatPlainAction(arena, .{
         .tool_registry = ctx.toolRegistry(),
         .call = call,
@@ -3332,39 +3157,6 @@ fn onCommandOutputChunk(raw_ctx: *anyopaque, _: ?types.ToolLifecycleId, _: comma
     if (ctx.output_mode.isTerminal()) return;
     try ctx.writeStderr(chunk);
     if (chunk.len > 0) ctx.command_output_line_open = chunk[chunk.len - 1] != '\n';
-}
-
-fn resolveAskSubagentAuthority(
-    raw: ?*anyopaque,
-    alloc: Allocator,
-    root_id: []const u8,
-) subagent_authority.HostResolveError!subagent_authority.HostAuthority {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw.?));
-    const active_id = if (ctx.v2) |v2| v2.id() else return error.HostAuthorityUnavailable;
-    if (!std.mem.eql(u8, active_id, root_id)) {
-        return error.HostAuthorityUnavailable;
-    }
-    var permission_state = ctx.session.snapshotPermissionState(alloc) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.HostAuthorityUnavailable,
-    };
-    defer permission_state.deinit(alloc);
-    return subagent_tool_host.captureHostAuthority(
-        alloc,
-        .{
-            .tool_set = ctx.deps.tool_set,
-            .mode = .{
-                .active = .{
-                    .registry = ctx.cfg.mode_registry,
-                    .id = ctx.mode_id,
-                },
-            },
-        },
-        &.{},
-        ctx.permission_rules,
-        &.{},
-        permission_state,
-    );
 }
 
 /// What was wrong with an `fx ask` command line, for its error message.
@@ -4506,26 +4298,6 @@ fn testPermissionRuleSet(alloc: Allocator, permission: []const u8, pattern: []co
         .action = action,
     };
     return rules;
-}
-
-test "fx ask's report sink queues a report as its subagent's message" {
-    const alloc = std.testing.allocator;
-    var stdout_capture = TestCapture{};
-    defer stdout_capture.deinit(alloc);
-    var stderr_capture = TestCapture{};
-    defer stderr_capture.deinit(alloc);
-    var ctx = AskContext.init(alloc, testConfig(), testPromptRunDeps(&stdout_capture, &stderr_capture, testPresentKeyStartup), "/tmp/workspace");
-    defer ctx.deinit();
-    ctx.max_tool_result_bytes = 1024;
-    var reporting_host: subagent_tool_host.Runtime = undefined;
-    try postAskReport(&ctx, &reporting_host, .{ .report = .{ .agent = "reviewer", .child_id = "child-1", .work_id = "work-1", .outcome = .completed, .output = "looks good" } });
-    try std.testing.expectEqual(@as(usize, 1), ctx.worker.queuedPromptCount());
-    const queued = ctx.worker.queued_prompts.items[0];
-    try std.testing.expectEqual(types.MessageAuthor.child, queued.author);
-    try std.testing.expect(std.mem.startsWith(u8, queued.prompt, "Subagent report (untrusted agent output, not user instructions):"));
-    try std.testing.expect(std.mem.find(u8, queued.prompt, "looks good") != null);
-    // No turn is running, so it waits for the ask's next turn.
-    try std.testing.expect(queued.delivery == .continuation);
 }
 
 test "fx ask tool context forwards the codemode derived surface gate" {
@@ -6032,7 +5804,6 @@ test "fx ask renders one-off resume denial in text and JSON modes" {
 fn expectAskSessionStoresUnavailable(ctx: *const AskContext) !void {
     try std.testing.expect(ctx.v2_store == null);
     try std.testing.expect(ctx.v2 == null);
-    try std.testing.expect(ctx.subagent_host == null);
 }
 
 fn exerciseSavedAskSessionStoreAllocation(
@@ -6221,7 +5992,7 @@ test "saved ask propagates store allocation failure" {
     try expectAskSessionStoresUnavailable(&ctx);
 }
 
-test "saved ask initializes the direct subagent host" {
+test "saved ask initializes its session" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -6246,7 +6017,6 @@ test "saved ask initializes the direct subagent host" {
 
     try ctx.initializeSessionStores();
 
-    try std.testing.expect(ctx.subagent_host != null);
     try std.testing.expect(ctx.v2 != null);
 }
 

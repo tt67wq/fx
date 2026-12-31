@@ -31,11 +31,7 @@ const session_runtime = @import("../session/session.zig");
 const result_store = @import("../session/result_store.zig");
 const session_child_store = @import("../session/session_child_store.zig");
 const skill_runtime = @import("../skills/skill_runtime.zig");
-const subagent_agent_adapter = @import("../subagent/agent_adapter.zig");
 const app_agents_runtime = @import("app_agents_runtime.zig");
-const subagent_domain = @import("../subagent/domain.zig");
-const subagent_execution = @import("../subagent/execution.zig");
-const subagent_authority = @import("../subagent/authority.zig");
 const debug_trace = @import("../shared/debug_trace.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const tool_args = @import("../tooling/tool_args.zig");
@@ -134,158 +130,18 @@ pub fn Runtime(comptime App: type) type {
                 max_command_output_bytes,
                 gateway_retry_count,
                 gateway_chat_url,
-                childToolAuthority(agent),
+                null,
             );
         }
 
-        /// The current run of the agent this thread works for, when it is a
-        /// subagent.
-        /// The tools a turn may be shown. A subagent's come from its
-        /// admission's permission mode and rules, fixed when it was admitted;
-        /// in its own context it has no subagent host, so `subagent` is left
-        /// out. Main's come from the job's permission mode.
+        /// The tools a turn may be shown, from the job's permission mode.
         fn turnToolProjection(
             app: *App,
             agent: *AppAgent,
             alloc: Allocator,
             permission_mode: types.PermissionMode,
         ) !tool_projection_mod.EffectiveToolProjection {
-            if (comptime @hasDecl(App, "snapshotSubagentModelToolProjection")) {
-                if (childRun(agent)) |run| return app.snapshotSubagentModelToolProjection(
-                    agent,
-                    alloc,
-                    run.admission.permission_mode,
-                    run.admission.rules,
-                );
-            }
             return app.snapshotModelToolProjection(agent, alloc, permission_mode);
-        }
-
-        fn admittedTool(run: *const agents.ChildRun, name: []const u8) bool {
-            for (run.admission.tool_names) |tool| if (std.mem.eql(u8, tool, name)) return true;
-            return false;
-        }
-
-        fn childRun(agent: *AppAgent) ?*agents.ChildRun {
-            if (comptime !agents.hasAgentField(App, "child_run")) return null;
-            return if (agent.child_run) |*run| run else null;
-        }
-
-        /// A subagent's tools work under its run's admission, never main's
-        /// permission engine.
-        fn childToolAuthority(agent: *AppAgent) ?ToolAuthorityView {
-            const run = childRun(agent) orelse return null;
-            return .{
-                .mode = (if (comptime agents.hasAgentField(App, "permission_mode")) agent.permission_mode else null) orelse
-                    run.admission.permission_mode,
-                .grants = run.admission.grants,
-                .rules = run.admission.rules,
-            };
-        }
-
-        /// Narrows a tool context to a subagent's run: its own provider, model,
-        /// and credential, web search only when its provider has it, and no
-        /// subagent host, so a subagent never starts subagents. Its auto-mode
-        /// reviewer runs as main's does, on the user's requests the run
-        /// carries, never on main's messages to it. Hiding a tool from the model does
-        /// not stop a call to it; `childLiveToolAuthority` refuses any tool
-        /// outside the admission.
-        fn applyChildToolContext(app: *App, ctx: *tool_runtime.Context, run: *agents.ChildRun) void {
-            ctx.session_grants = run.admission.grants;
-            ctx.permission_state_override = &run.admission.permission_state;
-            ctx.advertised_dynamic_tool_names = run.admission.integration_names;
-            // A child's `subagent` calls go to its own host, which the tool
-            // context already holds, as main's go to main's.
-            // A child's approvals and questions go to its own worker, as
-            // main's do, for main's runs and the user's alike; main's screen
-            // borrows them while the child is hidden.
-            ctx.interactive = false;
-            ctx.ask_user_questions = true;
-            ctx.provider = run.admission.provider;
-            ctx.model = run.admission.model;
-            if (comptime @hasDecl(App, "providerSet")) {
-                const bundle = app.providerSet().select(run.admission.provider);
-                ctx.provider_capabilities = bundle.capabilities;
-                ctx.agent_stream_provider = bundle.agent_stream_or_unavailable();
-            }
-            if (run.credential) |credential| {
-                ctx.api_key = credential.token;
-                ctx.gateway_team = credential.gatewayTeam();
-                ctx.credential_source = credential.source;
-                ctx.account_id = credential.accountId();
-            }
-            if (!ctx.provider_capabilities.fx_search) {
-                ctx.web_search_backend = null;
-                ctx.web_search_runtime_ready = false;
-            }
-        }
-
-        /// A subagent turn's live tool authority: every tool call is decided
-        /// against the child's admission, resolved fresh for each call.
-        fn childLiveToolAuthority(run: *agents.ChildRun) runtime_deps.LiveToolAuthorityProvider {
-            return .{ .context = run, .resolve_fn = resolveChildLiveToolAction };
-        }
-
-        /// The permission mode a turn on the child decides its tools with when
-        /// no work of main's is in flight: a turn the user typed, or steering
-        /// left over after main's run ended. Null while main's run is in
-        /// flight, whose own work decides. The admission's mode already went
-        /// through the child's profile, which gives the same mode again.
-        fn userPermissionMode(run: *const agents.ChildRun) ?types.PermissionMode {
-            return if (run.inFlight()) null else run.admission.permission_mode;
-        }
-
-        fn resolveChildLiveToolAction(
-            raw: *anyopaque,
-            alloc: Allocator,
-            call: ToolCall,
-            workspace_root: []const u8,
-            target: []const u8,
-            target_kind: tool_dispatch.PermissionTargetKind,
-        ) !runtime_deps.ResolvedLiveToolAuthority {
-            const run: *agents.ChildRun = @ptrCast(@alignCast(raw));
-            return subagent_execution.resolveLiveToolActionFor(
-                run.authority_resolver,
-                run.child_id,
-                userPermissionMode(run),
-                alloc,
-                call,
-                workspace_root,
-                target,
-                target_kind,
-            );
-        }
-
-        pub fn toolContextForSubagent(
-            app: *App,
-            agent: *AppAgent,
-            ignored_list_entries: []const []const u8,
-            max_list_entries: usize,
-            max_read_file_bytes: usize,
-            max_read_file_lines: usize,
-            max_read_file_line_len: usize,
-            max_command_output_bytes: usize,
-            gateway_retry_count: usize,
-            gateway_chat_url: []const u8,
-            admission: subagent_domain.AdmissionSnapshot,
-        ) tool_runtime.Context {
-            return toolContextWithAuthority(
-                app,
-                agent,
-                ignored_list_entries,
-                max_list_entries,
-                max_read_file_bytes,
-                max_read_file_lines,
-                max_read_file_line_len,
-                max_command_output_bytes,
-                gateway_retry_count,
-                gateway_chat_url,
-                .{
-                    .mode = admission.permission_mode,
-                    .grants = admission.grants,
-                    .rules = admission.rules,
-                },
-            );
         }
 
         fn toolContextWithAuthority(
@@ -381,14 +237,6 @@ pub fn Runtime(comptime App: type) type {
                 else
                     .lua,
                 .tool_registry = if (comptime @hasDecl(App, "toolRegistry")) app.toolRegistry(agent) else .{},
-                .subagent_host = if (comptime agents.hasAgentField(App, "session_persistence"))
-                    app_session_runtime.Runtime(App).ownSubagentHost(agent)
-                else
-                    null,
-                .subagent_caller_id = if (comptime agents.hasAgentField(App, "session_persistence"))
-                    app_session_runtime.Runtime(App).activeSessionId(agent)
-                else
-                    null,
                 .permission_mode = permission_snapshot.mode,
                 .permission_grants = permission_grants,
                 .permission_rules = permission_rules,
@@ -420,7 +268,6 @@ pub fn Runtime(comptime App: type) type {
                 .tool_progress_ctx = @ptrCast(agent),
                 .on_tool_progress = app_callbacks.Bindings(App).onToolProgress,
                 .nested_tool_lifecycle = .{ .context = @ptrCast(agent), .push_fn = app_callbacks.Bindings(App).pushNestedToolLifecycle },
-                .subagent_status_renderer = app_callbacks.Bindings(App).subagentStatusRenderer(agent),
                 .lifecycle_view = app.lifecycle_view,
                 .lifecycle_scope = lifecycleContext(app, agent).scope,
             };
@@ -448,8 +295,6 @@ pub fn Runtime(comptime App: type) type {
                 ctx.on_web_search_progress = app_callbacks.Bindings(App).onWebSearchProgress;
             }
             ctx.model_capability_resolver = app_callbacks.Bindings(App).modelCapabilityResolver(agent);
-            ctx.model_override_resolver = app_callbacks.Bindings(App).modelOverrideResolver(agent);
-            if (childRun(agent)) |run| applyChildToolContext(app, &ctx, run);
             return ctx;
         }
 
@@ -935,12 +780,8 @@ pub fn Runtime(comptime App: type) type {
             if (comptime @hasDecl(App, "providerSet")) deps.agent_stream_provider = app.providerSet().select(job.provider).agent_stream_or_unavailable();
             deps.cache_warmer = cacheWarmerFor(app, agent);
             deps.compaction_failure = failure_provenance;
-            // Hiding a tool does not stop a call to it: a subagent's calls are
-            // decided against its admission, so `subagent` and any tool or
-            // integration outside it are refused.
-            if (childRun(agent)) |run| deps.live_tool_authority = childLiveToolAuthority(run);
             const semantic_presentation = app_callbacks.Bindings(App).semanticPresentationSink(agent);
-            var config = buildQueuedPromptConfig(
+            const config = buildQueuedPromptConfig(
                 app,
                 agent,
                 job,
@@ -951,31 +792,6 @@ pub fn Runtime(comptime App: type) type {
                 &tool_projection,
                 session_child_capability,
             );
-            // A subagent is shown only the built-in tools its run was admitted
-            // with, the ones its live authority lets it call.
-            var child_tools = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-            defer child_tools.deinit();
-            if (childRun(agent)) |run| {
-                const shown: subagent_agent_adapter.Shown = .{ .admitted = .{
-                    .tools = run.admission.tool_names,
-                    .starts_subagents = app_session_runtime.Runtime(App).ownSubagentHost(agent) != null,
-                } };
-                config.advertised_tool_names = try subagent_agent_adapter.childToolNames(
-                    child_tools.allocator(),
-                    config.advertised_tool_names,
-                    deps.tool_registry,
-                    shown,
-                );
-                config.advertised_functions = try subagent_agent_adapter.childFunctions(
-                    child_tools.allocator(),
-                    config.advertised_functions,
-                    deps.tool_registry,
-                    shown,
-                );
-                // The vision fallback is offered as a tool, so a run not
-                // admitted with `vision` is not offered it.
-                if (!admittedTool(run, "vision")) config.provider_capabilities.vision_fallback = false;
-            }
             const process_result = agent_runtime.processAgentPrompt(&agent.session.agent, &deps, semantic_presentation, lifecycleContext(app, agent), config, job);
             try process_result;
         }
@@ -1075,16 +891,6 @@ pub fn Runtime(comptime App: type) type {
         }
 
         fn lifecycleContext(app: *App, agent: *AppAgent) agent_runtime.LifecycleContext {
-            if (childRun(agent)) |run| return .{
-                .view = app.lifecycle_view,
-                .scope = .{
-                    .kind = .subagent,
-                    .workspace_root = app.workspace_root,
-                    .session_id = run.child_id,
-                    .subagent_id = run.subagent_id,
-                },
-                .outcome_allocator = app.alloc,
-            };
             return .{
                 .view = app.lifecycle_view,
                 .scope = .{
@@ -1096,235 +902,6 @@ pub fn Runtime(comptime App: type) type {
                         null,
                 },
                 .outcome_allocator = app.alloc,
-            };
-        }
-
-        /// Binds a child's run to the child's own agent, started on first use,
-        /// so its turn runs on that agent's worker. Runs on the run's slot
-        /// thread and waits for the main loop.
-        pub fn bindSubagentWorker(
-            raw: ?*anyopaque,
-            turn: *subagent_execution.TurnContext,
-            cancel: *std.atomic.Value(bool),
-        ) subagent_execution.ServiceError!void {
-            const app: *App = @ptrCast(@alignCast(raw.?));
-            var post = app_agents_runtime.Post{ .turn = turn };
-            app_agents_runtime.postAndWait(&app.child_handoffs, &post, cancel) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.Cancelled => error.Cancelled,
-                error.Failed => error.ProviderFailed,
-            };
-        }
-
-        /// Runs one child turn on the child's own agent, which runs main's
-        /// code: the run is handed to the main loop, which sends the message
-        /// to the agent as if typed, and this waits until its turn is saved to
-        /// the child's log or ends. Runs on the run's slot thread, after
-        /// `bindSubagentWorker`.
-        pub fn runSubagentChild(
-            raw: ?*anyopaque,
-            turn: *subagent_execution.TurnContext,
-            message: subagent_domain.QueuedMessage,
-            admission: subagent_domain.AdmissionSnapshot,
-            cancel: *std.atomic.Value(bool),
-        ) subagent_execution.ServiceError!subagent_execution.RunOutcome {
-            const app: *App = @ptrCast(@alignCast(raw.?));
-            if (turn.hosted_worker == null) return error.ProviderFailed;
-            var run = try prepareChildRun(app, turn, message, admission);
-            var completion: agents.ChildRunCompletion = .{};
-            run.completion = &completion;
-            var post = app_agents_runtime.Post{ .turn = turn, .run = run, .message = message.content };
-            defer if (post.run) |*unsent| {
-                unsent.completion = null;
-                unsent.turn = null;
-                unsent.deinit(app.alloc);
-            };
-            app_agents_runtime.postAndWait(&app.child_handoffs, &post, cancel) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.Cancelled => error.Cancelled,
-                error.Failed => error.ProviderFailed,
-            };
-            return switch (app_agents_runtime.waitForCompletion(&completion, cancel, turn.workerRuntime())) {
-                .completed => .completed,
-                .cancelled => error.Cancelled,
-                .failed => error.ProviderFailed,
-            };
-        }
-
-        /// What a child's run takes from its admission alone: the admission,
-        /// the system prompt with the child's profile and `overlay`, and the
-        /// credential for the admission's provider when main's does not
-        /// authorize it. A run's turn context, when there is one, records why
-        /// a credential could not be had.
-        const ChildRunBase = struct {
-            admission: subagent_domain.AdmissionSnapshot,
-            system_prompt: []u8,
-            credential: ?credentials.Credential,
-        };
-
-        fn prepareChildRunBase(
-            app: *App,
-            child_id: []const u8,
-            resolver: *subagent_authority.Resolver,
-            overlay: []const u8,
-            admission: subagent_domain.AdmissionSnapshot,
-            turn: ?*subagent_execution.TurnContext,
-        ) subagent_execution.ServiceError!ChildRunBase {
-            const alloc = app.alloc;
-            // The tool context and prompt are those of the instance at the
-            // top of the child's tree, so a launched instance's subagents use
-            // its provider and approvals, not the first instance's.
-            const root = rootInstanceOfChild(app, child_id);
-            const base_context = app.subagentToolContextForAdmission(root, admission);
-            var credential: ?credentials.Credential = null;
-            errdefer if (credential) |*value| value.deinit(alloc);
-            if (admission.provider == .configured or
-                !model_provider.authorizesCredential(admission.provider, base_context.credential_source))
-            {
-                credential = auth_runtime.prepareCredential(
-                    alloc,
-                    base_context.oauth_transport,
-                    base_context.secret_store,
-                    admission.provider,
-                    base_context.credential_source,
-                ) catch |err| {
-                    if (err == error.OutOfMemory) return error.OutOfMemory;
-                    if (turn) |value| value.setFailureDiagnostic("model_credential_resolution_failed", @errorName(err));
-                    return error.ProviderFailed;
-                };
-                if (credential == null) {
-                    if (turn) |value| value.setFailureDiagnostic("model_credential_missing", admission.model);
-                    return error.ProviderFailed;
-                }
-            }
-            var prompt_arena = std.heap.ArenaAllocator.init(alloc);
-            defer prompt_arena.deinit();
-            const system_prompt = try alloc.dupe(u8, try subagent_agent_adapter.childSystemPrompt(
-                prompt_arena.allocator(),
-                subagent_agent_adapter.childProfile(resolver, child_id),
-                app.promptPolicy(root).system_prompt,
-                try childRole(app, prompt_arena.allocator(), child_id, resolver, turn),
-                overlay,
-            ));
-            errdefer alloc.free(system_prompt);
-            const owned_admission = admission.clone(alloc) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.AdmissionFailed,
-            };
-            return .{ .admission = owned_admission, .system_prompt = system_prompt, .credential = credential };
-        }
-
-        /// The instance at the top of child `child_id`'s tree, or the first
-        /// instance while the child is not yet bound to the host that
-        /// started it. Takes the authority lock, which guards the list.
-        /// A subagent's name and its parent's, for its system prompt. The
-        /// parent is the agent whose own subagent host has `resolver`: `main`
-        /// for main or an instance, otherwise that subagent. Names belong to
-        /// `arena`.
-        fn childRole(
-            app: *App,
-            arena: Allocator,
-            child_id: []const u8,
-            resolver: *subagent_authority.Resolver,
-            turn: ?*subagent_execution.TurnContext,
-        ) Allocator.Error!subagent_agent_adapter.Role {
-            var role: subagent_agent_adapter.Role = .{
-                .name = if (turn) |value| value.child_name orelse child_id else child_id,
-                .parent = profiles.main_name,
-            };
-            if (comptime !@hasField(App, "child_agents")) return role;
-            app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-            defer app.permission_state.authority_mutex.unlock(io_mod.getIo());
-            for (app.child_agents.items) |child| {
-                if (std.mem.eql(u8, child.id, child_id) and child.name.len > 0) role.name = try arena.dupe(u8, child.name);
-                if (child.agent.role != .subagent) continue;
-                const own_host = child.agent.session_persistence.subagent_host orelse continue;
-                if (own_host.authorityResolver() == resolver) role.parent = try arena.dupe(u8, child.displayName());
-            }
-            return role;
-        }
-
-        fn rootInstanceOfChild(app: *App, child_id: []const u8) *AppAgent {
-            if (comptime !@hasField(App, "child_agents")) return &app.main_agent;
-            app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-            defer app.permission_state.authority_mutex.unlock(io_mod.getIo());
-            for (app.child_agents.items) |child| {
-                if (std.mem.eql(u8, child.id, child_id)) return child.agent.root_instance orelse &app.main_agent;
-            }
-            return &app.main_agent;
-        }
-
-        fn freeChildRunBase(alloc: Allocator, base: *ChildRunBase) void {
-            base.admission.deinit(alloc);
-            alloc.free(base.system_prompt);
-            if (base.credential) |*value| value.deinit(alloc);
-        }
-
-        /// Everything a child agent's turns read from this run, prepared off
-        /// the main loop: its admission, system prompt, and credential
-        /// (`prepareChildRunBase`), and the root user's request for the
-        /// permission reviewer.
-        fn prepareChildRun(
-            app: *App,
-            turn: *subagent_execution.TurnContext,
-            message: subagent_domain.QueuedMessage,
-            admission: subagent_domain.AdmissionSnapshot,
-        ) subagent_execution.ServiceError!agents.ChildRun {
-            const alloc = app.alloc;
-            const child_id = turn.child_id orelse return error.AdmissionFailed;
-            const work_id = turn.active_work_id orelse return error.AdmissionFailed;
-            const resolver = turn.live_authority orelse return error.AdmissionFailed;
-            var base = try prepareChildRunBase(app, child_id, resolver, message.system_prompt_overlay, admission, turn);
-            errdefer freeChildRunBase(alloc, &base);
-            const owned_child_id = try alloc.dupe(u8, child_id);
-            errdefer alloc.free(owned_child_id);
-            const owned_work_id = try alloc.dupe(u8, work_id);
-            errdefer alloc.free(owned_work_id);
-            const intent = try alloc.dupe(u8, message.root_user_intent_context);
-            errdefer alloc.free(intent);
-            const messages = try alloc.alloc([]u8, message.root_user_messages.len);
-            var copied: usize = 0;
-            errdefer {
-                for (messages[0..copied]) |value| alloc.free(value);
-                alloc.free(messages);
-            }
-            for (message.root_user_messages) |value| {
-                messages[copied] = try alloc.dupe(u8, value);
-                copied += 1;
-            }
-            return .{
-                .child_id = owned_child_id,
-                .admission = base.admission,
-                .authority_resolver = resolver,
-                .system_prompt = base.system_prompt,
-                .credential = base.credential,
-                .root_user_intent_context = intent,
-                .root_user_messages = messages,
-                .root_user_evidence_complete = message.root_user_evidence_complete,
-                .work_id = owned_work_id,
-                .turn = turn,
-            };
-        }
-
-        /// The run the turns the user starts on a subagent's own screen read:
-        /// built as main's runs are, from `admission`, with the child's
-        /// `instructions` as its overlay. It has no work id, since no request
-        /// of main's started it. The caller owns the run.
-        pub fn prepareOwnTurnRun(
-            app: *App,
-            child_id: []const u8,
-            resolver: *subagent_authority.Resolver,
-            instructions: []const u8,
-            admission: subagent_domain.AdmissionSnapshot,
-        ) subagent_execution.ServiceError!agents.ChildRun {
-            var base = try prepareChildRunBase(app, child_id, resolver, instructions, admission, null);
-            errdefer freeChildRunBase(app.alloc, &base);
-            return .{
-                .child_id = try app.alloc.dupe(u8, child_id),
-                .admission = base.admission,
-                .authority_resolver = resolver,
-                .system_prompt = base.system_prompt,
-                .credential = base.credential,
             };
         }
 
@@ -1355,17 +932,8 @@ pub fn Runtime(comptime App: type) type {
         ) agent_runtime.Config {
             const prompt_policy = app.promptPolicy(agent);
             const workspace = turnWorkspace(app);
-            const child_run = childRun(agent);
-            // Work the parent started runs as a subagent turn, as it does
-            // without a child agent: the parent's steering is labeled as
-            // its feedback, and the reviewer judges it against the root
-            // user's requests.
-            const parent_run: ?*agents.ChildRun = if (child_run) |run| (if (run.startedByParent()) run else null) else null;
             return .{
-                .system_prompt = if (child_run) |run|
-                    if (run.system_prompt.len > 0) run.system_prompt else prompt_policy.system_prompt
-                else
-                    prompt_policy.system_prompt,
+                .system_prompt = prompt_policy.system_prompt,
                 .model_prompt_overlay = prompt_policy.modelPromptOverlay(job.model),
                 .skill_catalog = catalog,
                 .skill_bindings = bindings,
@@ -1395,12 +963,7 @@ pub fn Runtime(comptime App: type) type {
                 .access_scope = workspace.access_scope,
                 .session_child_capability = session_child_capability,
                 .context_limits = if (comptime @hasField(App, "context_limits")) app.context_limits else .{},
-                .origin = if (parent_run != null) .subagent else .root,
                 .enforce_response_language = if (comptime @hasField(App, "enforce_response_language")) app.enforce_response_language else true,
-                .root_user_intent_context = if (parent_run) |run| run.root_user_intent_context else "",
-                .root_user_messages = if (parent_run) |run| run.root_user_messages else &.{},
-                .root_user_evidence_complete = if (parent_run) |run| run.root_user_evidence_complete else false,
-                .subagent_id = if (parent_run) |run| run.subagent_id else 0,
             };
         }
     };
@@ -1449,14 +1012,6 @@ fn formatToolAction(
             specLabel(spec, state, denied_label),
             display_target orelse spec.label_arg_default,
         );
-    }
-    if (try tool_presentation.subagentAction(arena, call, switch (state) {
-        .active => .active,
-        .completed => .completed,
-        .denied => .{ .stopped = denied_label.? },
-    })) |action| {
-        defer action.deinit(arena);
-        return formatToolActionValue(arena, action.label, action.detail);
     }
     const args = tool_args.parseToolArgsObject(arena, call.arguments_json) catch {
         return formatInvalidArgsToolAction(arena, state, denied_label);
@@ -1717,7 +1272,6 @@ const FakeApp = struct {
         session: session_runtime.SessionRuntime = .{ .max_history_turns = 4 },
         session_persistence: app_session_runtime.Persistence = .{},
         worker: worker_runtime.WorkerRuntime = .{},
-        child_run: ?agents.ChildRun = null,
     },
     skills_dir: []const u8 = "/tmp/skills",
     permission_state: app_permission_runtime.State = .{},
@@ -1794,26 +1348,6 @@ const FakeApp = struct {
         self.lifecycle_runtime.deinit();
     }
 
-    fn subagentToolContextForAdmission(
-        self: *FakeApp,
-        _: anytype,
-        admission: subagent_domain.AdmissionSnapshot,
-    ) tool_runtime.Context {
-        return Runtime(FakeApp).toolContextForSubagent(
-            self,
-            self.agent(),
-            &test_ignored_list_entries,
-            100,
-            1024,
-            40,
-            120,
-            2048,
-            2,
-            test_gateway_chat_url,
-            admission,
-        );
-    }
-
     fn snapshotModelToolProjection(
         self: *FakeApp,
         _: anytype,
@@ -1825,32 +1359,6 @@ const FakeApp = struct {
         if (self.snapshot_barrier) |barrier| barrier.wait();
         self.snapshot_permission_rule_pattern = if (self.permission_engine.rules.rules.len > 0)
             self.permission_engine.rules.rules[0].pattern
-        else
-            null;
-        if (self.snapshot_tools_error) |err| return err;
-        const advertised_names = try alloc.alloc([]const u8, 0);
-        errdefer alloc.free(advertised_names);
-        const advertised_functions = try alloc.alloc(model_tool_schema.FunctionSchema, 0);
-        errdefer alloc.free(advertised_functions);
-        return .{
-            .advertised_names = advertised_names,
-            .advertised_functions = advertised_functions,
-            .custom_guidance = try alloc.dupe(u8, self.snapshot_custom_guidance),
-        };
-    }
-
-    pub fn snapshotSubagentModelToolProjection(
-        self: *FakeApp,
-        _: anytype,
-        alloc: Allocator,
-        permission_mode: PermissionMode,
-        permission_rules: types.PermissionRuleSet,
-    ) !tool_projection_mod.EffectiveToolProjection {
-        self.snapshot_tools_count += 1;
-        self.snapshot_permission_mode = permission_mode;
-        if (self.snapshot_barrier) |barrier| barrier.wait();
-        self.snapshot_permission_rule_pattern = if (permission_rules.rules.len > 0)
-            permission_rules.rules[0].pattern
         else
             null;
         if (self.snapshot_tools_error) |err| return err;
@@ -2048,8 +1556,8 @@ test "app agent runtime builds tool context from app state" {
     try std.testing.expect(ctx.cancel_flag.? == &app.agent().worker.worker_cancel_requested);
     try std.testing.expectEqual(&app.agent().worker, ctx.worker);
     try std.testing.expect(!@hasField(tool_runtime.Context, "background"));
-    try std.testing.expect(ctx.subagent_host == null);
-    try std.testing.expect(ctx.subagent_caller_id == null);
+    try std.testing.expect(!@hasField(tool_runtime.Context, "subagent_host"));
+    try std.testing.expect(!@hasField(tool_runtime.Context, "subagent_caller_id"));
     try std.testing.expectEqual(&app.agent().session, ctx.session);
     try std.testing.expectEqual(&app.agent().change_tracker, ctx.tracker.?);
     const child_ctx = Runtime(FakeApp).childToolContext(ctx);
@@ -2437,37 +1945,6 @@ test "tool labels preserve skill name value" {
     const install_completed = try app.describeToolActionCompleted(app.agent(), arena, install_call);
     try std.testing.expect(std.mem.find(u8, install_completed, "Installed skill") != null);
     try std.testing.expect(std.mem.find(u8, install_completed, "vercel-labs/agent-skills") != null);
-}
-
-test "subagent labels show named request and reply" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var app = try FakeApp.init(alloc);
-    defer app.deinit();
-
-    // The builtin subagent spec is gone (ISSUE-87); label formatting still
-    // resolves a registered spec, so this test registers its own.
-    var subagent_tool = test_builtin_tools.skill;
-    subagent_tool.name = "subagent";
-    subagent_tool.executor_kind = .subagent;
-    subagent_tool.activity_kind = .subagent;
-    const label_tools = [_]tool_dispatch.Tool{subagent_tool};
-    app.tool_registry = .{ .tools = &label_tools };
-
-    const subagent_call: ToolCall = .{
-        .id = "subagent",
-        .name = "subagent",
-        .arguments_json = "{\"request\":{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"Check replay\"}}",
-    };
-
-    const active = try app.describeToolAction(app.agent(), arena, subagent_call);
-    try std.testing.expectEqualStrings("● reviewer working\x1b[0m \x1b[38;5;245m· Check replay\x1b[0m", active);
-
-    const completed = try app.describeToolActionCompleted(app.agent(), arena, subagent_call);
-    try std.testing.expectEqualStrings("● sent to reviewer\x1b[0m \x1b[38;5;245m· Check replay\x1b[0m", completed);
 }
 
 test "app agent runtime refreshes enabled project context through registry" {
@@ -2889,144 +2366,6 @@ test "app agent runtime clears active turn settings when queued prompt setup fai
 
     const effective = app.agent().worker.effectiveAgentTurnSettings();
     try std.testing.expectEqual(types.ReasoningEffort.literal("low"), effective.effort);
-}
-
-test "a subagent turn's tool projection uses its immutable admission permission rules" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc);
-    defer app.deinit();
-
-    var live_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("bash"),
-        .pattern = @constCast("live-rule"),
-        .action = .deny,
-    }};
-    app.permission_engine.rules = .{ .rules = &live_rules };
-    defer app.permission_engine.rules = .{};
-
-    var admission_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("bash"),
-        .pattern = @constCast("admitted-rule"),
-        .action = .allow,
-    }};
-    const admission = try subagent_domain.captureAdmission(alloc, .{
-        .parent_id = "parent",
-        .source_id = "parent",
-        .model = "test-model",
-        .effort = .auto,
-        .permission_mode = .auto,
-        .rules = .{ .rules = &admission_rules },
-    });
-    app.main_agent.child_run = .{
-        .child_id = try alloc.dupe(u8, "child"),
-        .admission = admission,
-        .authority_resolver = undefined,
-    };
-    defer {
-        app.main_agent.child_run.?.deinit(alloc);
-        app.main_agent.child_run = null;
-    }
-
-    var replacement_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("bash"),
-        .pattern = @constCast("replacement-rule"),
-        .action = .ask,
-    }};
-    var barrier = ProjectionBarrier{};
-    app.snapshot_barrier = &barrier;
-    app.snapshot_tools_error = error.TestExpectedEqual;
-    const Project = struct {
-        app: *FakeApp,
-        done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
-        err: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            defer self.done.store(true, .release);
-            // The job's own mode is main's; a subagent's turn ignores it.
-            var projection = Runtime(FakeApp).turnToolProjection(self.app, (self.app).agent(), std.testing.allocator, .yolo) catch |err| {
-                self.err = err;
-                return;
-            };
-            projection.deinit(std.testing.allocator);
-        }
-    };
-    var project = Project{ .app = &app };
-    const projection_thread = try std.Thread.spawn(.{}, Project.run, .{&project});
-    var joined = false;
-    defer if (!joined) {
-        barrier.release.store(true, .release);
-        projection_thread.join();
-    };
-    const observation_deadline = io_mod.milliTimestamp() + 5_000;
-    while (!barrier.entered.load(.acquire) and
-        !project.done.load(.acquire) and
-        io_mod.milliTimestamp() < observation_deadline)
-    {
-        io_mod.sleep(std.time.ns_per_ms);
-    }
-    if (!barrier.entered.load(.acquire)) {
-        barrier.release.store(true, .release);
-        projection_thread.join();
-        joined = true;
-        return error.TestProjectionNotEntered;
-    }
-    app.permission_engine.rules = .{ .rules = &replacement_rules };
-    barrier.release.store(true, .release);
-    projection_thread.join();
-    joined = true;
-
-    try std.testing.expectEqual(error.TestExpectedEqual, project.err.?);
-    try std.testing.expectEqualStrings(
-        "admitted-rule",
-        app.snapshot_permission_rule_pattern orelse return error.TestExpectedEqual,
-    );
-}
-
-test "subagent tool context uses immutable admission authority" {
-    const alloc = std.testing.allocator;
-    var app = try FakeApp.init(alloc);
-    defer app.deinit();
-
-    var live_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("bash"),
-        .pattern = @constCast("live-rule"),
-        .action = .deny,
-    }};
-    app.permission_engine.rules = .{ .rules = &live_rules };
-    defer app.permission_engine.rules = .{};
-
-    var admission_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("bash"),
-        .pattern = @constCast("admitted-rule"),
-        .action = .allow,
-    }};
-    const admission_grants = [_]types.PermissionGrant{.{
-        .tool_name = @constCast("run_command"),
-        .target_path = @constCast("/tmp/workspace::zig build"),
-    }};
-    var admission = try subagent_domain.captureAdmission(alloc, .{
-        .parent_id = "parent",
-        .source_id = "parent",
-        .model = "test-model",
-        .effort = .auto,
-        .permission_mode = .auto,
-        .rules = .{ .rules = &admission_rules },
-        .grants = &admission_grants,
-    });
-    defer admission.deinit(alloc);
-
-    const ctx = app.subagentToolContextForAdmission(app.agent(), admission);
-    try std.testing.expectEqual(PermissionMode.auto, ctx.permission_mode);
-    try std.testing.expectEqual(@as(usize, 1), ctx.permission_rules.rules.len);
-    try std.testing.expectEqualStrings(
-        "admitted-rule",
-        ctx.permission_rules.rules[0].pattern,
-    );
-    try std.testing.expectEqual(@as(usize, 1), ctx.permission_grants.len);
-    try std.testing.expectEqualStrings(
-        "run_command",
-        ctx.permission_grants[0].tool_name,
-    );
 }
 
 test "app agent runtime settles queued snapshot ownership when prompt admission fails" {

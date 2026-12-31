@@ -38,7 +38,6 @@ const context_contract = @import("../../workspace/context_contract.zig");
 const tool_preparation = @import("../tool_preparation.zig");
 const command_admission = @import("../../permissions/command_admission.zig");
 const auto_classifier_context = @import("../../shared/root_user_context.zig");
-const subagent_model_contract = @import("../../subagent/model_contract.zig");
 const agent_mail = @import("../../shared/agent_mail.zig");
 
 const runtime_config = @import("config.zig");
@@ -3810,44 +3809,6 @@ fn filterMaterializedProviderCalls(
     }
     return .{ .calls = filtered, .removed = calls.len - keep_count };
 }
-
-const ParallelSubagentCompletionPublisher = struct {
-    deps: *const AgentRuntimeDeps,
-    turn_id: u64,
-    advertised_dynamic_tool_names: []const []const u8,
-    step_ctx: debug_trace.TraceContext,
-
-    fn notify(
-        raw: *anyopaque,
-        arena: Allocator,
-        call: ToolCall,
-        attempt: runtime_parallel_execution.ParallelToolAttempt,
-        _: usize,
-    ) void {
-        const self: *ParallelSubagentCompletionPublisher = @ptrCast(@alignCast(raw));
-        switch (attempt) {
-            .completed => |result| {
-                _ = runtime_tool_presentation.publishSubagentCompletionPreview(
-                    self.deps,
-                    arena,
-                    self.turn_id,
-                    call,
-                    result.execution,
-                    self.advertised_dynamic_tool_names,
-                ) catch |err| {
-                    debug_trace.eventf(
-                        "subagent",
-                        "parallel_completion_preview_failed",
-                        self.step_ctx,
-                        "call_id={s} error={s}",
-                        .{ call.id, @errorName(err) },
-                    );
-                };
-            },
-            .cancelled => {},
-        }
-    }
-};
 
 fn finishPendingParallelCancelled(
     deps: *const AgentRuntimeDeps,
@@ -10722,8 +10683,6 @@ fn executeCallPreparation(
         .none => false,
         .read_only => root_action_permission_mode == .auto or
             root_action_permission_mode == .yolo,
-        // Each call is reviewed before the group starts.
-        .subagent => true,
     };
     const parallel_candidate_len = if (parallel_permission_eligible)
         parallel_group.len
@@ -11110,16 +11069,6 @@ fn executeCallPreparation(
                 .classification_complete = executable_classification_complete.items,
                 .presentation_group_id = step_state.stream_ctx.provisional_statuses.presentation_group_id,
             };
-            var completion_publisher = ParallelSubagentCompletionPublisher{
-                .deps = deps,
-                .turn_id = turn_id,
-                .advertised_dynamic_tool_names = step_state.advertised_dynamic_tool_names,
-                .step_ctx = step_state.step_ctx,
-            };
-            const attempt_observer: ?runtime_parallel_execution.ParallelAttemptObserver = if (parallel_group.kind == .subagent)
-                .{ .ctx = &completion_publisher, .notify = ParallelSubagentCompletionPublisher.notify }
-            else
-                null;
             // Keep parallel attempt copies on a batch-scoped arena so
             // large results are released when the batch scope exits
             // instead of lingering on the turn arena. History keeps
@@ -11131,7 +11080,6 @@ fn executeCallPreparation(
                 .format_ctx = &parallel_exec_ctx,
                 .format_error = runtime_parallel_execution.parallelHookFormatError,
                 .cancel_flag = config.cancel_flag,
-                .attempt_observer = attempt_observer,
             });
         }
         defer {

@@ -61,9 +61,6 @@ pub fn QuestionRuntime(comptime App: type) type {
         }
 
         pub fn cancelQuestionPrompt(app: *App, agent: *AppAgent) !void {
-            if (comptime @hasDecl(App, "answerLentQuestion")) {
-                if (try app.answerLentQuestion(cancelQuestionPrompt)) return;
-            }
             const route_recovery = isRouteRecoveryPrompt(agent);
             interrupt.traceInterruptRequested(app, agent, "input_question");
             if (!route_recovery) {
@@ -88,12 +85,8 @@ pub fn QuestionRuntime(comptime App: type) type {
         }
 
         pub fn submitQuestionBatch(app: *App, agent: *AppAgent) !void {
-            if (comptime @hasDecl(App, "answerLentQuestion")) {
-                if (try app.answerLentQuestion(submitQuestionBatch)) return;
-            }
             if (comptime @hasDecl(App, "screenAgentId")) {
-                debug_trace.eventf("host", "question_answered", .{}, "agent={s} screen={s}", .{
-                    app.subagentIdOf(agent) orelse "main",
+                debug_trace.eventf("host", "question_answered", .{}, "screen={s}", .{
                     app.screenAgentId(),
                 });
             }
