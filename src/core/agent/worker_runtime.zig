@@ -4611,38 +4611,9 @@ fn dupeToolResultMemory(
     source: ?types.ToolResultMemory,
 ) !?types.ToolResultMemory {
     const memory = source orelse return null;
-    const output_handle = if (memory.output_handle) |handle|
-        try alloc.dupe(u8, handle)
-    else
-        null;
-    errdefer if (output_handle) |handle| alloc.free(handle);
-    const preview = if (memory.preview) |value|
-        try alloc.dupe(u8, value)
-    else
-        null;
-    errdefer if (preview) |value| alloc.free(value);
-    const command_output_replay = if (memory.command_output_replay) |replay|
-        try types.dupeCommandOutputReplay(alloc, replay)
-    else
-        null;
-    errdefer if (command_output_replay) |replay| types.freeCommandOutputReplay(alloc, replay);
-    // ISSUE-79: the codemode nested-call snapshot must survive the
-    // cross-thread event clone, or the live detail view loses it.
-    const nested_calls = try types.dupeNestedCallSnapshots(alloc, memory.nested_calls);
-    errdefer types.freeNestedCallSnapshots(alloc, nested_calls);
-    return .{
-        .output_handle = output_handle,
-        .preview = preview,
-        .output_bytes = memory.output_bytes,
-        .stored_output_bytes = memory.stored_output_bytes,
-        .truncated = memory.truncated,
-        .model_view_covers_full_file = memory.model_view_covers_full_file,
-        .command_output_replay = command_output_replay,
-        .command_process_presentation = memory.command_process_presentation,
-        .terminal_action_presentation = memory.terminal_action_presentation,
-        .nested_calls = nested_calls,
-        .nested_call_overflow = memory.nested_call_overflow,
-    };
+    // ISSUE-85: the cross-thread event clone shares the full-field clone in
+    // types.zig so a new ToolResultMemory field never silently drops here.
+    return try types.dupeToolResultMemory(alloc, memory);
 }
 
 fn freeToolResultMemory(
@@ -4650,12 +4621,7 @@ fn freeToolResultMemory(
     memory: ?types.ToolResultMemory,
 ) void {
     const value = memory orelse return;
-    if (value.output_handle) |handle| alloc.free(@constCast(handle));
-    if (value.preview) |preview| alloc.free(@constCast(preview));
-    if (value.command_output_replay) |replay| {
-        types.freeCommandOutputReplay(alloc, replay);
-    }
-    types.freeNestedCallSnapshots(alloc, value.nested_calls);
+    types.freeToolResultMemory(alloc, value);
 }
 
 test "tool result memory clone keeps the codemode nested snapshot" {
