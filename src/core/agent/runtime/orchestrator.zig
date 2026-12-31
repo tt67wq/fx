@@ -7624,6 +7624,5699 @@ test "compaction activity transaction settles only after publication and preserv
     }
 }
 
+/// Turn-scoped locals of processQueuedPromptLoop that stay alive across steps (T-86 mechanical split).
+const PromptTurnState = struct {
+    request_capabilities: model_capabilities.Capabilities = undefined,
+    stable_prefix: []const ChatMessage = undefined,
+    refreshed_prefix: std.ArrayList(ChatMessage) = undefined,
+    image_route_state: image_route.State = undefined,
+    history_messages: []const ChatMessage = undefined,
+    within_turn_suffix: std.ArrayList(ChatMessage) = undefined,
+    local_grants: std.ArrayList(PermissionGrant) = undefined,
+    turn_file_mutation_denials: runtime_tool_admission.TurnFileMutationDenials = undefined,
+    turn_review_cache: runtime_tool_admission.TurnReviewCache = undefined,
+    terminal_validation_retry: runtime_tool_admission.TerminalValidationRetryState = undefined,
+    shell_execution_failure_retry: runtime_tool_admission.ShellExecutionFailureRetryState = undefined,
+    identical_failure_escalation: runtime_tool_admission.IdenticalFailureEscalationState = undefined,
+    malformed_arguments_retry: runtime_tool_admission.MalformedArgumentsRetryState = undefined,
+    active_compaction_handoff: ?[]const u8 = undefined,
+    active_compaction_history_tail: []const ChatMessage = undefined,
+    trace_count_after_compaction: bool = undefined,
+    compaction_history: []const HistoryTurn = undefined,
+    compacted_suffix_len: usize = undefined,
+    explicit_note_index: ?usize = undefined,
+    completed_tool_names: std.ArrayList([]u8) = undefined,
+    context_delivery_state: context_contract.DeliveryState = undefined,
+    replaced_note_sources: std.ArrayList([]const u8) = undefined,
+    remind_sources: std.ArrayList([]const u8) = undefined,
+    note_stamps: std.ArrayList(types.ContextNoteSource) = undefined,
+    instruction_read_check: InstructionReadCheck = undefined,
+    session_start_stamps: []const context_contract.RuleStamp = undefined,
+    pending_context_notes: std.ArrayList(ChatMessage) = undefined,
+    covered_update: ?[]const u8 = undefined,
+    refresh_rules: bool = undefined,
+    root_user_intent_context: []const u8 = undefined,
+    active_api_key: []const u8 = undefined,
+    owned_refreshed_api_key: ?[]u8 = undefined,
+    summary_accumulator: runtime_telemetry.TurnSummaryAccumulator = undefined,
+    finish_trace: PromptFinishTrace = undefined,
+    interrupted_persisted: bool = undefined,
+    silent_tool_steps: usize = undefined,
+    continuation_injected: bool = undefined,
+    empty_reply_nudged: bool = undefined,
+    length_retry_output_tokens: ?u32 = undefined,
+    length_resend_effort: ?types.ReasoningEffort = undefined,
+    last_step_ctx: TraceContext = undefined,
+    current_step_index: usize = undefined,
+    last_tool_call_name: []const u8 = undefined,
+    last_tool_call_id: []const u8 = undefined,
+    last_gateway_message_count: usize = undefined,
+    selected_dynamic_tools: std.ArrayList(agent_stream_provider.DynamicFunctionTool) = undefined,
+    current_user_effective: ChatMessage = undefined,
+    pending_image_ids: []const usize = undefined,
+    configured_first_tool_choice_pending: bool = undefined,
+    active_presentation_group_id: ?types.ToolPresentationGroupId = undefined,
+    attachment_dimensions: image_attachments.AttachmentDimensionCache = undefined,
+    response_language_expectation: ?response_language.Script = undefined,
+    response_language_correction_attempted: bool = undefined,
+    recovery_strategy: ?resend_strategy.Strategy = undefined,
+    recovery_cause: types.ModelRecoveryCause = undefined,
+    preserved_tool_evidence: resend_strategy.ToolEvidence = undefined,
+    restore_recovery_source: bool = undefined,
+    recovery_resume: ?types.RecoveryResume = undefined,
+    runtime_context: runtime_context_state.State = undefined,
+    step: usize = undefined,
+};
+
+/// Step-scoped locals shared by the five step phases (T-86 mechanical split).
+const StepState = struct {
+    step_ctx: TraceContext = undefined,
+    overlay_arena: Allocator = undefined,
+    ephemeral_overlay: std.ArrayList(ChatMessage) = undefined,
+    provider_prompt: ProviderPromptProjection = undefined,
+    gateway_instructions: std.ArrayList(ChatMessage) = undefined,
+    gateway_messages: std.ArrayList(ChatMessage) = undefined,
+    current_user_message_index: usize = undefined,
+    stream_ctx: runtime_assistant_stream.StreamChunkContext = undefined,
+    request_recovery: runtime_request_recovery.RequestRecovery = undefined,
+    stream_result: runtime_gateway_step.StreamResult = undefined,
+    stream_result_set: bool = undefined,
+    gateway_model: []const u8 = undefined,
+    successful_gateway_model: []const u8 = undefined,
+    successful_request_cost: ?runtime_prompt_context.RequestCost = undefined,
+    successful_vision_route: runtime_vision_contracts.VisionRoute = undefined,
+    successful_vision_mode: runtime_gateway_step.VisionToolMode = undefined,
+    reset_stream_for_next_attempt: bool = undefined,
+    http_failure_notice_shown: bool = undefined,
+    credential_reload_pending: bool = undefined,
+    auth_retry_used: bool = undefined,
+    assistant_prefill_recovery_used: bool = undefined,
+    skip_next_preflight_refresh: bool = undefined,
+    context_overflow_recovery: ContextOverflowRecoveryState = undefined,
+    request_size_retries: usize = undefined,
+    request_images_last_refused: ?usize = undefined,
+    recovery_has_unexecuted_tool_start: bool = undefined,
+    successful_recovery_strategy: ?resend_strategy.Strategy = undefined,
+    completion: types.ModelCompletion = undefined,
+    provider_replay: ?types.ProviderReplay = undefined,
+    filtered_provider_calls: FilteredProviderCalls = undefined,
+    partial_assistant: []const u8 = undefined,
+    disposition: types.ProviderCompletionDisposition = undefined,
+    terminal_provider_completion: bool = undefined,
+    final_provider_replay: ?types.ProviderReplay = undefined,
+    step_batch: runtime_tool_batch.StepBatchState = undefined,
+    settled_vision_ids: std.ArrayList(usize) = undefined,
+    parallel_skip_until: usize = undefined,
+    presentation_group_id: types.ToolPresentationGroupId = undefined,
+    steering_action: SteeringBoundaryAction = undefined,
+    resend_effort: ?types.ReasoningEffort = undefined,
+    step_effort: types.ReasoningEffort = undefined,
+    advertised_dynamic_tools: []const agent_stream_provider.DynamicFunctionTool = undefined,
+    advertised_dynamic_tool_names: [][]const u8 = undefined,
+    response_language_hold_until_completion: bool = undefined,
+
+    /// The loop reads these before any phase writes them (stream_result's
+    /// cleanup defer, the request-recovery settle defer, the parallel skip,
+    /// and the settled-vision list), so they start defined, as the original
+    /// loop locals did.
+    fn init() StepState {
+        return .{
+            .stream_result = undefined,
+            .stream_result_set = false,
+            .recovery_has_unexecuted_tool_start = false,
+            .parallel_skip_until = 0,
+            .settled_vision_ids = .empty,
+        };
+    }
+};
+
+/// Locals one request attempt builds and its settle phase reads (T-86 mechanical split).
+const RequestAttemptState = struct {
+    vision_route: runtime_vision_contracts.VisionRoute = undefined,
+    vision_mode: runtime_gateway_step.VisionToolMode = undefined,
+    request_unwrap: bool = undefined,
+    request_messages: []const ChatMessage = undefined,
+    request_data: agent_stream_provider.RequestData = undefined,
+    prepared_request_body: ?[]const u8 = undefined,
+    request_cost_for_attempt: ?runtime_prompt_context.RequestCost = undefined,
+    request_images_for_attempt: usize = undefined,
+};
+
+/// Locals the tool-batch preparation builds and the batch phases read (T-86 mechanical split).
+const ToolBatchState = struct {
+    prepared_tool_calls: []PreparedToolCall = undefined,
+    effective_tool_calls: []ToolCall = undefined,
+    pending_assistant: ChatMessage = undefined,
+    preparation_batch: tool_preparation.ReadyCallBatch = undefined,
+    context_deferred_calls: []bool = undefined,
+    context_delta: bool = undefined,
+};
+
+/// Locals one tool call's preparation builds and its execution reads (T-86 mechanical split).
+const CallState = struct {
+    tool_call: ToolCall = undefined,
+    root_live_permission_mode: ?types.PermissionMode = undefined,
+    tool_display_target: ?[]const u8 = undefined,
+    parallel_len: usize = undefined,
+};
+
+/// Outcome of one step phase: continue to the next phase, restart the step loop, or end the turn.
+const PhaseOutcome = enum { proceed, next_step, finish_turn };
+
+/// Outcome of one request attempt inside sendRequest's retry loop.
+const RequestAttemptOutcome = enum { retry, next_step, finish_turn, done };
+
+/// Outcome of one tool call inside executeBatch's per-call loop.
+const CallOutcome = enum { proceed, next_call, finish_turn };
+
+/// Step opening: context assembly, note injection, steering boundary, and the
+/// provider prompt projection (T-86: moved verbatim from processQueuedPromptLoop).
+fn prepareStep(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+) !PhaseOutcome {
+    _ = agent;
+    _ = skills;
+    _ = lifecycle;
+    _ = semantic_presentation;
+    step_state.step_ctx = .{ .turn_id = turn_id, .step_id = debug_trace.nextStepId(), .subagent_id = config.subagent_id };
+    step_state.presentation_group_id = runtime_tool_presentation.presentationGroupForStep(
+        turn_state.active_presentation_group_id,
+        turn_id,
+        step_state.step_ctx.step_id,
+    );
+    turn_state.last_step_ctx = step_state.step_ctx;
+    if (config.cancel_flag.load(.seq_cst)) {
+        if (try append_immediate_steering_after_cancel(
+            deps,
+            arena,
+            &turn_state.within_turn_suffix,
+            turn_id,
+            "",
+        )) return .next_step;
+        runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+        try persistCancelledTurn(deps, finalization, job, null, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+        turn_state.finish_trace.finish("interrupted");
+        return .finish_turn;
+    }
+    _ = overlay_arena_state.reset(.retain_capacity);
+    step_state.overlay_arena = overlay_arena_state.allocator();
+    // A changed runtime context joins this boundary before its steering,
+    // as the notes above do (D93, D94).
+    var current_runtime_context: std.ArrayList(ChatMessage) = .empty;
+    try deps.append_runtime_context(deps.ctx, step_state.overlay_arena, &current_runtime_context);
+    const was_captured = turn_state.runtime_context.captured != null;
+    const runtime_update = try turn_state.runtime_context.refresh(arena, step_state.overlay_arena, current_runtime_context.items);
+    if (!was_captured and turn_state.runtime_context.captured != null) {
+        finalization.captured_runtime_context = turn_state.runtime_context.captured;
+        debug_trace.logf("context", "runtime context captured step={d} messages={d}", .{ turn_state.current_step_index, turn_state.runtime_context.messages().len });
+    }
+    if (runtime_update) |note| {
+        try turn_state.within_turn_suffix.append(arena, .{ .role = .system, .content = note, .context_note = true });
+        debug_trace.logf("context", "runtime context update queued step={d} bytes={d}", .{ turn_state.current_step_index, note.len });
+    }
+    step_state.steering_action = try observe_steering_boundary(deps, arena, step_state.overlay_arena, &turn_state.within_turn_suffix, turn_id, .model);
+    if (step_state.steering_action == .handoff) {
+        try finish_steering_handoff(
+            deps,
+            finalization,
+            job,
+            turn_state.completed_tool_names.items,
+            &turn_state.interrupted_persisted,
+            step_state.step_ctx,
+            turn_state.within_turn_suffix.items,
+            stop_state,
+            &turn_state.finish_trace,
+        );
+        return .finish_turn;
+    }
+    step_state.ephemeral_overlay = .empty;
+    try step_state.ephemeral_overlay.appendSlice(step_state.overlay_arena, turn_state.runtime_context.messages());
+    step_state.provider_prompt = try build_provider_prompt_with_response_language_control(
+        step_state.overlay_arena,
+        turn_state.stable_prefix,
+        step_state.ephemeral_overlay.items,
+        turn_state.history_messages,
+        turn_state.current_user_effective,
+        turn_state.within_turn_suffix.items,
+        config.origin,
+        config.enforce_response_language,
+        turn_state.response_language_correction_attempted,
+        turn_state.active_compaction_handoff,
+        turn_state.active_compaction_history_tail,
+        turn_state.compacted_suffix_len,
+    );
+    step_state.gateway_instructions = step_state.provider_prompt.instructions;
+    step_state.gateway_messages = step_state.provider_prompt.messages;
+    const initial_decision_pending = turn_state.recovery_strategy == .continue_after_confirmed_tool;
+    turn_state.last_gateway_message_count = step_state.gateway_instructions.items.len + step_state.gateway_messages.items.len +
+        @intFromBool(initial_decision_pending);
+    step_state.current_user_message_index = step_state.provider_prompt.current_user_index;
+    step_state.response_language_hold_until_completion =
+        response_language_context_conflicts(turn_state.response_language_expectation, turn_state.stable_prefix) or
+        response_language_context_conflicts(turn_state.response_language_expectation, step_state.ephemeral_overlay.items) or
+        response_language_context_conflicts(turn_state.response_language_expectation, turn_state.history_messages) or
+        response_language_context_conflicts(turn_state.response_language_expectation, turn_state.within_turn_suffix.items);
+
+    debug_trace.logf("agent", "step start step={d} limit={d} messages={d}", .{ turn_state.current_step_index, config.agent_step_limit, step_state.gateway_instructions.items.len + step_state.gateway_messages.items.len });
+    debug_trace.eventf("agent", "step_begin", step_state.step_ctx, "step_index={d} step_limit={d} gateway_messages={d}", .{ turn_state.current_step_index, config.agent_step_limit, step_state.gateway_instructions.items.len + step_state.gateway_messages.items.len });
+    return .proceed;
+}
+
+/// Delivers a saved reply after recovery, or restores the stream source
+/// (T-86: moved verbatim from processQueuedPromptLoop).
+fn restoreRecoveredSource(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+) !PhaseOutcome {
+    _ = agent;
+    _ = overlay_arena_state;
+    _ = turn_id;
+    _ = skills;
+    _ = config;
+    _ = semantic_presentation;
+    if (turn_state.restore_recovery_source) {
+        if (turn_state.restore_recovery_source) {
+            const checkpoint = job.recovery_checkpoint.?;
+            turn_state.restore_recovery_source = false;
+            // The reply finished before the turn was saved as done: deliver
+            // it as saved. A steer that arrived, or a stop hook still to run,
+            // means the turn goes on, so those cases restart as before.
+            if (deliversSavedResponse(checkpoint) and step_state.steering_action == .none and
+                (!lifecycle.view.hasStop() or stop_state.dispatched))
+            {
+                debug_trace.eventf(
+                    "agent",
+                    "recovery_delivered_saved_response",
+                    step_state.step_ctx,
+                    "bytes={d}",
+                    .{checkpoint.assistant_source.len},
+                );
+                // A host that already holds the reply got its closing newline
+                // too; one that holds none of the turn gets both now.
+                try step_state.stream_ctx.restoreRecoverySource(
+                    checkpoint.assistant_source,
+                    job.recovery_source_already_presented,
+                );
+                if (!job.recovery_source_already_presented) try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+                try finishCommonAssistantTerminal(
+                    deps,
+                    finalization,
+                    arena,
+                    job,
+                    turn_state.within_turn_suffix.items,
+                    &turn_state.summary_accumulator,
+                    .{ .history = checkpoint.assistant_source },
+                    .completed,
+                    null,
+                    &turn_state.finish_trace,
+                    "recovered_assistant",
+                    .{ .role = .assistant, .content = checkpoint.assistant_source },
+                );
+                return .finish_turn;
+            }
+            try step_state.stream_ctx.restoreRecoverySource(
+                checkpoint.assistant_source,
+                job.recovery_source_already_presented,
+            );
+            try step_state.stream_ctx.beginRecoveryAttempt();
+        }
+    }
+    return .proceed;
+}
+
+/// The step's model request: advertised tools, attempt flags, the recovery
+/// start handshake, and the build/settle retry loop (T-86). The stream_ctx and
+/// request_recovery lifetimes register in the caller's step scope, as before.
+fn sendRequest(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+) !PhaseOutcome {
+    step_state.advertised_dynamic_tools = turn_state.selected_dynamic_tools.items;
+    step_state.advertised_dynamic_tool_names = try arena.alloc([]const u8, step_state.advertised_dynamic_tools.len);
+    for (step_state.advertised_dynamic_tools, 0..) |tool, index| step_state.advertised_dynamic_tool_names[index] = tool.name;
+    step_state.stream_result = undefined;
+    step_state.stream_result_set = false;
+    step_state.gateway_model = job.model;
+    step_state.successful_gateway_model = "";
+    step_state.successful_request_cost = null;
+    step_state.successful_vision_route = .native_images;
+    step_state.successful_vision_mode = .unavailable;
+    step_state.reset_stream_for_next_attempt = false;
+    // The current failure's HTTP error notice is already on screen.
+    step_state.http_failure_notice_shown = false;
+    // The next send reads the stored credential again, after a sign-in.
+    step_state.credential_reload_pending = false;
+    step_state.auth_retry_used = false;
+    step_state.assistant_prefill_recovery_used = false;
+    step_state.skip_next_preflight_refresh = false;
+    step_state.context_overflow_recovery = .ready;
+    step_state.request_size_retries = 0;
+    // The images the last request refused for its size carried.
+    step_state.request_images_last_refused = null;
+    step_state.recovery_has_unexecuted_tool_start = false;
+    step_state.successful_recovery_strategy = null;
+
+    const resumed = turn_state.recovery_resume;
+    turn_state.recovery_resume = null;
+    if (try step_state.request_recovery.start(resumed) == null) {
+        // The module asks before resending a resumed request. The turn
+        // reaches the log now, with the question's record, so Esc ends
+        // it and a relaunch asks again
+        // (`tests/tla/recovery/Resume.tla` CancelNeverResumes).
+        try persistRecoveryCheckpoint(
+            deps,
+            finalization,
+            job,
+            turn_state.within_turn_suffix.items,
+            "",
+            step_state.gateway_model,
+            0,
+            false,
+            turn_state.recovery_cause,
+            turn_state.recovery_strategy,
+            turn_state.preserved_tool_evidence,
+            step_state.step_ctx,
+            step_state.request_recovery.sendRecord(),
+        );
+        if (try step_state.request_recovery.waitForSend() == null) {
+            runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+            try step_state.request_recovery.cancel();
+            try persistCancelledTurn(deps, finalization, job, "", turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+            turn_state.finish_trace.finish("interrupted");
+            return .finish_turn;
+        }
+    }
+
+    while (true) {
+        var attempt: RequestAttemptState = .{};
+        switch (try buildRequestAttempt(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
+            arena,
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+            &attempt,
+        )) {
+            .retry => continue,
+            .next_step => return .next_step,
+            .finish_turn => return .finish_turn,
+            .done => {},
+        }
+        switch (try settleRequestAttempt(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
+            arena,
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+            &attempt,
+        )) {
+            .retry => continue,
+            .next_step => return .next_step,
+            .finish_turn => return .finish_turn,
+            .done => break,
+        }
+    }
+    return .proceed;
+}
+
+/// Initializes this step's stream context (T-86: moved verbatim from
+/// processQueuedPromptLoop). Its deinit defer registers in the caller's step scope.
+fn initStepStreamContext(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    turn_id: u64,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+) void {
+    step_state.stream_ctx = runtime_assistant_stream.StreamChunkContext{
+        .hooks = deps,
+        .flush_assistant_stream_per_content_chunk = deps.flush_assistant_stream_per_content_chunk,
+        .semantic_presentation = semantic_presentation,
+        .token_progress = &turn_state.summary_accumulator,
+        .turn_id = turn_id,
+        .step_id = step_state.step_ctx.step_id,
+        .response_language_expected = turn_state.response_language_expectation,
+        .response_language_hold_until_completion = step_state.response_language_hold_until_completion,
+        .provisional_statuses = .{
+            .presentation_group_id = step_state.presentation_group_id,
+        },
+    };
+}
+
+/// Initializes this step's RequestRecovery (T-86: moved verbatim from
+/// processQueuedPromptLoop). Its deinit/endWithError defers register in the
+/// caller's step scope.
+fn initStepRequestRecovery(
+    deps: *const AgentRuntimeDeps,
+    config: Config,
+    step_state: *StepState,
+) void {
+    // This step's model request, recovered by `src/core/recovery/`: it
+    // decides when to resend after a transient failure, and the status
+    // line says so. Prefill, language, image-size, and overflow retries
+    // stay fx's own and resend inside the same module send.
+    step_state.request_recovery = runtime_request_recovery.RequestRecovery.init(deps, config.cancel_flag, step_state.step_ctx);
+    step_state.request_recovery.continue_flag = config.recovery_continue_flag;
+}
+
+/// Builds one request attempt: preflight refresh, image routing, projections,
+/// request body, and the compaction decision (T-86: moved verbatim from
+/// processQueuedPromptLoop's request loop).
+fn buildRequestAttempt(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    attempt: *RequestAttemptState,
+) !RequestAttemptOutcome {
+    _ = overlay_arena_state;
+    _ = semantic_presentation;
+    if (step_state.reset_stream_for_next_attempt) {
+        try step_state.stream_ctx.beginRecoveryAttempt();
+        step_state.reset_stream_for_next_attempt = false;
+    }
+
+    step_state.gateway_model = job.model;
+    const just_rebuilt_request = step_state.skip_next_preflight_refresh and turn_state.active_compaction_handoff != null and step_state.context_overflow_recovery != .pending;
+    if (step_state.skip_next_preflight_refresh and !step_state.credential_reload_pending) {
+        step_state.skip_next_preflight_refresh = false;
+    } else {
+        step_state.skip_next_preflight_refresh = false;
+        _ = try refreshGatewayCredentialForJob(
+            deps,
+            std.heap.c_allocator,
+            job,
+            if (step_state.credential_reload_pending) .reload else .if_needed,
+            &turn_state.active_api_key,
+            &turn_state.owned_refreshed_api_key,
+            step_state.step_ctx,
+        );
+        step_state.credential_reload_pending = false;
+    }
+    step_state.provider_prompt = try build_provider_prompt_with_response_language_control(
+        step_state.overlay_arena,
+        turn_state.stable_prefix,
+        step_state.ephemeral_overlay.items,
+        turn_state.history_messages,
+        turn_state.current_user_effective,
+        turn_state.within_turn_suffix.items,
+        config.origin,
+        config.enforce_response_language,
+        turn_state.response_language_correction_attempted,
+        turn_state.active_compaction_handoff,
+        turn_state.active_compaction_history_tail,
+        turn_state.compacted_suffix_len,
+    );
+    step_state.gateway_instructions = step_state.provider_prompt.instructions;
+    step_state.gateway_messages = step_state.provider_prompt.messages;
+    step_state.current_user_message_index = step_state.provider_prompt.current_user_index;
+    debug_trace.eventf("agent", "before_provider_preflight", step_state.step_ctx, "model={s} messages={d}", .{ step_state.gateway_model, step_state.gateway_instructions.items.len + step_state.gateway_messages.items.len });
+    try appendRecoveryConversationContext(
+        step_state.overlay_arena,
+        &step_state.gateway_messages,
+        turn_state.recovery_strategy,
+    );
+    const recovery_source_messages = step_state.gateway_messages.items;
+    // One image decision per request, read from one capability
+    // snapshot: the core asks for capabilities first when it must,
+    // and every route, mode, and tool image choice below follows the
+    // decision it returns (`tests/tla/image_route/spec/ImageRoute.tla`
+    // OneSnapshot).
+    const user_images = requestUserImages(recovery_source_messages, step_state.current_user_message_index);
+    var image_event: image_route.Event = .{ .request_ready = .{
+        .user_images = job.images.len > 0 or user_images.this_turn,
+        .earlier_images = user_images.earlier,
+        .pending_images = turn_state.pending_image_ids.len > 0,
+        .tool_images = requestHasToolImages(recovery_source_messages),
+        .fallback = config.provider_capabilities.vision_fallback and deps.tool_registry.lookup("vision") != null,
+        .catalog_down = if (deps.model_catalog_unavailable) |unavailable| unavailable(deps.ctx) else false,
+    } };
+    var image_decision: ?image_route.Decision = null;
+    var image_failure: ?image_route.FailReason = null;
+    var notify_catalog_down = false;
+    // Ends: the core asks for capabilities at most once per turn, and
+    // its reply never asks again (ImageRoute.tla ResolveOncePerTurn).
+    while (true) {
+        const image_out = image_route.step(turn_state.image_route_state, image_event);
+        turn_state.image_route_state = image_out.state;
+        var reply: ?image_route.Event = null;
+        for (image_out.effects()) |effect| switch (effect) {
+            .resolve_capabilities => {
+                turn_state.request_capabilities = try deps.resolve_model_capabilities(deps.ctx, step_state.overlay_arena, step_state.gateway_model);
+                reply = .{ .capabilities_resolved = turn_state.request_capabilities.image_input_support };
+            },
+            .notify_catalog_down => notify_catalog_down = true,
+            .send => |chosen| image_decision = chosen,
+            .fail => |reason| image_failure = reason,
+        };
+        image_event = reply orelse break;
+    }
+    if (image_failure) |reason| switch (reason) {
+        .capability_unknown => {
+            diagnostics.recordModelCatalogEvent(true, .image_gate, "model={s} image_support=unknown err=ModelImageCapabilityUnavailable", .{step_state.gateway_model});
+            return error.ModelImageCapabilityUnavailable;
+        },
+        .no_native_image => {
+            diagnostics.recordModelCatalogEvent(true, .image_gate, "model={s} image_support=non_native err=SubscriptionNativeImageUnavailable", .{step_state.gateway_model});
+            return error.SubscriptionNativeImageUnavailable;
+        },
+    };
+    // Each request ends in exactly one send or fail (ImageRoute.tla
+    // Answered), so a missing decision is a bug in the core.
+    const image_choice = image_decision.?;
+    attempt.vision_route = if (image_choice.route == .fallback)
+        .text_only
+    else
+        .native_images;
+    attempt.vision_mode = visionToolMode(image_choice.mode);
+    debug_trace.eventf(
+        "agent",
+        "vision_policy",
+        step_state.step_ctx,
+        "model={s} image_support={s} route={s} mode={s} pending_images={d} tool_images={s} earlier_images={s}",
+        .{
+            step_state.gateway_model,
+            @tagName(turn_state.image_route_state.support),
+            @tagName(image_choice.route),
+            @tagName(image_choice.mode),
+            turn_state.pending_image_ids.len,
+            @tagName(image_choice.tool_images),
+            @tagName(image_choice.earlier_images),
+        },
+    );
+    const projected_request_messages = blk: {
+        // The core fails a request whose images attached this turn
+        // have no route, so the user images left on that route came
+        // from earlier turns. They stay in the history and leave this
+        // request as notes (ImageRoute.tla NoSilentWithhold).
+        if (image_choice.route == .unavailable) {
+            break :blk try image_attachments.withholdEarlierImages(step_state.overlay_arena, recovery_source_messages, image_choice.earlier_images);
+        }
+        if (job.authorized_image_catalog.len == 0 and job.images.len == 0) {
+            break :blk recovery_source_messages;
+        }
+        break :blk switch (image_choice.route) {
+            .native => try runtime_vision_contracts.project_native_messages(
+                step_state.overlay_arena,
+                recovery_source_messages,
+                step_state.current_user_message_index,
+                deps.agent_stream_provider,
+                .{ .provider = job.provider, .model = step_state.gateway_model },
+            ),
+            .fallback => fallback: {
+                if (job.authorized_image_catalog.len == 0) {
+                    return error.MissingAuthorizedImageCatalog;
+                }
+                break :fallback try runtime_vision_contracts.project_text_only_messages(
+                    step_state.overlay_arena,
+                    recovery_source_messages,
+                    step_state.current_user_message_index,
+                    job.authorized_image_catalog,
+                );
+            },
+            // Handled above.
+            .unavailable => unreachable,
+        };
+    };
+    if (image_choice.route == .native and projected_request_messages.len < recovery_source_messages.len) {
+        debug_trace.logf("history", "native_vision_history_projected removed_messages={d} reason=native_image_input", .{
+            recovery_source_messages.len - projected_request_messages.len,
+        });
+    }
+    // Also maps legacy terminal history onto shell.
+    attempt.request_unwrap = request_unwrap_eligible(attempt.vision_mode);
+    const terminal_request_messages = try project_terminal_request_messages(
+        step_state.overlay_arena,
+        deps.tool_registry,
+        attempt.request_unwrap,
+        projected_request_messages,
+        deps.agent_stream_provider,
+        .{ .provider = job.provider, .model = step_state.gateway_model },
+    );
+    const subagent_request_messages = try project_subagent_request_messages(
+        step_state.overlay_arena,
+        deps.tool_registry,
+        attempt.request_unwrap,
+        terminal_request_messages,
+        deps.agent_stream_provider,
+        .{ .provider = job.provider, .model = step_state.gateway_model },
+    );
+    if (terminal_request_messages.ptr != projected_request_messages.ptr or subagent_request_messages.ptr != terminal_request_messages.ptr) {
+        debug_trace.logf("history", "legacy_tool_history_projected terminal={s} subagent={s} messages={d}", .{
+            if (terminal_request_messages.ptr != projected_request_messages.ptr) "true" else "false",
+            if (subagent_request_messages.ptr != terminal_request_messages.ptr) "true" else "false",
+            subagent_request_messages.len,
+        });
+    }
+    // Images the session dropped leave every request as notes.
+    const result_request_messages = try image_attachments.withholdDroppedImages(step_state.overlay_arena, try project_read_tool_result_request_messages(
+        step_state.overlay_arena,
+        attempt.request_unwrap,
+        subagent_request_messages,
+    ));
+    const materialized_messages = if (image_choice.route == .native) native: {
+        const loaded_messages = try runtime_execution_memory.materializeToolImages(step_state.overlay_arena, config, result_request_messages);
+        const max_dimension = image_data.requestMaxDimension(image_data.countRequestImages(loaded_messages));
+        const safe_tool_messages = try runtime_execution_memory.withholdRequestToolImages(step_state.overlay_arena, loaded_messages, max_dimension, config.max_tool_result_bytes);
+        const projection = try image_attachments.withholdOversizedAttachments(
+            step_state.overlay_arena,
+            arena,
+            &turn_state.attachment_dimensions,
+            safe_tool_messages,
+            max_dimension,
+        );
+        break :native projection.messages;
+    } else result_request_messages;
+    const image_projection = try runtime_gateway_step.projectToolImageMessages(step_state.overlay_arena, materialized_messages, image_choice.tool_images, config.max_tool_result_bytes);
+    // Saved turns keep steering without its envelope; the model gets it
+    // back as the live update it saw when the turn took it.
+    const steering_messages = try runtime_execution_memory.rewrapRestoredSteering(step_state.overlay_arena, image_projection.messages);
+    // After the steering rewrap, which recognizes a parent's steering
+    // by how its text starts.
+    const located_messages = try image_attachments.noteAttachmentLocations(step_state.overlay_arena, steering_messages);
+    // The one place context notes join their tool results, before
+    // anything measures, observes, or sends the request (D93).
+    const noted_messages = try agent_stream_provider.carryContextNotes(step_state.overlay_arena, located_messages);
+    attempt.request_messages = try with_replyable_conversation_tail(step_state.overlay_arena, noted_messages);
+    if (attempt.request_messages.ptr != noted_messages.ptr) {
+        debug_trace.eventf("history", "assistant_tail_continued", step_state.step_ctx, "messages={d}", .{noted_messages.len});
+    }
+    // Images withheld because the catalog could not confirm image
+    // input are invisible in the transcript otherwise. The core asks
+    // to tell the user once per turn, and only when the catalog itself
+    // is known to be down; a confirmed model without image input
+    // relies on the model-facing notice instead.
+    if (notify_catalog_down) {
+        try deps.push_text(deps.ctx, .{ .operational = catalogDownNotice(image_choice) });
+        try deps.push_text(deps.ctx, .{ .operational = "\n" });
+    }
+    turn_state.last_gateway_message_count = step_state.gateway_instructions.items.len + attempt.request_messages.len;
+    var provider_opts = model_capabilities.resolveProviderOptionsForCapabilities(turn_state.request_capabilities, step_state.step_effort);
+    provider_opts.prompt_caching = config.provider_capabilities.gateway_prompt_caching;
+    provider_opts.provider_order = config.provider_order;
+    provider_opts.provider_strict = config.provider_strict;
+    runtime_telemetry.traceGatewayProviderOptions(step_state.step_ctx, step_state.gateway_model, step_state.step_effort, provider_opts);
+    const tool_choice: types.ToolChoice = if (turn_state.recovery_strategy == .reconcile_tool)
+        .none
+    else if (turn_state.configured_first_tool_choice_pending and attempt.vision_mode != .required)
+        config.first_call_tool_choice
+    else
+        .auto;
+    attempt.request_data = agent_stream_provider.RequestData{
+        .model = step_state.gateway_model,
+        .instructions = step_state.gateway_instructions.items,
+        .messages = attempt.request_messages,
+        .tools = .{
+            .registry = deps.tool_registry,
+            .advertised_names = config.advertised_tool_names,
+            .advertised_functions = config.advertised_functions,
+            .selected_dynamic = step_state.advertised_dynamic_tools,
+        },
+        .tool_choice = tool_choice,
+        .vision_mode = attempt.vision_mode,
+        .provider_options = provider_opts,
+        .max_output_tokens = model_capabilities.requestOutputTokens(turn_state.request_capabilities) orelse turn_state.length_retry_output_tokens,
+        .budget = .{ .cancel_flag = config.cancel_flag },
+    };
+    // The request re-sends every image the session keeps, and
+    // building it whole would hold all of them, encoded, at once.
+    // Images that pass every limit by their own size leave before the
+    // build; `fitRequestImages` fits the rest to this model's limit,
+    // and `holdImagesToBlocks` rounds what it left out to a block.
+    const request_image_sizes = try request_image_budget.imageSizes(step_state.overlay_arena, attempt.request_data.messages);
+    const past_limit = try request_image_budget.withholdImagesPastLimit(
+        step_state.overlay_arena,
+        attempt.request_data.messages,
+        request_image_budget.largestRequestBytes(agent.requestByteLimit(step_state.gateway_model)),
+        config.max_tool_result_bytes,
+    );
+    if (past_limit.withheld > 0) {
+        debug_trace.eventf("images", "request_images_withheld_before_build", step_state.step_ctx, "withheld={d}", .{past_limit.withheld});
+        attempt.request_data.messages = past_limit.messages;
+    }
+    attempt.prepared_request_body = null;
+    attempt.request_cost_for_attempt = null;
+    attempt.request_images_for_attempt = 0;
+    if (try deps.agent_stream_provider.buildRequest(
+        step_state.overlay_arena,
+        attempt.request_data,
+    )) |built_request_body| {
+        const image_limits: request_image_budget.Limits = .{ .max_request_bytes = request_image_budget.maxRequestBytes(
+            agent.requestByteLimit(step_state.gateway_model),
+            deps.agent_stream_provider.max_request_bytes,
+        ) };
+        const fitted_body = try fitRequestImages(
+            step_state.overlay_arena,
+            deps.agent_stream_provider,
+            &attempt.request_data,
+            built_request_body,
+            image_limits,
+            config.max_tool_result_bytes,
+            step_state.step_ctx,
+        );
+        const request_body = try holdImagesToBlocks(
+            step_state.overlay_arena,
+            deps.agent_stream_provider,
+            &attempt.request_data,
+            fitted_body,
+            request_image_sizes,
+            image_limits,
+            config.max_tool_result_bytes,
+            step_state.step_ctx,
+        );
+        attempt.prepared_request_body = request_body;
+        attempt.request_images_for_attempt = image_data.countRequestImages(attempt.request_data.messages);
+        const measured_request_cost = try runtime_prompt_context.measureProviderRequest(std.heap.c_allocator, request_body, attempt.request_data);
+        const applicable_calibration = if (agent.request_token_calibration) |*calibration|
+            if (std.mem.eql(u8, calibration.modelSlice(), step_state.gateway_model) and calibration.cost.applies(measured_request_cost))
+                calibration.cost
+            else
+                null
+        else
+            null;
+        const request_cost = if (applicable_calibration) |calibration|
+            runtime_prompt_context.calibrateProviderRequest(measured_request_cost, calibration)
+        else
+            measured_request_cost;
+        attempt.request_cost_for_attempt = request_cost;
+        const has_new_compactable_context = !just_rebuilt_request;
+        const overflow_pending = step_state.context_overflow_recovery == .pending;
+        // The same request without the conversation, measured the same
+        // way: the part compaction cannot shrink.
+        var fixed_request = attempt.request_data;
+        fixed_request.messages = &.{};
+        agent.request_fixed_tokens = if (try deps.agent_stream_provider.buildRequest(step_state.overlay_arena, fixed_request)) |fixed_body| fixed: {
+            const measured = try runtime_prompt_context.measureProviderRequest(std.heap.c_allocator, fixed_body, fixed_request);
+            const fixed = if (applicable_calibration) |calibration| runtime_prompt_context.calibrateProviderRequest(measured, calibration) else measured;
+            break :fixed fixed.estimated_input_tokens;
+        } else null;
+        var size = compactionSize(agent, turn_state.request_capabilities, config.auto_compact_percent, config.auto_compact_tokens, step_state.gateway_model);
+        size.request_tokens = request_cost.estimated_input_tokens;
+        size.overflow = overflow_pending;
+        if (just_rebuilt_request) compactor.traceLog(false, "request after compaction estimated_tokens={d} fixed_tokens={any} usable_tokens={any} after_tokens={d}", .{ request_cost.estimated_input_tokens, size.fixed_tokens, size.usable_tokens, size.afterTokens() });
+        const usable_tokens = size.usable_tokens;
+        const compact_at_tokens = size.compact_at_tokens;
+        const wants_compaction = has_new_compactable_context and (overflow_pending or size.due());
+        try maybeNudgeContextPressure(deps, arena, agent, size, wants_compaction, overflow_pending, has_new_compactable_context);
+        compactor.traceEventIf(
+            wants_compaction,
+            step_state.step_ctx,
+            .decision,
+            "decision={s} overflow={} request_bytes={d} estimated_tokens={d} text_tokens={d} has_images={} image_baseline={} prior_input_tokens={any} usable_tokens={any} compact_at_tokens={any} compact_at_cap={any} compact_at_percent={d} max_output_tokens={any}",
+            .{
+                if (wants_compaction) "compact" else "no_op",
+                overflow_pending,
+                request_cost.serialized_bytes,
+                request_cost.estimated_input_tokens,
+                request_cost.text_tokens,
+                request_cost.image_identity != null,
+                request_cost.image_identity != null and applicable_calibration != null,
+                if (applicable_calibration) |calibration| calibration.exact_input_tokens else null,
+                usable_tokens,
+                compact_at_tokens,
+                config.auto_compact_tokens,
+                config.auto_compact_percent,
+                attempt.request_data.max_output_tokens,
+            },
+        );
+        if (!wants_compaction) {
+            if (overflow_pending) {
+                compactor.traceFailure(step_state.step_ctx, .overflow_without_compaction, "estimated_tokens={d} usable_tokens={any}", .{ request_cost.estimated_input_tokens, usable_tokens });
+                return error.ContextCapacityExceeded;
+            }
+            if (!has_new_compactable_context) if (usable_tokens) |tokens| if (request_cost.estimated_input_tokens > tokens) {
+                compactor.traceFailure(step_state.step_ctx, .no_compactable_context, "estimated_tokens={d} usable_tokens={d}", .{ request_cost.estimated_input_tokens, tokens });
+                return error.ContextCapacityExceeded;
+            };
+        } else {
+            // The pending user is source too, even before the first tool.
+            const active_prefix: types.AssistantHistoryTurn = .{
+                .user = .{ .text = job.prompt, .images = job.images, .work_id = job.work_id, .author = job.author },
+                .assistant = @constCast(""),
+                .execution = try runtime_execution_memory.buildExecutionMemory(arena, turn_state.within_turn_suffix.items[turn_state.compacted_suffix_len..]),
+            };
+            var source: CompactionSource = .{
+                .deps = deps,
+                .finalization = finalization,
+                .arena = arena,
+                .job = job,
+                .current_turn_messages = turn_state.within_turn_suffix.items,
+                .route_model = step_state.gateway_model,
+                .consumed_attempts = step_state.request_recovery.attempt() - 1,
+                .tool_evidence = turn_state.preserved_tool_evidence,
+                .trace_ctx = step_state.step_ctx,
+            };
+            var summary_model: runtime_text_completion.CompactorCaller = .{
+                .observer = deps.observer,
+                .stream_provider = deps.agent_stream_provider,
+                .cooperative_transport_pulse = deps.cooperative_transport_pulse,
+                .provider = job.provider,
+                .model = step_state.gateway_model,
+                .api_key = turn_state.active_api_key,
+                .credential_source = job.credential_source,
+                .account_id = job.account_id,
+                .gateway_team = job.gateway_team,
+                .session_id = lifecycle.scope.session_id,
+                .retry_count = config.gateway_retry_count,
+                .provider_options = attempt.request_data.provider_options,
+                .max_output_tokens = attempt.request_data.max_output_tokens,
+                .capabilities_context = deps.ctx,
+                .capabilities_fn = deps.available_model_capabilities,
+                // The request just built starts like the one sent
+                // before it, so the provider has most of it cached.
+                // After an overflow it no longer fits.
+                .conversation = if (overflow_pending) null else attempt.request_data,
+            };
+            var compaction_failure: ?compaction_activity.ErrorProvenance = null;
+            const compacted = compactContext(arena, deps, .{
+                .activity_origin = if (overflow_pending) .provider_overflow else .automatic,
+                .failure_provenance = &compaction_failure,
+                .before_summary = source.hook(),
+                .compactor = .{
+                    .history = turn_state.compaction_history,
+                    .append_messages = session_runtime.appendHistoryChatMessages,
+                    .active = active_prefix,
+                    .size = size,
+                    .caller = summary_model.caller(),
+                    .records = if (config.session_child_capability) |capability| result_store.compactorStore(capability) else null,
+                    .cancel_flag = config.cancel_flag,
+                    .trace_ctx = step_state.step_ctx,
+                },
+            }) catch |err| {
+                if (compaction_activity.failure(err, .summary, config.cancel_flag.load(.seq_cst)).outcome == .cancelled) {
+                    runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+                    try runtime_interruption.persistCompactionInterruptedTurnOnce(
+                        deps,
+                        finalization,
+                        job,
+                        turn_state.completed_tool_names.items,
+                        &turn_state.interrupted_persisted,
+                        step_state.step_ctx,
+                        turn_state.within_turn_suffix.items,
+                        stop_state.retained_candidate,
+                        &stop_state.terminal_materializing,
+                    );
+                    turn_state.finish_trace.finish("interrupted");
+                    return .finish_turn;
+                }
+                if (deps.compaction_failure) |out| out.* = compaction_failure;
+                return err;
+            };
+            if (compacted) |outcome| {
+                const raw_history_turns = history_range.rawHistoryTurnCount(turn_state.compaction_history);
+                const active_cut: runtime_execution_memory.CompactedExecutionBoundary = if (outcome.cut.turns == raw_history_turns) .{
+                    .tool_steps = outcome.cut.tool_steps,
+                    .steering = outcome.cut.steering,
+                } else .{};
+                turn_state.compacted_suffix_len += try runtime_execution_memory.retainedMessageOffset(turn_state.within_turn_suffix.items[turn_state.compacted_suffix_len..], active_cut);
+                turn_state.explicit_note_index = try keepExplicitSkillNote(arena, &turn_state.within_turn_suffix, skills.explicit, turn_state.explicit_note_index, turn_state.compacted_suffix_len);
+                var retained_messages: std.ArrayList(ChatMessage) = .empty;
+                try session_runtime.appendHistoryChatMessages(arena, &retained_messages, outcome.retained_history);
+                try projectEmptyHistoryReplay(arena, deps.agent_stream_provider, .{ .provider = job.provider, .model = step_state.gateway_model }, retained_messages.items);
+                turn_state.active_compaction_handoff = outcome.model_text;
+                turn_state.trace_count_after_compaction = true;
+                turn_state.active_compaction_history_tail = retained_messages.items;
+                const next_history = try arena.alloc(HistoryTurn, outcome.retained_history.len + 1);
+                next_history[0] = .{ .compacted_summary = outcome.checkpoint };
+                @memcpy(next_history[1..], outcome.retained_history);
+                turn_state.compaction_history = next_history;
+                finalization.compacted_execution = .{
+                    .tool_steps = finalization.compacted_execution.tool_steps + active_cut.tool_steps,
+                    .steering = finalization.compacted_execution.steering + active_cut.steering,
+                };
+                // A provider block keeps its original prefix. After fx's own
+                // summary the update may be gone, so use the rules already
+                // gathered for this turn. They stay fixed through later cuts.
+                if (turn_state.refresh_rules) {
+                    agent.sent_rules.clear(lifecycle.outcome_allocator);
+                    turn_state.refreshed_prefix.clearRetainingCapacity();
+                    try appendStablePromptContext(
+                        lifecycle.outcome_allocator,
+                        arena,
+                        deps,
+                        config,
+                        agent,
+                        turn_state.session_start_stamps,
+                        activeRootFromSnapshot(arena, deps.context_registry.?, config, job.context_snapshot),
+                        if (skills.catalog) |section| section.text else null,
+                        &turn_state.refreshed_prefix,
+                    );
+                    turn_state.stable_prefix = turn_state.refreshed_prefix.items;
+                    agent.request_fixed_tokens = null;
+                    turn_state.refresh_rules = false;
+                    const instructions: []const u8 = agent.sent_rules.instructions orelse "";
+                    if (turn_state.current_step_index == 1 and next_history.len == 1 and instructions.len > 0) {
+                        if (turn_state.covered_update) |update| removeCoveredUpdate(&turn_state.within_turn_suffix, turn_state.compacted_suffix_len, update);
+                    }
+                }
+                if (deps.context_enabled) if (deps.context_registry) |registry| {
+                    try rebuildRuleDelivery(
+                        arena,
+                        &turn_state.context_delivery_state,
+                        &turn_state.replaced_note_sources,
+                        &turn_state.remind_sources,
+                        registry.instruction_files,
+                        .{
+                            .workspace_root = config.workspace_root,
+                            .read_policy = turn_state.instruction_read_check.policy(),
+                            .session_start = turn_state.session_start_stamps,
+                        },
+                        job.context_snapshot,
+                        next_history,
+                        turn_state.within_turn_suffix.items[turn_state.compacted_suffix_len..],
+                    );
+                };
+                if (overflow_pending) {
+                    step_state.context_overflow_recovery = .used;
+                    // The shorter history can fit more images than the
+                    // request last refused for its size carried, so size
+                    // retries count again from the next refusal. This
+                    // happens once per step, so the retries still end.
+                    step_state.request_images_last_refused = null;
+                }
+                compactor.traceEvent(
+                    step_state.step_ctx,
+                    .installed,
+                    "request_bytes_before={d} estimated_tokens_before={d} summary_bytes={d} tools={d}",
+                    .{ request_cost.serialized_bytes, request_cost.estimated_input_tokens, outcome.model_text.len, outcome.tool_count },
+                );
+                agent.request_token_calibration = null;
+                // A successful compaction re-arms the pre-compaction nudge.
+                agent.context_nudge_sent = false;
+                step_state.skip_next_preflight_refresh = true;
+                // A message queued while the compaction ran must ride the
+                // rebuilt request, not wait for the reply after it.
+                const post_compaction_action = try observe_steering_boundary(deps, arena, step_state.overlay_arena, &turn_state.within_turn_suffix, turn_id, .model);
+                if (post_compaction_action == .handoff) {
+                    try finish_steering_handoff(
+                        deps,
+                        finalization,
+                        job,
+                        turn_state.completed_tool_names.items,
+                        &turn_state.interrupted_persisted,
+                        step_state.step_ctx,
+                        turn_state.within_turn_suffix.items,
+                        stop_state,
+                        &turn_state.finish_trace,
+                    );
+                    return .finish_turn;
+                }
+                return .retry;
+            }
+        }
+    }
+    return .done;
+}
+
+/// Sends one request attempt and settles its result: recovery, auth replay,
+/// language checks, and retry decisions (T-86: moved verbatim from
+/// processQueuedPromptLoop's request loop).
+fn settleRequestAttempt(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    attempt: *RequestAttemptState,
+) !RequestAttemptOutcome {
+    _ = overlay_arena_state;
+    _ = skills;
+    _ = semantic_presentation;
+    if (step_state.context_overflow_recovery == .pending) {
+        compactor.traceFailure(step_state.step_ctx, .overflow_recovery_incomplete, "estimated_tokens={d}", .{if (attempt.request_cost_for_attempt) |cost| cost.estimated_input_tokens else 0});
+        return error.ContextCapacityExceeded;
+    }
+    turn_state.summary_accumulator.prepareTokenRequest();
+    runtime_assistant_stream.pushTokenProgressUpdate(&step_state.stream_ctx, .changed) catch |progress_err| {
+        debug_trace.logf("agent", "token progress publication failed source=gateway_prepare err={s}", .{@errorName(progress_err)});
+    };
+    if (job.provider == .gateway) {
+        try persistRecoveryCheckpoint(
+            deps,
+            finalization,
+            job,
+            turn_state.within_turn_suffix.items,
+            step_state.stream_ctx.interruption_source_or(""),
+            step_state.gateway_model,
+            step_state.request_recovery.attempt() - 1,
+            true,
+            turn_state.recovery_cause,
+            turn_state.recovery_strategy,
+            effectiveRecoveryToolEvidence(
+                turn_state.preserved_tool_evidence,
+                null,
+                &step_state.stream_ctx,
+            ),
+            step_state.step_ctx,
+            step_state.request_recovery.sendRecord(),
+        );
+    } else {
+        // No write goes before this send, so its record goes now.
+        step_state.request_recovery.flushRecord();
+    }
+
+    disarmCacheWarming(deps);
+    const gateway_wait_started_ms = io_mod.milliTimestamp();
+    // When the answered request started: the provider keeps its cache
+    // entry for its lifetime from then.
+    var request_started_ms = gateway_wait_started_ms;
+    var gateway_delivery = runtime_gateway_step.DeliveryCertainty.init();
+    var gateway_attempt_evidence: runtime_gateway_step.AttemptEvidence = .{};
+    var provider_events = ProviderEventContext{
+        .stream = &step_state.stream_ctx,
+        .recovery = &step_state.request_recovery,
+        .required_vision = attempt.vision_mode == .required,
+    };
+    var provider_admission = ProviderAdmission{
+        .stream = &step_state.stream_ctx,
+    };
+    var model_request = agent_stream_provider.ModelRequest{
+        .observer = deps.observer,
+        .credential = if (job.credential_source == .host_managed)
+            .host_managed
+        else
+            .{ .direct = .{
+                .secret_bytes = turn_state.active_api_key,
+                .source = job.credential_source orelse .ai_gateway_api_key,
+                .account_id = job.account_id,
+                .tenant_context = job.gateway_team,
+            } },
+        .session_id = lifecycle.scope.session_id,
+        .model = step_state.gateway_model,
+        .retry_count = config.gateway_retry_count,
+        .instructions = attempt.request_data.instructions,
+        .messages = attempt.request_data.messages,
+        .tools = attempt.request_data.tools,
+        .tool_choice = attempt.request_data.tool_choice,
+        .vision_mode = attempt.request_data.vision_mode,
+        .provider_options = attempt.request_data.provider_options,
+        .max_output_tokens = attempt.request_data.max_output_tokens,
+        .budget = attempt.request_data.budget,
+        .prepared_request_body = attempt.prepared_request_body,
+        .trace_ctx = step_state.step_ctx,
+        .content_capture_limit = null,
+        .cooperative_pulse = step_state.request_recovery.cooperativePulse(deps.cooperative_transport_pulse),
+        .delivery = &gateway_delivery,
+        .attempt_evidence = &gateway_attempt_evidence,
+        .events = .{ .context = &provider_events, .emit_fn = onProviderEvent },
+        .admission = .{ .context = &provider_admission, .admit_fn = ProviderAdmission.admit },
+        .cancel_flag = config.cancel_flag,
+        .provider_attempt_owner = .agent,
+    };
+    step_state.request_recovery.beginSend();
+    const streamed = streamMainCompletion(deps, arena, model_request);
+    step_state.request_recovery.endSend();
+    step_state.stream_result = streamed catch |err| {
+        runtime_assistant_stream.pushTokenProgressUpdate(&step_state.stream_ctx, turn_state.summary_accumulator.finishTokenRequestWithoutUsage(gateway_delivery.load() == .possibly_sent)) catch |progress_err| {
+            debug_trace.logf("agent", "token progress publication failed source=gateway_error err={s}", .{@errorName(progress_err)});
+        };
+        const cancel_requested = config.cancel_flag.load(.seq_cst);
+        const consumed_attempts = (step_state.request_recovery.attempt() - 1) +
+            @as(usize, @intFromBool(gateway_attempt_evidence.provider_admitted));
+        const network_failure = gateway_attempt_evidence.network_failure;
+        const failure_cause: types.ModelRecoveryCause = if (network_failure) |evidence|
+            switch (evidence.cause) {
+                .transport_interrupted => .network_interrupted,
+                .connectivity_lost => .connectivity_lost,
+                .stream_stalled => .provider_stream_timeout,
+            }
+        else
+            turn_state.recovery_cause;
+        const failure_diagnostic = types.ModelFailureDiagnostic.init(@errorName(err));
+        const failure_tool_evidence = effectiveRecoveryToolEvidence(
+            turn_state.preserved_tool_evidence,
+            null,
+            &step_state.stream_ctx,
+        );
+        const next_strategy: ?resend_strategy.Strategy = if (network_failure) |evidence|
+            resend_strategy.select(
+                switch (evidence.delivery) {
+                    .definitely_unsent => .definitely_unsent,
+                    .possibly_sent => .possibly_sent,
+                },
+                failure_tool_evidence,
+            )
+        else
+            null;
+        const replay_safe = network_failure != null and streamReplaySafe(&step_state.stream_ctx);
+        // A resend that reconciles uncertain tool evidence must not
+        // start another tool, so a tool start ends the turn instead.
+        const reconciliation_tool_violation =
+            turn_state.recovery_strategy == .reconcile_tool and step_state.stream_ctx.saw_tool_start;
+        // Network failures wait and resend through the recovery
+        // module. Any other thrown error keeps its terminal path.
+        const failure_kind: ?runtime_request_recovery.Failure.Kind = if (network_failure != null)
+            runtime_request_recovery.failureKind(failure_cause)
+        else
+            null;
+        const retryable = !cancel_requested and
+            failure_kind != null and
+            !reconciliation_tool_violation;
+        const will_auto_retry = retryable;
+        debug_trace.eventf(
+            "gateway",
+            "stream_error",
+            step_state.step_ctx,
+            "err={s} cancel_requested={s} attempt={d} saw_content={s} saw_tool_start={s} saw_provider_tool_start={s} recovery={s} replay_safe={s} retry={s}",
+            .{
+                @errorName(err),
+                if (cancel_requested) "true" else "false",
+                step_state.request_recovery.attempt(),
+                if (step_state.stream_ctx.saw_visible_text) "true" else "false",
+                if (step_state.stream_ctx.saw_tool_start) "true" else "false",
+                if (step_state.stream_ctx.saw_provider_tool_start) "true" else "false",
+                if (next_strategy) |strategy| @tagName(strategy) else "stop",
+                if (replay_safe) "true" else "false",
+                if (will_auto_retry) "true" else "false",
+            },
+        );
+        if (stop_state.retained_candidate != null) {
+            try copyLatestStopPartial(
+                arena,
+                stop_state,
+                step_state.stream_ctx.accepted_source(),
+            );
+        }
+        try persistRecoveryCheckpoint(
+            deps,
+            finalization,
+            job,
+            turn_state.within_turn_suffix.items,
+            step_state.stream_ctx.interruption_source_or(""),
+            step_state.gateway_model,
+            consumed_attempts,
+            false,
+            failure_cause,
+            next_strategy orelse turn_state.recovery_strategy,
+            failure_tool_evidence,
+            step_state.step_ctx,
+            .keep,
+        );
+        var delay_completed = true;
+        if (will_auto_retry) {
+            _ = try step_state.request_recovery.failed(.{ .kind = failure_kind.? });
+            delay_completed = try step_state.request_recovery.waitForSend() != null;
+        }
+        if (cancel_requested or !delay_completed) {
+            runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+            try step_state.request_recovery.cancel();
+            try step_state.stream_ctx.provisional_statuses.finishTrackedCancelled(
+                deps,
+                step_state.stream_ctx.alloc,
+                arena,
+                turn_id,
+            );
+            const interruption_source = step_state.stream_ctx.interruption_source_or("");
+            try runtime_assistant_stream.flushAssistantStream(&step_state.stream_ctx);
+            if (try append_immediate_steering_after_cancel(
+                deps,
+                arena,
+                &turn_state.within_turn_suffix,
+                turn_id,
+                interruption_source,
+            )) {
+                reset_recovery_after_immediate_steering(
+                    &turn_state.recovery_strategy,
+                    &turn_state.recovery_cause,
+                    &turn_state.preserved_tool_evidence,
+                );
+                if (interruption_source.len > 0) {
+                    try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+                }
+                return .next_step;
+            }
+            try persistCancelledTurn(deps, finalization, job, interruption_source, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+            turn_state.finish_trace.finish("interrupted");
+            return .finish_turn;
+        }
+        if (will_auto_retry) {
+            turn_state.preserved_tool_evidence = failure_tool_evidence;
+            turn_state.recovery_strategy = next_strategy;
+            turn_state.recovery_cause = failure_cause;
+            if (turn_state.recovery_strategy == .regenerate_tool) {
+                step_state.recovery_has_unexecuted_tool_start = true;
+            }
+            step_state.reset_stream_for_next_attempt = true;
+            return .retry;
+        }
+        if (reconciliation_tool_violation) {
+            try runtime_assistant_stream.flushAssistantStream(&step_state.stream_ctx);
+            try finishUncertainToolReview(
+                deps,
+                &step_state.request_recovery,
+                finalization,
+                &step_state.stream_ctx,
+                arena,
+                &turn_state.finish_trace,
+                failure_diagnostic,
+            );
+            return .finish_turn;
+        }
+        if (step_state.request_recovery.attempt() > 1) {
+            try step_state.request_recovery.replaceStatus(.{
+                .kind = .terminal_provider_error,
+                .attempt = consumed_attempts,
+                .cause = failure_cause,
+                .diagnostic = failure_diagnostic,
+            });
+            restorePromptAfterTerminalFailure(deps, job, config);
+        }
+        try runtime_assistant_stream.flushAssistantStream(&step_state.stream_ctx);
+        const failed_assistant_source = step_state.stream_ctx.interruption_source_or("");
+        if (stop_state.retained_candidate != null) {
+            try copyLatestStopPartial(
+                arena,
+                stop_state,
+                failed_assistant_source,
+            );
+        }
+        if (!step_state.recovery_has_unexecuted_tool_start and
+            step_state.stream_ctx.saw_tool_start and
+            !step_state.stream_ctx.saw_provider_tool_start)
+        {
+            try step_state.stream_ctx.provisional_statuses.finishUnmatchedRecoveryStarts(
+                deps,
+                step_state.stream_ctx.alloc,
+                arena,
+                turn_id,
+                &.{},
+            );
+        }
+        if (std.mem.trim(u8, failed_assistant_source, " \t\r\n").len > 0) {
+            if (stop_state.retained_candidate == null) {
+                try runtime_interruption.persistFailedPartialTurnOnce(
+                    deps,
+                    finalization,
+                    job,
+                    failed_assistant_source,
+                    &turn_state.interrupted_persisted,
+                    step_state.step_ctx,
+                    turn_state.within_turn_suffix.items,
+                    &stop_state.terminal_materializing,
+                );
+            }
+        }
+        return err;
+    };
+    step_state.stream_result_set = true;
+    pushNetworkRecord(deps, job.provider, step_state.gateway_model, gateway_wait_started_ms, &step_state.stream_result);
+    const first_failure = streamFailure(step_state.stream_result);
+    const auth_replay = auth_transition.decideAuthReplay(.{
+        .authentication_rejected = first_failure != null and first_failure.?.kind == .unauthorized,
+        .refreshable = if (job.credential_source) |source| credentials.sourceRefreshable(source) else false,
+        .delivery_safe = step_state.stream_ctx.interruption_source_or("").len == 0 and
+            !step_state.stream_ctx.saw_tool_start and
+            streamCompletion(step_state.stream_result).tool_calls.len == 0,
+        .already_replayed = step_state.auth_retry_used,
+    });
+    if (auth_replay == .refresh_and_replay) {
+        if (try refreshGatewayCredentialForJob(
+            deps,
+            std.heap.c_allocator,
+            job,
+            .force,
+            &turn_state.active_api_key,
+            &turn_state.owned_refreshed_api_key,
+            step_state.step_ctx,
+        )) {
+            step_state.auth_retry_used = true;
+            var replay_delivery = runtime_gateway_step.DeliveryCertainty.init();
+            var replay_evidence: runtime_gateway_step.AttemptEvidence = .{};
+            model_request.credential.direct.secret_bytes = turn_state.active_api_key;
+            model_request.delivery = &replay_delivery;
+            model_request.attempt_evidence = &replay_evidence;
+            const replay_wait_started_ms = io_mod.milliTimestamp();
+            request_started_ms = replay_wait_started_ms;
+            step_state.stream_result = try streamMainCompletion(deps, arena, model_request);
+            pushNetworkRecord(deps, job.provider, step_state.gateway_model, replay_wait_started_ms, &step_state.stream_result);
+            debug_trace.eventf(
+                "auth",
+                "authenticated_request_replayed",
+                step_state.step_ctx,
+                "attempt={d}",
+                .{step_state.request_recovery.attempt()},
+            );
+        }
+    }
+    if (streamCompletionPtr(&step_state.stream_result)) |completion| {
+        agent.observeUsage(completion.usage);
+        if (deps.record_usage) |record| record(deps.ctx, completion.usage) catch |err| {
+            debug_trace.logf("agent", "event=usage_not_saved err={s}", .{@errorName(err)});
+        };
+        armCacheWarming(deps, .{
+            .candidate = .{
+                .gateway_with_direct_credential = job.provider == .gateway and
+                    job.credential_source != .host_managed and turn_state.active_api_key.len > 0,
+                .model = step_state.gateway_model,
+                .root_turn = config.origin == .root,
+                .prompt_caching = attempt.request_data.provider_options.prompt_caching,
+                .reasoning = attempt.request_data.provider_options.reasoning != null,
+                .model_has_efforts = turn_state.request_capabilities.reasoning_efforts.len > 0,
+            },
+            .provider = deps.agent_stream_provider,
+            .body = attempt.prepared_request_body,
+            .session_id = lifecycle.scope.session_id,
+            .api_key = turn_state.active_api_key,
+            .credential_source = job.credential_source,
+            .account_id = job.account_id,
+            .gateway_team = job.gateway_team,
+            .started_ms = request_started_ms,
+        });
+        // The completion buffer is step-scoped, so no cross-step
+        // dedupe: each completion reports its serving provider once.
+        // The push_event callback takes ownership of the payload on
+        // every outcome, including error returns, so this scope never
+        // frees `owned` after the call.
+        if (completion.resolved_provider) |provider| {
+            if (std.heap.c_allocator.dupe(u8, provider)) |owned| {
+                deps.push_event(deps.ctx, .{ .provider_resolved = owned }) catch |err| {
+                    debug_trace.logf("agent", "provider_resolved event dropped err={s}", .{@errorName(err)});
+                };
+            } else |_| {
+                debug_trace.logf("agent", "provider_resolved event dropped err=OutOfMemory", .{});
+            }
+        }
+        completion.tool_calls = try normalize_terminal_request_tool_calls(
+            arena,
+            deps.tool_registry,
+            attempt.request_unwrap,
+            completion.tool_calls,
+        );
+        completion.tool_calls = try normalize_subagent_request_tool_calls(
+            arena,
+            deps.tool_registry,
+            attempt.request_unwrap,
+            completion.tool_calls,
+        );
+    }
+    if (turn_state.recovery_strategy == .reconcile_tool and
+        streamSucceeded(step_state.stream_result) and
+        (streamCompletion(step_state.stream_result).tool_calls.len > 0 or
+            step_state.stream_ctx.saw_tool_start))
+    {
+        debug_trace.eventf(
+            "agent",
+            "uncertain_provider_tool_rejected",
+            step_state.step_ctx,
+            "tool_call_count={d} tool_choice=none",
+            .{streamCompletion(step_state.stream_result).tool_calls.len},
+        );
+        try persistRecoveryCheckpoint(
+            deps,
+            finalization,
+            job,
+            turn_state.within_turn_suffix.items,
+            step_state.stream_ctx.interruption_source_or(""),
+            step_state.gateway_model,
+            step_state.request_recovery.attempt(),
+            false,
+            turn_state.recovery_cause,
+            .reconcile_tool,
+            .uncertain,
+            step_state.step_ctx,
+            .keep,
+        );
+        try runtime_assistant_stream.flushAssistantStream(&step_state.stream_ctx);
+        try finishUncertainToolReview(
+            deps,
+            &step_state.request_recovery,
+            finalization,
+            &step_state.stream_ctx,
+            arena,
+            &turn_state.finish_trace,
+            types.ModelFailureDiagnostic.init("UnexpectedToolCallDuringReconciliation"),
+        );
+        return .finish_turn;
+    }
+    const response_completion = streamCompletion(step_state.stream_result);
+    const response_failure = streamFailure(step_state.stream_result);
+    const has_compactable_context = if (turn_state.active_compaction_handoff == null)
+        turn_state.history_messages.len > 0 or turn_state.within_turn_suffix.items.len > 0
+    else
+        turn_state.compacted_suffix_len < turn_state.within_turn_suffix.items.len;
+    if (response_failure) |failure| {
+        // A size rejection with images aboard retries with a lower
+        // limit, which leaves out the oldest images instead of
+        // compacting the conversation.
+        if (attempt.request_cost_for_attempt) |rejected| if (shouldRetryWithFewerImages(
+            failure,
+            attempt.request_images_for_attempt,
+            step_state.request_images_last_refused,
+            attemptReplaySafe(&step_state.stream_ctx),
+            config.cancel_flag.load(.seq_cst),
+        )) {
+            const limit = loweredRequestByteLimit(rejected.serialized_bytes);
+            agent.lowerRequestByteLimit(step_state.gateway_model, limit);
+            step_state.request_images_last_refused = attempt.request_images_for_attempt;
+            step_state.request_size_retries += 1;
+            debug_trace.eventf("images", "request_size_retry", step_state.step_ctx, "model={s} rejected_bytes={d} images_sent={d} limit_bytes={d} retry={d}", .{
+                step_state.gateway_model,
+                rejected.serialized_bytes,
+                attempt.request_images_for_attempt,
+                limit,
+                step_state.request_size_retries,
+            });
+            _ = turn_state.summary_accumulator.finishTokenRequestWithoutUsage(false);
+            step_state.stream_result.deinit(arena);
+            step_state.stream_result_set = false;
+            step_state.reset_stream_for_next_attempt = true;
+            return .retry;
+        };
+        if (shouldRecoverContextOverflow(
+            failure,
+            has_compactable_context,
+            attemptReplaySafe(&step_state.stream_ctx),
+            step_state.context_overflow_recovery == .ready,
+            config.cancel_flag.load(.seq_cst),
+        )) {
+            compactor.traceEvent(
+                step_state.step_ctx,
+                .provider_overflow_recovery,
+                "model={s} request_bytes={d} estimated_tokens={d}",
+                .{
+                    step_state.gateway_model,
+                    if (attempt.request_cost_for_attempt) |cost| cost.serialized_bytes else 0,
+                    if (attempt.request_cost_for_attempt) |cost| cost.estimated_input_tokens else 0,
+                },
+            );
+            _ = turn_state.summary_accumulator.finishTokenRequestWithoutUsage(false);
+            step_state.stream_result.deinit(arena);
+            step_state.stream_result_set = false;
+            step_state.context_overflow_recovery = .pending;
+            step_state.reset_stream_for_next_attempt = true;
+            step_state.skip_next_preflight_refresh = true;
+            return .retry;
+        }
+    }
+    const settled_disposition = if (streamSucceeded(step_state.stream_result))
+        types.classifyProviderCompletion(response_completion)
+    else
+        types.ProviderCompletionDisposition.completed;
+    if (streamSucceeded(step_state.stream_result) and
+        (settled_disposition == .interrupted or
+            settled_disposition == .provider_failure))
+    {
+        try materializeConfirmedProviderTools(
+            deps,
+            &step_state.stream_ctx,
+            arena,
+            config,
+            turn_id,
+            response_completion,
+            .{ .provider = job.provider, .model = step_state.gateway_model },
+            step_state.advertised_dynamic_tool_names,
+            step_state.step_ctx,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+        );
+    }
+    const settled_attempts: usize = step_state.request_recovery.attempt();
+    if (job.provider == .gateway or
+        response_failure == null or response_failure.?.kind != .unauthorized)
+    {
+        try persistRecoveryCheckpoint(
+            deps,
+            finalization,
+            job,
+            turn_state.within_turn_suffix.items,
+            step_state.stream_ctx.interruption_source_or(response_completion.content orelse ""),
+            step_state.gateway_model,
+            settled_attempts,
+            false,
+            turn_state.recovery_cause,
+            turn_state.recovery_strategy,
+            effectiveRecoveryToolEvidence(
+                turn_state.preserved_tool_evidence,
+                response_completion,
+                &step_state.stream_ctx,
+            ),
+            step_state.step_ctx,
+            step_state.request_recovery.responseRecord(response_failure == null),
+        );
+    }
+    runtime_assistant_stream.pushTokenProgressUpdate(&step_state.stream_ctx, turn_state.summary_accumulator.reconcileTokenRequest(response_completion.usage, response_completion.delivery_ambiguous)) catch |progress_err| {
+        debug_trace.logf("agent", "token progress publication failed source=gateway_usage err={s}", .{@errorName(progress_err)});
+    };
+    const gateway_wait_finished_ms = io_mod.milliTimestamp();
+    turn_state.summary_accumulator.addThinkingWait(gateway_wait_started_ms, step_state.stream_ctx.first_model_output_at_ms orelse gateway_wait_finished_ms);
+
+    // `assistant_prefill_recovery_used` caps this repair at one resend
+    // per step; it does not go through the recovery module.
+    const prefill_tool_name: ?[]const u8 = if (!step_state.assistant_prefill_recovery_used and
+        streamReplaySafe(&step_state.stream_ctx))
+        postToolAssistantPrefillRejection(
+            if (response_failure) |failure| failureHttpStatus(failure.kind) else .ok,
+            if (response_failure) |failure| failure.detail orelse "" else "",
+            attempt.request_messages,
+        )
+    else
+        null;
+    if (prefill_tool_name) |tool_name| {
+        debug_trace.eventf(
+            "gateway",
+            "assistant_prefill_recovery",
+            step_state.step_ctx,
+            "tool_name={s} attempt={d}",
+            .{ tool_name, step_state.request_recovery.attempt() },
+        );
+        try turn_state.within_turn_suffix.append(arena, .{
+            .role = .user,
+            .content = assistant_prefill_recovery_prompt,
+        });
+        step_state.stream_result.deinit(arena);
+        step_state.stream_result_set = false;
+        step_state.assistant_prefill_recovery_used = true;
+        step_state.reset_stream_for_next_attempt = true;
+        return .retry;
+    }
+
+    if (response_failure) |failure| if (isRetryableModelFailure(failure.kind)) {
+        // 429 and 5xx wait and resend through the recovery module,
+        // which honors the server's Retry-After. Esc during the wait
+        // falls through to the cancel path below.
+        const cause: types.ModelRecoveryCause = if (failure.kind == .rate_limited)
+            .rate_limited
+        else
+            .provider_unavailable;
+        const failure_tool_evidence = effectiveRecoveryToolEvidence(
+            turn_state.preserved_tool_evidence,
+            response_completion,
+            &step_state.stream_ctx,
+        );
+        if (!config.cancel_flag.load(.seq_cst)) {
+            _ = try step_state.request_recovery.failed(.{
+                // Both causes above are transient.
+                .kind = runtime_request_recovery.failureKind(cause).?,
+                .retry_after_ms = retryAfterMs(failure.retry_after_seconds),
+            });
+            if (try step_state.request_recovery.waitForSend() != null) {
+                turn_state.preserved_tool_evidence = failure_tool_evidence;
+                step_state.stream_result.deinit(arena);
+                step_state.stream_result_set = false;
+                turn_state.recovery_strategy = resend_strategy.select(.possibly_sent, failure_tool_evidence);
+                turn_state.recovery_cause = cause;
+                step_state.reset_stream_for_next_attempt = true;
+                return .retry;
+            }
+        }
+    };
+
+    // On a host that can ask, an error that resending alone cannot fix
+    // waits for the user: Enter or a picker choice resends the
+    // request unchanged, and Esc ends the turn through the cancel
+    // path below. Cancelling the out-of-credits picker, or choosing
+    // another model, ends it on the error.
+    if (response_failure) |failure| if (step_state.request_recovery.canAskUser() and
+        !config.cancel_flag.load(.seq_cst))
+    {
+        if (needsUserFailureKind(arena, failure, job.credential_source)) |kind| {
+            // The provider's reason stays visible while fx waits, and
+            // after Esc, so the user knows what to change. A sign-in
+            // needs no reason: fx opens it.
+            if (kind != .sign_in) {
+                try pushWaitingHttpFailureReason(deps, arena, failure, job, turn_state.request_capabilities);
+                step_state.http_failure_notice_shown = true;
+            }
+            switch (try waitForUser(&step_state.request_recovery, deps, kind)) {
+                .resend => {
+                    step_state.stream_result.deinit(arena);
+                    step_state.stream_result_set = false;
+                    step_state.http_failure_notice_shown = false;
+                    // The resend uses the credential the sign-in stored.
+                    if (kind == .sign_in) step_state.credential_reload_pending = true;
+                    turn_state.recovery_strategy = resend_strategy.select(.definitely_unsent, .none);
+                    step_state.reset_stream_for_next_attempt = true;
+                    return .retry;
+                },
+                .switch_model => {
+                    // The prompt goes back to the composer before the
+                    // picker opens, so the picker keeps it as the
+                    // draft and the user can send it again on the new
+                    // model.
+                    restorePromptAfterTerminalFailure(deps, job, config);
+                    try deps.push_event(deps.ctx, .open_model_picker);
+                },
+                .cancelled => {},
+            }
+        }
+    };
+
+    var attempt_completion = response_completion;
+    const response_language_candidate = if (step_state.stream_ctx.raw_text.items.len > 0)
+        step_state.stream_ctx.raw_text.items
+    else if (attempt_completion.content) |content|
+        content
+    else
+        "";
+    const accepted_partial_assistant = step_state.stream_ctx.interruption_source_or(
+        attempt_completion.content orelse "",
+    );
+
+    if (config.cancel_flag.load(.seq_cst)) {
+        runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+        try step_state.request_recovery.cancel();
+        try finishPendingCancelledCalls(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            arena,
+            config,
+            turn_id,
+            attempt_completion.tool_calls,
+            step_state.advertised_dynamic_tool_names,
+        );
+        const interruption_source = step_state.stream_ctx.interruption_source_or(
+            attempt_completion.content orelse "",
+        );
+        if (try append_immediate_steering_after_cancel(
+            deps,
+            arena,
+            &turn_state.within_turn_suffix,
+            turn_id,
+            interruption_source,
+        )) {
+            reset_recovery_after_immediate_steering(
+                &turn_state.recovery_strategy,
+                &turn_state.recovery_cause,
+                &turn_state.preserved_tool_evidence,
+            );
+            if (interruption_source.len > 0) {
+                try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+            }
+            return .next_step;
+        }
+        try persistCancelledTurn(deps, finalization, job, interruption_source, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+        turn_state.finish_trace.finish("interrupted");
+        return .finish_turn;
+    }
+
+    const attempt_disposition = settled_disposition;
+    if (streamSucceeded(step_state.stream_result) and
+        attempt_disposition == .completed)
+    {
+        const candidate_language = response_language.evidence(response_language_candidate);
+        const language_decision = response_language.decide(.{
+            .expected = turn_state.response_language_expectation,
+            .candidate = candidate_language,
+            .correction_attempted = turn_state.response_language_correction_attempted,
+            .has_tool_calls = attempt_completion.tool_calls.len > 0 or
+                step_state.stream_ctx.saw_tool_start,
+        });
+        switch (language_decision) {
+            .accept, .undecidable => try step_state.stream_ctx.accept_staged_response_language(),
+            .accept_without_prose => {
+                try discardCompletionProse(arena, deps.agent_stream_provider, .{
+                    .provider = job.provider,
+                    .model = step_state.gateway_model,
+                }, &step_state.stream_result.completed);
+                attempt_completion = step_state.stream_result.completed.completion;
+                debug_trace.eventf(
+                    "agent",
+                    "response_language_mismatch",
+                    step_state.step_ctx,
+                    "expected={s} observed={s} model={s} attempt={d} retry=false tool_calls=true prose_discarded=true",
+                    .{
+                        @tagName(turn_state.response_language_expectation.?),
+                        @tagName(candidate_language.script.?),
+                        step_state.gateway_model,
+                        step_state.request_recovery.attempt(),
+                    },
+                );
+                step_state.stream_ctx.drop_staged_response_language_candidate();
+            },
+            .retry_once, .fail_without_commit => {
+                const observed = candidate_language.script.?;
+                // `retry_once` is the cap: one correction per turn,
+                // outside the recovery module.
+                const can_retry = language_decision == .retry_once;
+                debug_trace.eventf(
+                    "agent",
+                    "response_language_mismatch",
+                    step_state.step_ctx,
+                    "expected={s} observed={s} model={s} attempt={d} retry={s}",
+                    .{
+                        @tagName(turn_state.response_language_expectation.?),
+                        @tagName(observed),
+                        step_state.gateway_model,
+                        step_state.request_recovery.attempt(),
+                        if (can_retry) "true" else "false",
+                    },
+                );
+                if (can_retry) {
+                    if (deps.report_usage) |report_fn| {
+                        if (attempt_completion.usage.input_tokens != null or
+                            attempt_completion.usage.output_tokens != null)
+                        {
+                            report_fn(deps.ctx, attempt_completion.usage);
+                        }
+                    }
+                    step_state.stream_ctx.drop_staged_response_language_candidate();
+                    step_state.stream_result.deinit(arena);
+                    step_state.stream_result_set = false;
+                    turn_state.response_language_correction_attempted = true;
+                    step_state.reset_stream_for_next_attempt = true;
+                    return .retry;
+                }
+                step_state.stream_ctx.drop_staged_response_language_candidate();
+                try deps.push_system_notice(deps.ctx, response_language_failure_notice);
+                turn_state.finish_trace.finish("response_language_mismatch");
+                return error.ResponseLanguageMismatch;
+            },
+        }
+    }
+
+    try runtime_assistant_stream.flushAssistantStream(&step_state.stream_ctx);
+
+    const partial_assistant = if (attempt_disposition == .completed)
+        step_state.stream_ctx.accepted_source_or(attempt_completion.content orelse "")
+    else
+        accepted_partial_assistant;
+    if (stop_state.retained_candidate != null) {
+        try copyLatestStopPartial(arena, stop_state, partial_assistant);
+    }
+
+    var attempt_failure_diagnostic: ?types.ModelFailureDiagnostic = null;
+    if (streamSucceeded(step_state.stream_result) and
+        (attempt_disposition == .interrupted or
+            attempt_disposition == .provider_failure))
+    {
+        // A response cut short or ended by a provider error waits and
+        // resends through the recovery module. Content-filter and
+        // non-retryable endings keep their terminal path below.
+        const finish_reason = attempt_completion.finish_reason;
+        const failure_cause = attempt_completion.provider_failure_cause;
+        const content_filtered = attempt_disposition == .provider_failure and
+            finish_reason.? == .content_filter;
+        const cause: types.ModelRecoveryCause = if (failure_cause == .gateway_stream_timeout)
+            .provider_stream_timeout
+        else if (failure_cause == .rate_limited)
+            .rate_limited
+        else if (attempt_disposition == .interrupted)
+            .response_interrupted
+        else
+            .provider_unavailable;
+        const diagnostic = try providerCompletionDiagnostic(
+            arena,
+            attempt_completion,
+            if (content_filtered) "content_filter" else types.ModelFailureDiagnostic.defaultTextForCause(cause),
+        );
+        attempt_failure_diagnostic = diagnostic;
+        // A content filter waits for the user on a host that can ask,
+        // and ends the turn elsewhere, as other non-retryable endings do.
+        const failure_kind: ?runtime_request_recovery.Failure.Kind = if (content_filtered)
+            (if (step_state.request_recovery.canAskUser()) .content_filter else null)
+        else if (failure_cause == .non_retryable)
+            null
+        else
+            runtime_request_recovery.failureKind(cause);
+        const retryable = failure_kind != null and !config.cancel_flag.load(.seq_cst);
+        const retries = retryable;
+        if (attempt_disposition == .provider_failure or
+            failure_cause == .gateway_stream_timeout)
+        {
+            traceRouteFailure(
+                step_state.step_ctx,
+                job.model,
+                step_state.gateway_model,
+                step_state.request_recovery.attempt(),
+                attempt_completion,
+                &step_state.stream_ctx,
+                retries,
+            );
+        }
+        if (retries) {
+            const failure_tool_evidence = effectiveRecoveryToolEvidence(
+                turn_state.preserved_tool_evidence,
+                attempt_completion,
+                &step_state.stream_ctx,
+            );
+            _ = try step_state.request_recovery.failed(.{ .kind = failure_kind.? });
+            if (try step_state.request_recovery.waitForSend() != null) {
+                turn_state.preserved_tool_evidence = failure_tool_evidence;
+                turn_state.recovery_strategy = resend_strategy.select(.possibly_sent, failure_tool_evidence);
+                turn_state.recovery_cause = cause;
+                if (turn_state.recovery_strategy == .regenerate_tool) {
+                    step_state.recovery_has_unexecuted_tool_start = true;
+                }
+                step_state.reset_stream_for_next_attempt = true;
+                return .retry;
+            }
+            runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+            try step_state.request_recovery.cancel();
+            try finishPendingCancelledCalls(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                arena,
+                config,
+                turn_id,
+                attempt_completion.tool_calls,
+                step_state.advertised_dynamic_tool_names,
+            );
+            if (try append_immediate_steering_after_cancel(
+                deps,
+                arena,
+                &turn_state.within_turn_suffix,
+                turn_id,
+                partial_assistant,
+            )) {
+                reset_recovery_after_immediate_steering(
+                    &turn_state.recovery_strategy,
+                    &turn_state.recovery_cause,
+                    &turn_state.preserved_tool_evidence,
+                );
+                if (partial_assistant.len > 0) {
+                    try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+                }
+                return .next_step;
+            }
+            try persistCancelledTurn(deps, finalization, job, partial_assistant, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+            turn_state.finish_trace.finish("interrupted");
+            return .finish_turn;
+        }
+    }
+    if (streamSucceeded(step_state.stream_result) and attempt_disposition == .provider_failure) {
+        const finish_reason = attempt_completion.finish_reason.?;
+        const diagnostic = attempt_failure_diagnostic orelse
+            try providerCompletionDiagnostic(arena, attempt_completion, finish_reason.label());
+        const replay_safe = providerFailureReplaySafe(attempt_completion, &step_state.stream_ctx);
+        debug_trace.eventf("agent", "provider_completion_failed", step_state.step_ctx, "finish_reason={s} content_bytes={d} tool_call_count={d}", .{
+            finish_reason.label(),
+            completionContentBytes(attempt_completion),
+            attempt_completion.tool_calls.len,
+        });
+        if (attempt_completion.provider_failure_cause == .non_retryable) {
+            try deps.push_system_notice(deps.ctx, diagnostic.view());
+            restorePromptAfterTerminalFailure(deps, job, config);
+            const failed_assistant_source = step_state.stream_ctx.interruption_source_or("");
+            if (stop_state.retained_candidate == null and
+                std.mem.trim(u8, failed_assistant_source, " \t\r\n").len > 0)
+            {
+                try runtime_interruption.persistFailedPartialTurnOnce(
+                    deps,
+                    finalization,
+                    job,
+                    failed_assistant_source,
+                    &turn_state.interrupted_persisted,
+                    step_state.step_ctx,
+                    turn_state.within_turn_suffix.items,
+                    &stop_state.terminal_materializing,
+                );
+            }
+        } else if (finish_reason == .provider_error) {
+            if (replay_safe) {
+                try pushTerminalProviderFailureStatus(
+                    &step_state.request_recovery,
+                    attempt_completion,
+                    diagnostic,
+                );
+            } else {
+                try pushUnsafeNoRetryStatus(
+                    &step_state.request_recovery,
+                    unsafeNoRetryReason(attempt_completion, &step_state.stream_ctx),
+                    diagnostic,
+                );
+            }
+            restorePromptAfterTerminalFailure(deps, job, config);
+        }
+
+        if (finish_reason == .content_filter) {
+            try pushTerminalProviderFailureStatus(
+                &step_state.request_recovery,
+                attempt_completion,
+                diagnostic,
+            );
+        }
+        turn_state.finish_trace.finish(if (finish_reason == .provider_error) "provider_error" else "content_filter");
+        return error.ModelError;
+    }
+
+    // Only a complete response finishes the request; the terminal
+    // outcomes after the loop keep fx's handling.
+    if (streamSucceeded(step_state.stream_result) and
+        (settled_disposition == .completed or settled_disposition == .length_limited))
+    {
+        try step_state.request_recovery.succeeded();
+    }
+    step_state.successful_gateway_model = step_state.gateway_model;
+    step_state.successful_request_cost = attempt.request_cost_for_attempt;
+    step_state.successful_vision_route = attempt.vision_route;
+    step_state.successful_vision_mode = attempt.vision_mode;
+    step_state.successful_recovery_strategy = turn_state.recovery_strategy;
+    retainCompletedResultInTurnArena(&step_state.stream_result);
+    if (attempt.vision_mode != .required) turn_state.configured_first_tool_choice_pending = false;
+    return .done;
+}
+
+/// Consumes the settled stream result: completion classification, failure
+/// exits, empty-reply nudge, and steering (T-86: moved verbatim from
+/// processQueuedPromptLoop).
+fn consumeStream(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+) !PhaseOutcome {
+    _ = overlay_arena_state;
+    _ = skills;
+    _ = semantic_presentation;
+    step_state.completion = streamCompletion(step_state.stream_result);
+    step_state.provider_replay = if (step_state.completion.provider_state_json) |parts| replay: {
+        // Later requests borrow these turn-arena bytes after response cleanup.
+        step_state.stream_result.completed.completion.provider_state_json = null;
+        break :replay .{ .source = .{ .provider = job.provider, .model = step_state.gateway_model }, .parts_json = parts };
+    } else null;
+    if (step_state.successful_request_cost) |request_cost| {
+        if (step_state.completion.usage.input_tokens) |exact_input_tokens| {
+            if (turn_state.trace_count_after_compaction) compactor.traceLog(false, "request after compaction exact_input_tokens={d} estimated_tokens={d}", .{ exact_input_tokens, request_cost.estimated_input_tokens });
+            turn_state.trace_count_after_compaction = false;
+            agent.storeRequestTokenCalibration(step_state.successful_gateway_model, .{
+                .request = request_cost,
+                .exact_input_tokens = @intCast(@min(
+                    exact_input_tokens,
+                    std.math.maxInt(usize),
+                )),
+            });
+        }
+    }
+    const tool_admission = types.authoritativeToolAdmission(step_state.completion);
+    step_state.filtered_provider_calls = if (tool_admission == .admitted) try filterMaterializedProviderCalls(
+        arena,
+        turn_state.within_turn_suffix.items,
+        step_state.completion.tool_calls,
+    ) else .{ .calls = step_state.completion.tool_calls, .removed = 0 };
+    step_state.completion.tool_calls = step_state.filtered_provider_calls.calls;
+    if (step_state.filtered_provider_calls.removed > 0) {
+        debug_trace.eventf(
+            "agent",
+            "provider_tool_recovery_duplicate_suppressed",
+            step_state.step_ctx,
+            "tool_call_count={d}",
+            .{step_state.filtered_provider_calls.removed},
+        );
+        if (step_state.completion.tool_calls.len == 0 and
+            step_state.completion.finish_reason == .tool_calls)
+        {
+            const has_novel_content = std.mem.trim(
+                u8,
+                step_state.stream_ctx.raw_text.items,
+                " \t\r\n",
+            ).len > 0;
+            if (!has_novel_content) {
+                try step_state.stream_ctx.start_response();
+                turn_state.recovery_strategy = null;
+                turn_state.recovery_cause = .network_interrupted;
+                turn_state.preserved_tool_evidence = .none;
+                return .next_step;
+            }
+            step_state.completion.finish_reason = .stop;
+        }
+    }
+    const current_partial_assistant = if (step_state.stream_ctx.raw_text.items.len > 0)
+        step_state.stream_ctx.raw_text.items
+    else if (step_state.completion.content) |content|
+        content
+    else
+        "";
+    step_state.partial_assistant = current_partial_assistant;
+
+    if (streamFailure(step_state.stream_result)) |failure| {
+        // Every exit below returns normally, so the request reports its
+        // end here rather than through the step's errdefer.
+        step_state.request_recovery.endWithError();
+        if (!step_state.http_failure_notice_shown) {
+            const http_detail = try httpFailureDetail(arena, failure, job, turn_state.request_capabilities);
+            try deps.push_http_error(deps.ctx, failureHttpStatus(failure.kind), http_detail, job.credential_source);
+        }
+        if (stop_state.retained_candidate != null) {
+            stop_state.terminal_materializing = true;
+            const assistant_text = try runtime_finalization.stopTerminalText(
+                arena,
+                stop_state.retained_candidate,
+                stop_state.latest_partial,
+            );
+            try finishCommonAssistantTerminal(
+                deps,
+                finalization,
+                arena,
+                job,
+                turn_state.within_turn_suffix.items,
+                &turn_state.summary_accumulator,
+                assistant_text,
+                .failed,
+                null,
+                &turn_state.finish_trace,
+                "http_error",
+                null,
+            );
+            return .finish_turn;
+        }
+        if (std.mem.trim(u8, step_state.partial_assistant, " \t\r\n").len > 0) {
+            stop_state.terminal_materializing = true;
+            try finishCommonAssistantTerminal(
+                deps,
+                finalization,
+                arena,
+                job,
+                turn_state.within_turn_suffix.items,
+                &turn_state.summary_accumulator,
+                .{ .history = step_state.partial_assistant },
+                .failed,
+                null,
+                &turn_state.finish_trace,
+                "http_error",
+                null,
+            );
+            return .finish_turn;
+        }
+        if (try runtime_finalization.finishExecutionOnlyFailureIfNeeded(
+            deps,
+            finalization,
+            arena,
+            job,
+            turn_state.within_turn_suffix.items,
+            &turn_state.summary_accumulator,
+            &turn_state.finish_trace,
+            &stop_state.terminal_materializing,
+            "http_error",
+        )) return .finish_turn;
+        try finalization.finish(.failed, null, null);
+        turn_state.finish_trace.finish("http_error");
+        return .finish_turn;
+    }
+
+    step_state.disposition = types.classifyProviderCompletion(step_state.completion);
+    switch (step_state.disposition) {
+        .completed, .length_limited => {},
+        .interrupted => {
+            try pushTerminalAutoRetryStatusIfNeeded(
+                &step_state.request_recovery,
+                step_state.successful_recovery_strategy != null,
+                types.ModelFailureDiagnostic.init("StreamInterrupted"),
+            );
+            debug_trace.eventf("agent", "provider_finish_missing", step_state.step_ctx, "content_bytes={d} tool_call_count={d}", .{
+                if (step_state.completion.content) |content| content.len else 0,
+                step_state.completion.tool_calls.len,
+            });
+            turn_state.finish_trace.finish("stream_interrupted");
+            return error.StreamInterrupted;
+        },
+        .provider_failure => {
+            const finish_reason = step_state.completion.finish_reason.?;
+            debug_trace.eventf("agent", "provider_completion_failed", step_state.step_ctx, "finish_reason={s} content_bytes={d} tool_call_count={d}", .{
+                finish_reason.label(),
+                if (step_state.completion.content) |content| content.len else 0,
+                step_state.completion.tool_calls.len,
+            });
+            turn_state.finish_trace.finish(if (finish_reason == .provider_error) "provider_error" else "content_filter");
+            return error.ModelError;
+        },
+        .invalid_completion => {
+            try pushTerminalAutoRetryStatusIfNeeded(
+                &step_state.request_recovery,
+                step_state.successful_recovery_strategy != null,
+                types.ModelFailureDiagnostic.init("InvalidProviderCompletion"),
+            );
+            const finish_reason = step_state.completion.finish_reason.?;
+            if (step_state.completion.tool_calls.len > 0) {
+                debug_trace.eventf("agent", "provider_tool_calls_rejected", step_state.step_ctx, "finish_reason={s} tool_call_count={d}", .{
+                    finish_reason.label(),
+                    step_state.completion.tool_calls.len,
+                });
+            } else {
+                debug_trace.eventf("agent", "provider_tool_finish_missing_calls", step_state.step_ctx, "finish_reason={s}", .{finish_reason.label()});
+            }
+            turn_state.finish_trace.finish("invalid_tool_finish");
+            return error.ModelError;
+        },
+    }
+    if (step_state.successful_vision_mode == .required and step_state.completion.tool_calls.len == 0) {
+        try pushTerminalAutoRetryStatusIfNeeded(
+            &step_state.request_recovery,
+            step_state.successful_recovery_strategy != null,
+            types.ModelFailureDiagnostic.init("RequiredVisionToolCallMissing"),
+        );
+        debug_trace.eventf(
+            "agent",
+            "required_vision_call_missing",
+            step_state.step_ctx,
+            "pending_images={d}",
+            .{turn_state.pending_image_ids.len},
+        );
+        turn_state.finish_trace.finish("required_vision_call_missing");
+        return error.RequiredVisionToolCallMissing;
+    }
+    if (step_state.recovery_has_unexecuted_tool_start) {
+        try step_state.stream_ctx.provisional_statuses.finishUnmatchedRecoveryStarts(
+            deps,
+            step_state.stream_ctx.alloc,
+            arena,
+            turn_id,
+            step_state.completion.tool_calls,
+        );
+        step_state.recovery_has_unexecuted_tool_start = false;
+    }
+    const finish_reason = step_state.completion.finish_reason.?;
+    turn_state.recovery_strategy = null;
+    turn_state.recovery_cause = .network_interrupted;
+    turn_state.preserved_tool_evidence = .none;
+
+    if (deps.report_usage) |report_fn| {
+        if (step_state.completion.usage.input_tokens != null or step_state.completion.usage.output_tokens != null) {
+            report_fn(deps.ctx, step_state.completion.usage);
+        }
+    }
+
+    if (step_state.disposition == .completed and step_state.completion.tool_calls.len > 0) {
+        switch (tool_admission) {
+            .admitted => reportProviderExecutedUsage(deps, step_state.completion.tool_calls),
+            .reject_duplicate_identity => {
+                try step_state.stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, step_state.completion.tool_calls, step_state.advertised_dynamic_tool_names);
+                debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_state.step_ctx, "failure=duplicate", .{});
+                turn_state.finish_trace.finish("duplicate_tool_identity");
+                return error.MalformedAuthoritativeToolIdentity;
+            },
+            .reject_malformed_identity => |failure| {
+                try step_state.stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, step_state.completion.tool_calls, step_state.advertised_dynamic_tool_names);
+                debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_state.step_ctx, "failure={s} provenance=fx_local", .{@tagName(failure)});
+                turn_state.finish_trace.finish("malformed_tool_identity");
+                return error.MalformedAuthoritativeToolIdentity;
+            },
+            .reject_unstorable_identity => |failure| {
+                try step_state.stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, step_state.completion.tool_calls, step_state.advertised_dynamic_tool_names);
+                debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_state.step_ctx, "field={s} failure={s}", .{ @tagName(failure.field), @tagName(failure.reason) });
+                turn_state.finish_trace.finish("unstorable_tool_identity");
+                return error.MalformedAuthoritativeToolIdentity;
+            },
+            .reject_malformed_provider_result => |failure| {
+                try step_state.stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, step_state.completion.tool_calls, step_state.advertised_dynamic_tool_names);
+                debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_state.step_ctx, "failure={s} provenance=provider_executed", .{@tagName(failure)});
+                turn_state.finish_trace.finish("malformed_provider_result");
+                return error.MalformedProviderResultIdentity;
+            },
+            .reject_malformed_provider_arguments => {
+                try step_state.stream_ctx.provisional_statuses.finishMalformedProviderToolArguments(
+                    deps,
+                    arena,
+                    turn_id,
+                    step_state.completion.tool_calls,
+                );
+                debug_trace.eventf(
+                    "agent",
+                    "provider_tool_arguments_rejected",
+                    step_state.step_ctx,
+                    "failure=malformed_json provenance=provider_executed",
+                    .{},
+                );
+                turn_state.finish_trace.finish("malformed_provider_tool_arguments");
+                return error.MalformedProviderToolArguments;
+            },
+        }
+    }
+    if (step_state.disposition == .completed) try step_state.stream_ctx.start_response();
+    var step_has_visible_tool_calls = false;
+    for (step_state.completion.tool_calls) |call| {
+        if (runtime_tool_presentation.activityKindForCall(arena, deps.tool_registry, call) == .ask) continue;
+        step_has_visible_tool_calls = true;
+        break;
+    }
+    const step_has_visible_text =
+        step_state.stream_ctx.saw_visible_text or
+        (step_state.completion.content != null and
+            std.mem.trim(u8, step_state.completion.content.?, " \t\r\n").len > 0);
+    const presentation_group_transition =
+        runtime_tool_presentation.transitionPresentationGroup(
+            turn_state.active_presentation_group_id,
+            step_state.stream_ctx.provisional_statuses.presentation_group_id,
+            turn_id,
+            step_state.step_ctx.step_id,
+            .{
+                .has_visible_tool_calls = step_has_visible_tool_calls,
+                .has_visible_text = step_has_visible_text,
+                .saw_tool_start = step_state.stream_ctx.saw_tool_start,
+                .saw_visible_text_after_tool_start = step_state.stream_ctx.saw_visible_text_after_tool_start,
+            },
+        );
+    step_state.stream_ctx.provisional_statuses.presentation_group_id =
+        presentation_group_transition.tool_group_id;
+    turn_state.active_presentation_group_id =
+        presentation_group_transition.active_group_id;
+    debug_trace.eventf(
+        "agent",
+        "tool_presentation_group",
+        step_state.step_ctx,
+        "anchor_step_id={d} visible_tool_calls={s} saw_tool_start={s} visible_text={s} saw_visible_text_after_tool_start={s}",
+        .{
+            if (turn_state.active_presentation_group_id) |group| group.anchor_step_id else 0,
+            if (step_has_visible_tool_calls) "true" else "false",
+            if (step_state.stream_ctx.saw_tool_start) "true" else "false",
+            if (step_has_visible_text) "true" else "false",
+            if (step_state.stream_ctx.saw_visible_text_after_tool_start) "true" else "false",
+        },
+    );
+
+    debug_trace.logf(
+        "agent",
+        "step completion step={d} content_bytes={d} tool_calls={d} finish_reason={s}",
+        .{
+            turn_state.step + 1,
+            if (step_state.completion.content) |content| content.len else 0,
+            step_state.completion.tool_calls.len,
+            finish_reason.label(),
+        },
+    );
+    debug_trace.eventf(
+        "agent",
+        "assistant_completion",
+        step_state.step_ctx,
+        "content_bytes={d} tool_call_count={d} finish_reason={s} provider_finish_reason={s}",
+        .{
+            if (step_state.completion.content) |content| content.len else 0,
+            step_state.completion.tool_calls.len,
+            finish_reason.label(),
+            step_state.completion.finish_reason_raw.slice(),
+        },
+    );
+    try runtime_telemetry.traceReturnedToolCalls(arena, step_state.step_ctx, step_state.completion.tool_calls);
+    // A reply the provider cut short before any text, such as reasoning
+    // that never reached an answer followed at most by tool calls cut off
+    // mid-arguments, is dropped and asked once more when the resend can
+    // differ: with fx's limit when the request named none and the
+    // provider takes one, since the provider's own default ran out, and at
+    // `low` effort when that reasons less. A resend's own reply, visible
+    // text, tool calls the provider already ran, and a resend that would
+    // repeat the request end the turn as before.
+    const may_resend = step_state.disposition == .length_limited and
+        step_state.resend_effort == null and
+        std.mem.trim(u8, step_state.partial_assistant, " \t\r\n").len == 0 and
+        !hasProviderExecutedCall(step_state.completion.tool_calls) and
+        agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1);
+    const raised_limit: ?u32 = if (may_resend and
+        turn_state.length_retry_output_tokens == null and
+        model_capabilities.requestOutputTokens(turn_state.request_capabilities) == null)
+        model_capabilities.emptyLengthRetryOutputTokens(turn_state.request_capabilities)
+    else
+        null;
+    const lowered_effort = if (may_resend)
+        model_capabilities.lengthResendEffort(turn_state.request_capabilities, step_state.step_effort)
+    else
+        null;
+    if (raised_limit != null or lowered_effort != null) {
+        if (raised_limit) |limit| turn_state.length_retry_output_tokens = limit;
+        const effort = lowered_effort orelse step_state.step_effort;
+        turn_state.length_resend_effort = effort;
+        try step_state.stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, step_state.completion.tool_calls, step_state.advertised_dynamic_tool_names);
+        debug_trace.eventf("agent", "length_limited_resend", step_state.step_ctx, "dropped_tool_calls={d} max_output_tokens={any} effort={s}", .{
+            step_state.completion.tool_calls.len,
+            raised_limit,
+            effort.label(),
+        });
+        try deps.push_text(deps.ctx, .{ .operational = lengthResendNotice(raised_limit != null, lowered_effort != null) });
+        try deps.push_text(deps.ctx, .{ .operational = "\n" });
+        return .next_step;
+    }
+    try runtime_assistant_stream.emitProviderLengthNotice(deps, arena, step_state.disposition);
+    step_state.terminal_provider_completion = isTerminalProviderExecutedCompletion(step_state.completion);
+    step_state.final_provider_replay = if (step_state.terminal_provider_completion or step_state.filtered_provider_calls.removed > 0)
+        try deps.agent_stream_provider.projectReplay(arena, step_state.provider_replay, &.{}, true, !step_state.terminal_provider_completion)
+    else
+        step_state.provider_replay;
+
+    if (step_state.disposition == .length_limited and step_state.completion.tool_calls.len > 0) {
+        const assistant_text = try runtime_assistant_stream.finishLengthLimitedToolCallCompletion(deps, arena, step_state.completion, step_state.stream_ctx.raw_text.items.len);
+        debug_trace.eventf("agent", "provider_completion_blocked", step_state.step_ctx, "finish_reason={s} tool_calls={d}", .{
+            finish_reason.label(),
+            step_state.completion.tool_calls.len,
+        });
+        if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1) and
+            try append_pending_steering_after_assistant(deps, arena, &turn_state.within_turn_suffix, turn_id, assistant_text, step_state.provider_replay, .finalizing))
+        {
+            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+            return .next_step;
+        }
+        if (stop_state.retained_candidate != null) {
+            const persisted_text = try runtime_finalization.stopTerminalText(
+                arena,
+                stop_state.retained_candidate,
+                assistant_text,
+            );
+            stop_state.terminal_materializing = true;
+            try finishCommonAssistantTerminal(
+                deps,
+                finalization,
+                arena,
+                job,
+                turn_state.within_turn_suffix.items,
+                &turn_state.summary_accumulator,
+                persisted_text,
+                .failed,
+                .length_limited,
+                &turn_state.finish_trace,
+                "provider_length",
+                null,
+            );
+            return .finish_turn;
+        }
+        const finish_execution = try runtime_execution_memory.buildExecutionMemory(arena, turn_state.within_turn_suffix.items);
+        const completed_summary = turn_state.summary_accumulator.finish();
+        var turn: HistoryTurn = .{ .assistant = .{
+            .user = .{ .text = job.prompt, .images = job.images, .work_id = job.work_id, .author = job.author },
+            .assistant = @constCast(assistant_text),
+            .execution = try finalization.persistedExecution(arena, finish_execution),
+        } };
+        types.setHistoryTurnSummary(&turn, completed_summary);
+        try deps.propagate_history_turn(deps.ctx, turn);
+        try finalization.finish(.failed, .length_limited, .{
+            .turn = try types.dupeHistoryTurn(std.heap.c_allocator, turn),
+            .summary = completed_summary,
+        });
+        turn_state.finish_trace.finish("provider_length");
+        return .finish_turn;
+    }
+
+    if (step_state.completion.tool_calls.len == 0) {
+        const has_content =
+            std.mem.trim(u8, step_state.partial_assistant, " \t\r\n").len > 0;
+        const empty_other = finish_reason == .other and !has_content;
+        if (!empty_other) turn_state.empty_reply_nudged = false;
+        const needs_continuation =
+            step_state.disposition == .completed and
+            !empty_other and
+            !turn_state.continuation_injected and
+            turn_state.silent_tool_steps >= 2 and
+            !has_content;
+
+        if (needs_continuation) {
+            turn_state.continuation_injected = true;
+            const continuation_prompt = "Summarize what you just did.";
+            debug_trace.logf("agent", "injecting continuation after {d} silent tool steps omitted_assistant_bytes={d} preserved_provider_state={s}", .{
+                turn_state.silent_tool_steps,
+                if (step_state.completion.content) |content| content.len else 0,
+                if (step_state.completion.provider_state_json != null) "true" else "false",
+            });
+            try appendContinuationPrompt(arena, &turn_state.within_turn_suffix, step_state.completion.content, step_state.provider_replay, continuation_prompt);
+            return .next_step;
+        }
+
+        const empty_final: []const u8 = if (step_state.disposition == .length_limited) empty_length_limited_reply else "Done.";
+        // A stalled reply keeps no stand-in text, so steering or a subagent's
+        // report that continues the turn below never saves "Done." for it
+        // (`tests/e2e/gateway-stream-lifecycle.test.ts` "an empty reply that
+        // stops for another reason gives way to a subagent's report, with no
+        // Done.").
+        const raw_final = if (has_content) step_state.partial_assistant else if (empty_other) "" else empty_final;
+        const final_text = try runtime_assistant_stream.normalizeAssistantTextForDisplay(arena, raw_final);
+        const rendered = if (final_text.len > 0) final_text else empty_final;
+        const history_text = try arena.dupe(u8, raw_final);
+        const history_replay = if (has_content) step_state.final_provider_replay else try deps.agent_stream_provider.projectReplay(arena, step_state.final_provider_replay, &.{}, false, true);
+
+        if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1) and
+            try append_pending_steering_after_assistant(deps, arena, &turn_state.within_turn_suffix, turn_id, history_text, history_replay, if (!lifecycle.view.hasStop() or stop_state.dispatched) .finalizing else .model))
+        {
+            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+            return .next_step;
+        }
+
+        if (empty_other) {
+            const provider_reason = step_state.completion.finish_reason_raw.slice();
+            // One nudge per stall, and never past the step limit
+            // (`tests/tla/agent_runtime/EmptyReply.tla` NoDoubleNudge, StepsBounded).
+            const nudge = !turn_state.empty_reply_nudged and agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1);
+            debug_trace.eventf("agent", if (nudge) "empty_reply_nudge" else "empty_reply_failed", step_state.step_ctx, "provider_finish_reason={s} after_nudge={s}", .{
+                provider_reason,
+                if (turn_state.empty_reply_nudged) "true" else "false",
+            });
+            if (nudge) {
+                turn_state.empty_reply_nudged = true;
+                try deps.push_text(deps.ctx, .{ .operational = try emptyReplyNotice(arena, provider_reason, empty_reply_asking) });
+                try deps.push_text(deps.ctx, .{ .operational = "\n" });
+                try appendContinuationPrompt(arena, &turn_state.within_turn_suffix, step_state.completion.content, step_state.provider_replay, empty_reply_nudge_prompt);
+                return .next_step;
+            }
+            // A second empty reply in a row, or one with no step left:
+            // the turn failed, and the notice says why instead of "Done."
+            // (`tests/tla/agent_runtime/EmptyReply.tla` NoPlaceholder).
+            try finishFailedTurnWithNotice(
+                deps,
+                finalization,
+                arena,
+                job,
+                turn_state.within_turn_suffix.items,
+                &turn_state.summary_accumulator,
+                stop_state,
+                &turn_state.finish_trace,
+                try emptyReplyNotice(arena, provider_reason, empty_reply_follow_up),
+                "empty_reply",
+            );
+            return .finish_turn;
+        }
+
+        if (!lifecycle.view.hasStop() or stop_state.dispatched) {
+            if (!has_content) {
+                try deps.push_text(deps.ctx, .{ .operational = rendered });
+            }
+            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+
+            const persisted_text = try runtime_finalization.stopTerminalText(
+                arena,
+                stop_state.retained_candidate,
+                history_text,
+            );
+            stop_state.terminal_materializing =
+                stop_state.retained_candidate != null;
+            if (has_content and step_state.disposition == .completed) try persistFinalReplyCheckpoint(
+                deps,
+                finalization,
+                job,
+                turn_state.within_turn_suffix.items,
+                persisted_text.history,
+                step_state.gateway_model,
+                step_state.request_recovery.attempt(),
+                turn_state.recovery_cause,
+                step_state.step_ctx,
+            );
+            try finishCommonAssistantTerminal(
+                deps,
+                finalization,
+                arena,
+                job,
+                turn_state.within_turn_suffix.items,
+                &turn_state.summary_accumulator,
+                persisted_text,
+                .completed,
+                if (step_state.disposition == .length_limited)
+                    .length_limited
+                else
+                    null,
+                &turn_state.finish_trace,
+                "assistant",
+                .{ .role = .assistant, .content = history_text, .provider_replay = history_replay },
+            );
+            return .finish_turn;
+        }
+
+        try turn_state.within_turn_suffix.append(arena, .{
+            .role = .assistant,
+            .content = history_text,
+            .provider_replay = history_replay,
+            .standalone_response = true,
+        });
+        stop_state.retained_candidate = history_text;
+        stop_state.latest_partial = null;
+        if (!has_content) {
+            try deps.push_text(deps.ctx, .{ .operational = rendered });
+        }
+        try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+
+        var stop_outcome = runtime_lifecycle.dispatchStopCheckpoint(
+            lifecycle,
+            config.cancel_flag,
+            .{
+                .turn_id = turn_id,
+                .step_index = turn_state.current_step_index,
+                .assistant_text = rendered,
+                .provider_disposition = step_state.disposition,
+                .can_continue = agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1),
+            },
+        ) catch |err| switch (err) {
+            error.Cancelled => {
+                if (try append_immediate_steering_after_cancel(
+                    deps,
+                    arena,
+                    &turn_state.within_turn_suffix,
+                    turn_id,
+                    "",
+                )) {
+                    stop_state.retained_candidate = null;
+                    stop_state.latest_partial = null;
+                    return .next_step;
+                }
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+                try runtime_interruption.persistInterruptedTurnOnce(
+                    deps,
+                    finalization,
+                    job,
+                    null,
+                    null,
+                    turn_state.completed_tool_names.items,
+                    &turn_state.interrupted_persisted,
+                    step_state.step_ctx,
+                    turn_state.within_turn_suffix.items,
+                    stop_state.retained_candidate,
+                    &stop_state.terminal_materializing,
+                );
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            },
+        };
+        defer stop_outcome.deinit(lifecycle.outcome_allocator);
+
+        stop_state.dispatched = true;
+        switch (stop_outcome) {
+            .allow => {
+                if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1) and
+                    try continue_steering_after_stop(deps, arena, &turn_state.within_turn_suffix, turn_id, stop_state))
+                    return .next_step;
+                stop_state.terminal_materializing = true;
+                try finishCommonAssistantTerminal(
+                    deps,
+                    finalization,
+                    arena,
+                    job,
+                    turn_state.within_turn_suffix.items,
+                    &turn_state.summary_accumulator,
+                    .{ .history = "", .presentation = history_text },
+                    .completed,
+                    if (step_state.disposition == .length_limited)
+                        .length_limited
+                    else
+                        null,
+                    &turn_state.finish_trace,
+                    "assistant",
+                    null,
+                );
+                return .finish_turn;
+            },
+            .continue_once => |context| {
+                const synthetic = try hooks.prompt.buildContinuationMessage(
+                    arena,
+                    context,
+                );
+                try turn_state.within_turn_suffix.append(arena, .{
+                    .role = .user,
+                    .content = synthetic,
+                });
+                return .next_step;
+            },
+        }
+    }
+    return .proceed;
+}
+
+/// Parses and prepares the tool batch: lifecycle preparation, context gate,
+/// and the assistant tool-call step (T-86: moved verbatim from
+/// processQueuedPromptLoop). The preparation_batch defer stays in the loop.
+fn prepareBatch(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    batch: *ToolBatchState,
+) !PhaseOutcome {
+    _ = overlay_arena_state;
+    _ = skills;
+    _ = semantic_presentation;
+    batch.prepared_tool_calls = try arena.alloc(
+        PreparedToolCall,
+        step_state.completion.tool_calls.len,
+    );
+    for (step_state.completion.tool_calls, 0..) |tool_call, tool_call_index| {
+        if (step_state.successful_vision_mode == .required and
+            !std.mem.eql(u8, tool_call.name, "vision"))
+        {
+            const owned_call = try runtime_lifecycle.dupeBlockedToolCall(arena, tool_call);
+            errdefer types.freeToolCall(arena, owned_call);
+            batch.prepared_tool_calls[tool_call_index] = .{ .blocked = .{
+                .call = owned_call,
+                .model_output = try tool_result_errors.toolExecutionFailureJson(
+                    arena,
+                    .{
+                        .tool_name = tool_call.name,
+                        .message = "Only Vision can be called while attached images are pending.",
+                        .suggestion = "Call Vision for the pending images before using other tools.",
+                    },
+                ),
+                .kind = .required_vision,
+            } };
+            continue;
+        }
+        if (std.mem.eql(u8, tool_call.name, "vision") and
+            step_state.successful_vision_mode == .unavailable)
+        {
+            const owned_call = try runtime_lifecycle.dupeBlockedToolCall(arena, tool_call);
+            errdefer types.freeToolCall(arena, owned_call);
+            batch.prepared_tool_calls[tool_call_index] = .{ .blocked = .{
+                .call = owned_call,
+                .model_output = try tool_result_errors.toolExecutionFailureJson(
+                    arena,
+                    .{
+                        .tool_name = "vision",
+                        .message = runtime_vision_contracts.native_route_unavailable_message,
+                        .suggestion = if (turn_state.request_capabilities.image_input_support == .native or
+                            (turn_state.request_capabilities.image_input_support == .unknown and job.provider != .gateway))
+                            "Continue using the model's native image input without Vision."
+                        else
+                            "Continue without Vision.",
+                    },
+                ),
+                .kind = .route_unavailable,
+            } };
+            continue;
+        }
+        batch.prepared_tool_calls[tool_call_index] = runtime_lifecycle.prepareToolCallForLifecycle(
+            arena,
+            lifecycle,
+            config.cancel_flag,
+            turn_id,
+            turn_state.current_step_index,
+            tool_call,
+        ) catch |err| {
+            if (err == error.Cancelled and config.cancel_flag.load(.seq_cst)) {
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+                try finishPreparedCallsOnCancellation(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    config,
+                    turn_id,
+                    batch.prepared_tool_calls[0..tool_call_index],
+                    &.{},
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try finishPendingCancelledCalls(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    config,
+                    turn_id,
+                    step_state.completion.tool_calls[tool_call_index..],
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try runtime_interruption.persistInterruptedTurnOnce(
+                    deps,
+                    finalization,
+                    job,
+                    step_state.partial_assistant,
+                    tool_call,
+                    turn_state.completed_tool_names.items,
+                    &turn_state.interrupted_persisted,
+                    step_state.step_ctx,
+                    turn_state.within_turn_suffix.items,
+                    stop_state.retained_candidate,
+                    &stop_state.terminal_materializing,
+                );
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            }
+            return err;
+        };
+    }
+    batch.effective_tool_calls = try arena.alloc(
+        ToolCall,
+        batch.prepared_tool_calls.len,
+    );
+    const saved_output_sources: runtime_tool_presentation.TurnSavedOutputSources = .{
+        .registry = deps.tool_registry,
+        .workspace_root = config.workspace_root,
+        .turns = &.{ turn_state.history_messages, turn_state.within_turn_suffix.items },
+    };
+    for (batch.prepared_tool_calls, 0..) |prepared_call, i| {
+        batch.effective_tool_calls[i] = prepared_call.call();
+        batch.effective_tool_calls[i].resolved_display_target = try runtime_tool_presentation.readToolResultDisplayTarget(
+            arena,
+            deps.tool_registry,
+            batch.effective_tool_calls[i],
+            saved_output_sources,
+        );
+    }
+    batch.pending_assistant = .{
+        .role = .assistant,
+        .content = if (step_state.terminal_provider_completion or step_state.partial_assistant.len == 0)
+            null
+        else
+            step_state.partial_assistant,
+        .tool_calls = batch.effective_tool_calls,
+        .provider_replay = step_state.provider_replay,
+    };
+
+    batch.preparation_batch = tool_preparation.ReadyCallBatch.init(
+        arena,
+        batch.prepared_tool_calls.len,
+    ) catch |err| {
+        settleFailedContextGate(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            turn_id,
+            batch.effective_tool_calls,
+            step_state.advertised_dynamic_tool_names,
+            err,
+        ) catch {};
+        return err;
+    };
+    var classifier_ctx: PreparationClassifierContext = .{
+        .deps = deps,
+    };
+    if (deps.context_enabled) {
+        for (batch.prepared_tool_calls, 0..) |prepared_call, i| {
+            switch (prepared_call) {
+                .ready => {},
+                .blocked, .provider_executed => continue,
+            }
+            const tool_call = prepared_call.call();
+            batch.preparation_batch.prepare(arena, i, tool_call, .{
+                .tool_registry = deps.tool_registry,
+                .workspace_root = config.workspace_root,
+                .access_scope = config.access_scope,
+                .advertised_dynamic_tool_names = step_state.advertised_dynamic_tool_names,
+                .cancel_flag = config.cancel_flag,
+                .classifiers = .{
+                    .ctx = @ptrCast(&classifier_ctx),
+                    .idempotent = prepareNoIdempotentTerminal,
+                    .validation = prepareValidationTerminal,
+                    .availability = prepareAvailabilityTerminal,
+                    .deferred_dynamic = prepareDeferredDynamicCandidate,
+                },
+            }) catch |err| {
+                if (err == error.Cancelled and config.cancel_flag.load(.seq_cst)) {
+                    runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+                    try finishPreparedCallsOnCancellation(
+                        deps,
+                        &step_state.stream_ctx.provisional_statuses,
+                        step_state.stream_ctx.alloc,
+                        arena,
+                        config,
+                        turn_id,
+                        batch.prepared_tool_calls,
+                        batch.preparation_batch.preparations,
+                        step_state.advertised_dynamic_tool_names,
+                    );
+                    try runtime_interruption.persistInterruptedTurnOnce(
+                        deps,
+                        finalization,
+                        job,
+                        step_state.partial_assistant,
+                        tool_call,
+                        turn_state.completed_tool_names.items,
+                        &turn_state.interrupted_persisted,
+                        step_state.step_ctx,
+                        turn_state.within_turn_suffix.items,
+                        stop_state.retained_candidate,
+                        &stop_state.terminal_materializing,
+                    );
+                    turn_state.finish_trace.finish("interrupted");
+                    return .finish_turn;
+                }
+                settleFailedContextGate(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    turn_id,
+                    batch.effective_tool_calls,
+                    step_state.advertised_dynamic_tool_names,
+                    err,
+                ) catch {};
+                return err;
+            };
+        }
+    }
+
+    batch.context_deferred_calls = arena.alloc(bool, batch.prepared_tool_calls.len) catch |err| {
+        settleFailedContextGate(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            turn_id,
+            batch.effective_tool_calls,
+            step_state.advertised_dynamic_tool_names,
+            err,
+        ) catch {};
+        return err;
+    };
+    @memset(batch.context_deferred_calls, false);
+    batch.context_delta = false;
+    if (deps.context_enabled and batch.preparation_batch.applicable_targets.items.len > 0) {
+        const context_registry = deps.context_registry orelse
+            return error.ContextRegistryUnavailable;
+        var selected = context_registry.selectDefaultApplicableContext(arena, .{
+            .workspace_root = config.workspace_root,
+            .access_scope = config.access_scope,
+            .targets = batch.preparation_batch.applicable_targets.items,
+            .delivered_sources = turn_state.context_delivery_state.delivered_sources.items,
+            .evaluated_endpoints = turn_state.context_delivery_state.evaluated_endpoints.items,
+            .remind_sources = turn_state.remind_sources.items,
+            .context_limits = config.context_limits,
+        }) catch |err| {
+            settleFailedContextGate(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                turn_id,
+                batch.effective_tool_calls,
+                step_state.advertised_dynamic_tool_names,
+                err,
+            ) catch {};
+            return err;
+        };
+        defer selected.deinit(arena);
+        for (selected.notices) |notice| try deps.pushContextNotice(notice);
+
+        batch.context_delta = selected.content != null;
+        if (batch.context_delta) {
+            if (batch.prepared_tool_calls.len == 1) {
+                if (!runtime_parallel_execution.isReadOnlyCall(
+                    deps.tool_registry,
+                    batch.effective_tool_calls[0],
+                )) {
+                    if (batch.preparation_batch.preparations[0]) |preparation| {
+                        batch.context_deferred_calls[0] = preparation == .candidate;
+                    }
+                }
+            } else if (!config.cancel_flag.load(.seq_cst)) context_probes: {
+                for (batch.preparation_batch.preparations, batch.effective_tool_calls, 0..) |maybe_preparation, tool_call, index| {
+                    if (runtime_parallel_execution.isReadOnlyCall(
+                        deps.tool_registry,
+                        tool_call,
+                    )) continue;
+                    const preparation = maybe_preparation orelse continue;
+                    const candidate = switch (preparation) {
+                        .terminal => continue,
+                        .candidate => |candidate| candidate,
+                    };
+                    batch.context_deferred_calls[index] = candidateHasApplicableContextDelta(
+                        arena,
+                        context_registry,
+                        config,
+                        &turn_state.context_delivery_state,
+                        candidate,
+                    ) catch |err| {
+                        if (config.cancel_flag.load(.seq_cst)) break :context_probes;
+                        settleFailedContextGate(
+                            deps,
+                            &step_state.stream_ctx.provisional_statuses,
+                            step_state.stream_ctx.alloc,
+                            turn_id,
+                            batch.effective_tool_calls,
+                            step_state.advertised_dynamic_tool_names,
+                            err,
+                        ) catch {};
+                        return err;
+                    };
+                    if (config.cancel_flag.load(.seq_cst)) break :context_probes;
+                }
+            }
+        }
+
+        if (config.cancel_flag.load(.seq_cst)) {
+            var cancelled_call: ?ToolCall = null;
+            find_scoped_candidate: for (batch.preparation_batch.preparations, batch.effective_tool_calls) |maybe_preparation, tool_call| {
+                const preparation = maybe_preparation orelse continue;
+                switch (preparation) {
+                    .candidate => |candidate| {
+                        if (candidate.applicable_targets.len == 0) continue;
+                        cancelled_call = tool_call;
+                        break :find_scoped_candidate;
+                    },
+                    .terminal => {},
+                }
+            }
+            std.debug.assert(cancelled_call != null);
+            runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+            try finishPreparedCallsOnCancellation(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                arena,
+                config,
+                turn_id,
+                batch.prepared_tool_calls,
+                batch.preparation_batch.preparations,
+                step_state.advertised_dynamic_tool_names,
+            );
+            try runtime_interruption.persistInterruptedTurnOnce(
+                deps,
+                finalization,
+                job,
+                step_state.partial_assistant,
+                cancelled_call,
+                turn_state.completed_tool_names.items,
+                &turn_state.interrupted_persisted,
+                step_state.step_ctx,
+                turn_state.within_turn_suffix.items,
+                stop_state.retained_candidate,
+                &stop_state.terminal_materializing,
+            );
+            turn_state.finish_trace.finish("interrupted");
+            return .finish_turn;
+        }
+
+        commitContextNote(lifecycle.outcome_allocator, arena, &agent.sent_rules, &turn_state.pending_context_notes, &turn_state.context_delivery_state, context_registry.instruction_files, config.context_limits.project_instruction_file_bytes, &selected, turn_state.replaced_note_sources.items, &turn_state.remind_sources) catch |err| {
+            settleFailedContextGate(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                turn_id,
+                batch.effective_tool_calls,
+                step_state.advertised_dynamic_tool_names,
+                err,
+            ) catch {};
+            return err;
+        };
+    }
+    return .proceed;
+}
+
+/// One tool call's admission: parallel group, blocked/provider-executed
+/// handling, preparation classification (T-86: moved verbatim from
+/// processQueuedPromptLoop's per-call loop).
+fn executeCallPreparation(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    batch: *ToolBatchState,
+    call_state: *CallState,
+    prepared_tool_call: PreparedToolCall,
+    tool_call_index: usize,
+) !CallOutcome {
+    _ = agent;
+    _ = overlay_arena_state;
+    _ = lifecycle;
+    _ = semantic_presentation;
+    if (tool_call_index < step_state.parallel_skip_until) return .next_call;
+    call_state.tool_call = prepared_tool_call.call();
+    call_state.tool_call.resolved_display_target = batch.effective_tool_calls[tool_call_index].resolved_display_target;
+    call_state.root_live_permission_mode = snapshotRootPermissionMode(deps);
+    const root_action_permission_mode = permissionModeForAction(
+        job.permission_mode,
+        call_state.root_live_permission_mode,
+        null,
+    );
+
+    const parallel_group = if (step_state.successful_vision_mode != .required and
+        !batch.context_delta and
+        deps.live_tool_authority == null)
+        runtime_parallel_execution.leadingParallelGroup(
+            deps.tool_registry,
+            batch.effective_tool_calls[tool_call_index..],
+        )
+    else
+        runtime_parallel_execution.LeadingGroup{};
+    const parallel_permission_eligible = switch (parallel_group.kind) {
+        .none => false,
+        .read_only => root_action_permission_mode == .auto or
+            root_action_permission_mode == .yolo,
+        // Each call is reviewed before the group starts.
+        .subagent => true,
+    };
+    const parallel_candidate_len = if (parallel_permission_eligible)
+        parallel_group.len
+    else
+        0;
+    call_state.parallel_len = if (parallel_candidate_len > 1) parallel: {
+        const applicable_targets_fresh = parallelApplicableTargetsFresh(
+            arena,
+            deps,
+            config,
+            batch.effective_tool_calls[tool_call_index .. tool_call_index + parallel_candidate_len],
+            batch.preparation_batch.preparations[tool_call_index .. tool_call_index + parallel_candidate_len],
+        ) catch |err| {
+            settleFailedContextGate(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                turn_id,
+                batch.effective_tool_calls[tool_call_index..],
+                step_state.advertised_dynamic_tool_names,
+                err,
+            ) catch {};
+            return err;
+        };
+        break :parallel if (applicable_targets_fresh) parallel_candidate_len else 0;
+    } else 0;
+    if (call_state.parallel_len > 1) {
+        const parallel_calls = batch.effective_tool_calls[tool_call_index .. tool_call_index + call_state.parallel_len];
+        const parallel_prepared = batch.prepared_tool_calls[tool_call_index .. tool_call_index + call_state.parallel_len];
+        const parallel_skill_preparations = try arena.alloc(?skill_contract.CallPreparation, parallel_calls.len);
+        @memset(parallel_skill_preparations, null);
+        defer {
+            for (parallel_calls) |*call| call.resolved_skill = null;
+            for (parallel_skill_preparations) |maybe_prepared| {
+                if (maybe_prepared) |prepared| skill_invocation.freeCallPreparation(arena, prepared);
+            }
+            arena.free(parallel_skill_preparations);
+        }
+        const precomputed_results = try arena.alloc(?ToolExecutionResult, parallel_calls.len);
+        @memset(precomputed_results, null);
+        const parallel_status_started = try arena.alloc(bool, parallel_calls.len);
+        @memset(parallel_status_started, false);
+        const parallel_status_terminalized = try arena.alloc(bool, parallel_calls.len);
+        @memset(parallel_status_terminalized, false);
+        for (parallel_prepared, 0..) |parallel_prepared_call, group_index| {
+            const parallel_call = parallel_prepared_call.call();
+            turn_state.last_tool_call_name = parallel_call.name;
+            turn_state.last_tool_call_id = parallel_call.id;
+            debug_trace.eventf("tool", "tool_call", step_state.step_ctx, "call_id={s} name={s}", .{ parallel_call.id, parallel_call.name });
+            switch (parallel_prepared_call) {
+                .blocked => |blocked| {
+                    precomputed_results[group_index] = .{
+                        .status = .failure,
+                        .model_output = blocked.model_output.?,
+                    };
+                    continue;
+                },
+                .provider_executed => unreachable,
+                .ready => {},
+            }
+            if (config.cancel_flag.load(.seq_cst)) {
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+                try finishPendingParallelCancelled(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    config,
+                    turn_id,
+                    parallel_calls,
+                    precomputed_results,
+                    parallel_status_started,
+                    parallel_status_terminalized,
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, parallel_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            }
+            if (batch.preparation_batch.preparations[tool_call_index + group_index]) |preparation| {
+                switch (preparation) {
+                    .candidate => |candidate| {
+                        if (preparedCandidateClassificationComplete(candidate)) {
+                            continue;
+                        }
+                    },
+                    .terminal => |terminal| {
+                        const model_output = try preparedTerminalModelOutput(
+                            arena,
+                            parallel_call,
+                            terminal,
+                        );
+                        precomputed_results[group_index] = .{
+                            .status = switch (terminal.status) {
+                                .success => .success,
+                                .failure => .failure,
+                            },
+                            .model_output = model_output,
+                        };
+                        continue;
+                    },
+                }
+            }
+            if (try runtime_tool_admission.registeredToolValidationFailure(deps, arena, parallel_call)) |failure| {
+                precomputed_results[group_index] = failure;
+                continue;
+            }
+            if (try runtime_tool_admission.toolAvailabilityFailure(deps, arena, parallel_call)) |failure| {
+                precomputed_results[group_index] = failure;
+                continue;
+            }
+        }
+
+        var executable_calls: std.ArrayList(ToolCall) = .empty;
+        defer mem_utils.deinitList(arena, &executable_calls);
+        var executable_classification_complete: std.ArrayList(bool) = .empty;
+        defer mem_utils.deinitList(arena, &executable_classification_complete);
+        for (parallel_calls, precomputed_results, 0..) |unbound_call, precomputed, group_index| {
+            if (precomputed != null) continue;
+            var parallel_call = unbound_call;
+            if (config.cancel_flag.load(.seq_cst)) {
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+                try finishPendingParallelCancelled(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    config,
+                    turn_id,
+                    parallel_calls,
+                    precomputed_results,
+                    parallel_status_started,
+                    parallel_status_terminalized,
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, parallel_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            }
+            parallel_skill_preparations[group_index] = prepareSkillCall(deps, arena, parallel_call, if (skills.catalog) |catalog| &catalog.locations else null) catch |err| {
+                if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+                try finishPendingParallelCancelled(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    config,
+                    turn_id,
+                    parallel_calls,
+                    precomputed_results,
+                    parallel_status_started,
+                    parallel_status_terminalized,
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, parallel_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            };
+            if (parallel_skill_preparations[group_index]) |*prepared| switch (prepared.*) {
+                .selected => |*skill| {
+                    parallel_call.resolved_skill = skill;
+                    parallel_calls[group_index].resolved_skill = skill;
+                },
+                .failure => |output| {
+                    precomputed_results[group_index] = try skillPreparationFailure(arena, output);
+                    continue;
+                },
+            };
+            if (!runtime_tool_admission.deferVisibleLifecycleUntilAfterPermission(parallel_call.name)) {
+                parallel_status_started[group_index] = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, step_state.stream_ctx.provisional_statuses.presentation_group_id, parallel_call, null, step_state.advertised_dynamic_tool_names);
+            }
+
+            const parallel_preserved_review_hold = if (root_action_permission_mode == .auto)
+                turn_state.turn_review_cache.cached(parallel_call)
+            else
+                null;
+            const parallel_review_attempt_available = root_action_permission_mode != .auto or
+                turn_state.turn_review_cache.reviewAttemptAvailable(parallel_call);
+            const parallel_review_context = buildReviewTurnContext(
+                config,
+                step_state.successful_gateway_model,
+                turn_state.root_user_intent_context,
+                turn_state.within_turn_suffix.items,
+                batch.pending_assistant,
+                activeCredentialLease(turn_state.active_api_key, job),
+                parallel_call.id,
+                parallel_review_attempt_available,
+            );
+            if (parallel_preserved_review_hold != null) {
+                debug_trace.eventf(
+                    "permission",
+                    "turn_permission_denial_preserved",
+                    step_state.step_ctx,
+                    "call_id={s} tool_name={s}",
+                    .{ parallel_call.id, parallel_call.name },
+                );
+            }
+            const maybe_parallel_permission: ?command_admission.PermissionOutcome = if (parallel_preserved_review_hold) |outcome|
+                outcome
+            else
+                runtime_tool_admission.requestToolPermissionTraced(deps, arena, parallel_call, parallel_review_context, root_action_permission_mode, turn_state.local_grants.items, null, null, step_state.advertised_dynamic_tool_names, config.workspace_root, step_state.step_ctx) catch |err| blk: {
+                    if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
+                    break :blk null;
+                };
+            if (maybe_parallel_permission == null or config.cancel_flag.load(.seq_cst)) {
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+                try finishPendingParallelCancelled(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    config,
+                    turn_id,
+                    parallel_calls,
+                    precomputed_results,
+                    parallel_status_started,
+                    parallel_status_terminalized,
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, parallel_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            }
+            const permission_outcome = maybe_parallel_permission.?;
+            if (permission_outcome.tool_failure) |failure_output| {
+                const failure: ToolExecutionResult = .{
+                    .status = .failure,
+                    .model_output = failure_output,
+                    .status_detail = "preflight failed",
+                    .failure_kind = .preflight,
+                };
+                precomputed_results[group_index] = failure;
+                continue;
+            }
+            const decision = permission_outcome.decision;
+            if (decision.isDenied()) {
+                const reason = permission_outcome.denial_reason orelse
+                    decision.denialReason() orelse .user_denied;
+                try turn_state.turn_review_cache.remember(
+                    arena,
+                    parallel_call,
+                    permission_outcome,
+                );
+                const denied_output = try permissionDeniedModelOutput(
+                    arena,
+                    parallel_call.name,
+                    reason,
+                    permission_outcome,
+                );
+                parallel_status_terminalized[group_index] = try step_state.stream_ctx.provisional_statuses.finishDeniedCall(
+                    deps,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    turn_id,
+                    parallel_call,
+                    parallel_status_started[group_index],
+                    null,
+                    runtime_tool_admission.permissionDeniedStatusLabel(reason),
+                    step_state.advertised_dynamic_tool_names,
+                );
+                tool_dispatch.traceDeniedWebSearch(step_state.step_ctx, parallel_call, reason);
+                debug_trace.eventf("tool", "execution_result", step_state.step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ parallel_call.id, parallel_call.name, @tagName(reason), denied_output.len });
+                precomputed_results[group_index] = .{
+                    .status = .failure,
+                    .model_output = denied_output,
+                    .tool_result_memory = reviewFeedbackMemory(reason, denied_output),
+                };
+                continue;
+            }
+
+            if (decision == .always) {
+                const target_path = try deps.permission_target_for_call(deps.ctx, arena, parallel_call, step_state.advertised_dynamic_tool_names);
+                try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &turn_state.local_grants, config.workspace_root, parallel_call, target_path);
+            }
+
+            if (!parallel_status_started[group_index]) {
+                parallel_status_started[group_index] = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, step_state.stream_ctx.provisional_statuses.presentation_group_id, parallel_call, null, step_state.advertised_dynamic_tool_names);
+            }
+            const parallel_authority = permission_outcome.execution_authority orelse
+                return error.MissingToolExecutionAuthority;
+            if (parallel_authority != .ordinary) {
+                return error.UnexpectedCommandExecutionAuthority;
+            }
+            try executable_calls.append(arena, parallel_call);
+            const classification_complete = if (batch.preparation_batch.preparations[tool_call_index + group_index]) |preparation|
+                switch (preparation) {
+                    .candidate => |candidate| preparedCandidateClassificationComplete(candidate),
+                    .terminal => false,
+                }
+            else
+                false;
+            try executable_classification_complete.append(
+                arena,
+                classification_complete,
+            );
+        }
+
+        var parallel_run: ?runtime_parallel_execution.ParallelRunResult = null;
+        var parallel_run_arena_state: ?std.heap.ArenaAllocator = null;
+        if (executable_calls.items.len > 0) {
+            if (config.cancel_flag.load(.seq_cst)) {
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+                try finishPendingParallelCancelled(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    config,
+                    turn_id,
+                    parallel_calls,
+                    precomputed_results,
+                    parallel_status_started,
+                    parallel_status_terminalized,
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, executable_calls.items[0], turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            }
+            for (executable_calls.items) |executable_call| {
+                debug_trace.eventf(
+                    "tool",
+                    "before_tool_execution",
+                    step_state.step_ctx,
+                    "call_id={s} name={s}",
+                    .{ executable_call.id, executable_call.name },
+                );
+                debug_trace.eventf(
+                    "tool",
+                    "execution_start",
+                    step_state.step_ctx,
+                    "call_id={s} name={s}",
+                    .{ executable_call.id, executable_call.name },
+                );
+                if (deps.tool_activity_recorder) |recorder| {
+                    recorder.record(
+                        executable_call.id,
+                        executable_call.name,
+                        .started,
+                    ) catch |err| {
+                        debug_trace.eventf(
+                            "subagent",
+                            "tool_activity_projection_lag",
+                            step_state.step_ctx,
+                            "call_id={s} tool_name={s} phase=started outcome={s}",
+                            .{
+                                executable_call.id,
+                                executable_call.name,
+                                @errorName(err),
+                            },
+                        );
+                    };
+                }
+            }
+            debug_trace.eventf(
+                "tool",
+                "parallel_tool_group_start",
+                step_state.step_ctx,
+                "kind={s} count={d}",
+                .{ @tagName(parallel_group.kind), executable_calls.items.len },
+            );
+            const parallel_execution_root_user_context = try buildToolExecutionRootUserContext(
+                arena,
+                turn_state.root_user_intent_context,
+                turn_state.within_turn_suffix.items,
+                step_state.step_batch.pending_user_suffix.items,
+            );
+            var parallel_exec_ctx = runtime_parallel_execution.ParallelHookExecContext{
+                .skill_locations = if (skills.catalog) |catalog| &catalog.locations else null,
+                .hooks = deps,
+                .turn_id = turn_id,
+                .root_user_intent_context = parallel_execution_root_user_context,
+                .current_turn_messages = turn_state.within_turn_suffix.items,
+                .session_grants = turn_state.local_grants.items,
+                .permission_mode = root_action_permission_mode,
+                .advertised_dynamic_tool_names = step_state.advertised_dynamic_tool_names,
+                .max_tool_result_bytes = config.max_tool_result_bytes,
+                .classification_complete = executable_classification_complete.items,
+                .presentation_group_id = step_state.stream_ctx.provisional_statuses.presentation_group_id,
+            };
+            var completion_publisher = ParallelSubagentCompletionPublisher{
+                .deps = deps,
+                .turn_id = turn_id,
+                .advertised_dynamic_tool_names = step_state.advertised_dynamic_tool_names,
+                .step_ctx = step_state.step_ctx,
+            };
+            const attempt_observer: ?runtime_parallel_execution.ParallelAttemptObserver = if (parallel_group.kind == .subagent)
+                .{ .ctx = &completion_publisher, .notify = ParallelSubagentCompletionPublisher.notify }
+            else
+                null;
+            // Keep parallel attempt copies on a batch-scoped arena so
+            // large results are released when the batch scope exits
+            // instead of lingering on the turn arena. History keeps
+            // its own copies (prepareParallelResult dupes memory).
+            parallel_run_arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+            parallel_run = try runtime_parallel_execution.runParallelCalls(parallel_run_arena_state.?.allocator(), executable_calls.items, .{
+                .exec_ctx = &parallel_exec_ctx,
+                .execute = runtime_parallel_execution.parallelHookExecute,
+                .format_ctx = &parallel_exec_ctx,
+                .format_error = runtime_parallel_execution.parallelHookFormatError,
+                .cancel_flag = config.cancel_flag,
+                .attempt_observer = attempt_observer,
+            });
+        }
+        defer {
+            if (parallel_run) |*run| {
+                run.deinit(if (parallel_run_arena_state) |*run_arena| run_arena.allocator() else arena);
+            }
+            if (parallel_run_arena_state) |run_arena| mem_utils.deinit_arena(run_arena);
+        }
+
+        const admitted_parallel_calls = parallel_calls;
+        const admitted_precomputed_results = precomputed_results;
+        const admitted_status_started = parallel_status_started;
+        for (
+            admitted_parallel_calls,
+            admitted_precomputed_results,
+        ) |parallel_call, precomputed| {
+            const execution = precomputed orelse continue;
+            if (parallel_call.argument_integrity != .valid) continue;
+            // Results that failed the tool's own preflight/content
+            // checks are tool failures, not permission rejections.
+            switch (execution.failure_kind) {
+                .preflight, .apply => try runtime_tool_admission.recordFailedToolCall(
+                    deps,
+                    arena,
+                    parallel_call,
+                    execution.model_output,
+                    null,
+                ),
+                .none, .denied => try runtime_tool_admission.recordRejectedToolCall(
+                    deps,
+                    arena,
+                    parallel_call,
+                    execution.model_output,
+                    null,
+                ),
+            }
+        }
+        const cancelled_call = try runtime_tool_batch.assembleParallelToolResults(
+            arena,
+            deps,
+            config,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+            &step_state.step_batch,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            admitted_parallel_calls,
+            admitted_precomputed_results,
+            if (parallel_run) |run| run.attempts else &.{},
+            admitted_status_started,
+            parallel_status_terminalized,
+            turn_id,
+            step_state.advertised_dynamic_tool_names,
+            step_state.step_ctx,
+        );
+        debug_trace.eventf(
+            "tool",
+            "parallel_tool_group_finish",
+            step_state.step_ctx,
+            "kind={s} count={d}",
+            .{
+                @tagName(parallel_group.kind),
+                if (parallel_run) |run| run.attempts.len else 0,
+            },
+        );
+        if (config.cancel_flag.load(.seq_cst)) {
+            runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+            try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+            try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, cancelled_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+            turn_state.finish_trace.finish("interrupted");
+            return .finish_turn;
+        }
+
+        step_state.parallel_skip_until = tool_call_index + call_state.parallel_len;
+        return .next_call;
+    }
+
+    call_state.tool_display_target = if (deps.resolve_tool_action_display_target) |resolve|
+        try resolve(deps.ctx, arena, call_state.tool_call)
+    else
+        null;
+    turn_state.last_tool_call_name = call_state.tool_call.name;
+    turn_state.last_tool_call_id = call_state.tool_call.id;
+    debug_trace.eventf("tool", "tool_call", step_state.step_ctx, "call_id={s} name={s}", .{ call_state.tool_call.id, call_state.tool_call.name });
+    switch (prepared_tool_call) {
+        .blocked => |blocked| {
+            if (blocked.kind == .malformed_arguments) {
+                debug_trace.eventf(
+                    "tool",
+                    "argument_integrity_rejected",
+                    step_state.step_ctx,
+                    "call_id={s} name={s} failure={s} provenance=fx_local",
+                    .{ call_state.tool_call.id, call_state.tool_call.name, @tagName(call_state.tool_call.argument_integrity) },
+                );
+            } else if (blocked.kind == .route_unavailable) {
+                debug_trace.eventf(
+                    "tool",
+                    "route_tool_unavailable",
+                    step_state.step_ctx,
+                    "call_id={s} name={s}",
+                    .{ call_state.tool_call.id, call_state.tool_call.name },
+                );
+            } else if (blocked.kind == .required_vision) {
+                debug_trace.eventf(
+                    "tool",
+                    "required_vision_tool_rejected",
+                    step_state.step_ctx,
+                    "call_id={s} name={s}",
+                    .{ call_state.tool_call.id, call_state.tool_call.name },
+                );
+            } else {
+                debug_trace.eventf(
+                    "tool",
+                    "pre_tool_use_blocked",
+                    step_state.step_ctx,
+                    "call_id={s} name={s} kind={s}",
+                    .{ call_state.tool_call.id, call_state.tool_call.name, @tagName(blocked.kind) },
+                );
+            }
+            const execution: ToolExecutionResult = .{
+                .status = .failure,
+                .model_output = blocked.model_output.?,
+            };
+            const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, call_state.tool_call, execution, null);
+            if (blocked.kind != .route_unavailable and
+                blocked.kind != .required_vision)
+            {
+                _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                    deps,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    turn_id,
+                    call_state.tool_call,
+                    false,
+                    call_state.tool_display_target,
+                    execution,
+                    prepared.model_output,
+                    prepared.memory,
+                    null,
+                    step_state.advertised_dynamic_tool_names,
+                );
+            }
+            try runtime_tool_admission.recordRejectedToolCall(
+                deps,
+                arena,
+                call_state.tool_call,
+                prepared.model_output,
+                null,
+            );
+            debug_trace.eventf(
+                "tool",
+                "execution_result",
+                step_state.step_ctx,
+                "call_id={s} name={s} result_kind={s} model_output_bytes={d} argument_integrity={s}",
+                .{
+                    call_state.tool_call.id,
+                    call_state.tool_call.name,
+                    @tagName(blocked.kind),
+                    prepared.model_output.len,
+                    @tagName(call_state.tool_call.argument_integrity),
+                },
+            );
+            try runtime_tool_batch.appendToolResultContent(
+                arena,
+                &turn_state.within_turn_suffix,
+                &turn_state.completed_tool_names,
+                &step_state.step_batch,
+                call_state.tool_call,
+                prepared.model_output,
+                prepared.memory,
+                .{ .increment_error = true },
+            );
+            return .next_call;
+        },
+        .provider_executed, .ready => {},
+    }
+    if (call_state.tool_call.argument_integrity != .valid) {
+        unreachable;
+    }
+    if (config.cancel_flag.load(.seq_cst)) {
+        runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+        try finishPendingCancelledCalls(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            arena,
+            config,
+            turn_id,
+            batch.effective_tool_calls[tool_call_index..],
+            step_state.advertised_dynamic_tool_names,
+        );
+        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, call_state.tool_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+        turn_state.finish_trace.finish("interrupted");
+        return .finish_turn;
+    }
+    if (call_state.tool_call.provenance == .provider_executed) {
+        try appendProviderExecutedToolResult(
+            deps,
+            &step_state.stream_ctx,
+            arena,
+            config,
+            turn_id,
+            call_state.tool_call,
+            step_state.advertised_dynamic_tool_names,
+            step_state.step_ctx,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+            &step_state.step_batch,
+        );
+        return .next_call;
+    }
+    if (batch.context_deferred_calls[tool_call_index]) {
+        if (batch.preparation_batch.preparations[tool_call_index]) |preparation| {
+            if (preparation == .candidate) {
+                try appendContextDeferredToolResult(
+                    deps,
+                    &step_state.stream_ctx.provisional_statuses,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    turn_id,
+                    call_state.tool_call,
+                    step_state.advertised_dynamic_tool_names,
+                    step_state.step_ctx,
+                    &turn_state.within_turn_suffix,
+                    &turn_state.completed_tool_names,
+                    &step_state.step_batch,
+                );
+                return .next_call;
+            }
+        }
+    }
+    if (batch.preparation_batch.preparations[tool_call_index]) |preparation| {
+        switch (preparation) {
+            .candidate => {},
+            .terminal => |terminal| {
+                const model_output = try preparedTerminalModelOutput(
+                    arena,
+                    call_state.tool_call,
+                    terminal,
+                );
+                const prepared_terminal = try runtime_execution_memory.prepareToolModelOutput(
+                    arena,
+                    config,
+                    call_state.tool_call,
+                    model_output,
+                );
+                const safe_output = prepared_terminal.model_output;
+                switch (terminal.kind) {
+                    .idempotent_skip => {
+                        const execution: ToolExecutionResult = .{
+                            .status = if (terminal.status == .success) .success else .failure,
+                            .model_output = safe_output,
+                        };
+                        _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                            deps,
+                            step_state.stream_ctx.alloc,
+                            arena,
+                            turn_id,
+                            call_state.tool_call,
+                            false,
+                            call_state.tool_display_target,
+                            execution,
+                            safe_output,
+                            prepared_terminal.memory,
+                            null,
+                            step_state.advertised_dynamic_tool_names,
+                        );
+                        try runtime_tool_batch.appendToolResultContent(
+                            arena,
+                            &turn_state.within_turn_suffix,
+                            &turn_state.completed_tool_names,
+                            &step_state.step_batch,
+                            call_state.tool_call,
+                            safe_output,
+                            prepared_terminal.memory,
+                            .{
+                                .increment_error = terminal.status == .failure or
+                                    tool_result_errors.isToolOutputError(safe_output),
+                                .record_completion = true,
+                            },
+                        );
+                    },
+                    .validation_failure, .availability_failure => {
+                        if (terminal.kind == .validation_failure) {
+                            try turn_state.terminal_validation_retry.observe(
+                                arena,
+                                call_state.tool_call,
+                                model_output,
+                            );
+                        }
+                        const execution: ToolExecutionResult = .{
+                            .status = .failure,
+                            .model_output = safe_output,
+                        };
+                        _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                            deps,
+                            step_state.stream_ctx.alloc,
+                            arena,
+                            turn_id,
+                            call_state.tool_call,
+                            false,
+                            call_state.tool_display_target,
+                            execution,
+                            safe_output,
+                            prepared_terminal.memory,
+                            null,
+                            step_state.advertised_dynamic_tool_names,
+                        );
+                        try runtime_tool_admission.recordRejectedToolCall(
+                            deps,
+                            arena,
+                            call_state.tool_call,
+                            safe_output,
+                            null,
+                        );
+                        try runtime_tool_batch.appendToolResultContent(
+                            arena,
+                            &turn_state.within_turn_suffix,
+                            &turn_state.completed_tool_names,
+                            &step_state.step_batch,
+                            call_state.tool_call,
+                            safe_output,
+                            prepared_terminal.memory,
+                            .{ .increment_error = true },
+                        );
+                    },
+                    .file_mutation_failure => {
+                        const status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
+                            deps,
+                            arena,
+                            turn_id,
+                            step_state.stream_ctx.provisional_statuses.presentation_group_id,
+                            call_state.tool_call,
+                            call_state.tool_display_target,
+                            step_state.advertised_dynamic_tool_names,
+                        );
+                        const execution: ToolExecutionResult = .{
+                            .status = .failure,
+                            .model_output = safe_output,
+                            .status_detail = "preflight failed",
+                        };
+                        _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                            deps,
+                            step_state.stream_ctx.alloc,
+                            arena,
+                            turn_id,
+                            call_state.tool_call,
+                            status_started,
+                            call_state.tool_display_target,
+                            execution,
+                            safe_output,
+                            prepared_terminal.memory,
+                            null,
+                            step_state.advertised_dynamic_tool_names,
+                        );
+                        try runtime_tool_batch.appendToolResultContent(
+                            arena,
+                            &turn_state.within_turn_suffix,
+                            &turn_state.completed_tool_names,
+                            &step_state.step_batch,
+                            call_state.tool_call,
+                            safe_output,
+                            prepared_terminal.memory,
+                            .{ .increment_error = true },
+                        );
+                        try runtime_tool_admission.recordRejectedToolCall(
+                            deps,
+                            arena,
+                            call_state.tool_call,
+                            safe_output,
+                            null,
+                        );
+                    },
+                    .unsupported => {
+                        const execution: ToolExecutionResult = .{
+                            .status = .failure,
+                            .model_output = safe_output,
+                        };
+                        _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                            deps,
+                            step_state.stream_ctx.alloc,
+                            arena,
+                            turn_id,
+                            call_state.tool_call,
+                            false,
+                            call_state.tool_display_target,
+                            execution,
+                            safe_output,
+                            prepared_terminal.memory,
+                            null,
+                            step_state.advertised_dynamic_tool_names,
+                        );
+                        try runtime_tool_admission.recordRejectedToolCall(
+                            deps,
+                            arena,
+                            call_state.tool_call,
+                            safe_output,
+                            null,
+                        );
+                        try runtime_tool_batch.appendToolResultContent(
+                            arena,
+                            &turn_state.within_turn_suffix,
+                            &turn_state.completed_tool_names,
+                            &step_state.step_batch,
+                            call_state.tool_call,
+                            safe_output,
+                            prepared_terminal.memory,
+                            .{
+                                .increment_error = true,
+                                .record_completion = true,
+                                .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
+                                    .failure,
+                                    safe_output,
+                                ),
+                            },
+                        );
+                    },
+                }
+                debug_trace.eventf(
+                    "tool",
+                    "execution_result",
+                    step_state.step_ctx,
+                    "call_id={s} name={s} result_kind={s} model_output_bytes={d}",
+                    .{ call_state.tool_call.id, call_state.tool_call.name, @tagName(terminal.kind), safe_output.len },
+                );
+                return .next_call;
+            },
+        }
+    }
+    const requires_legacy_classification = if (batch.preparation_batch.preparations[tool_call_index]) |preparation|
+        switch (preparation) {
+            .candidate => |candidate| !preparedCandidateClassificationComplete(candidate),
+            .terminal => false,
+        }
+    else
+        true;
+    const requires_action_validation = requires_legacy_classification;
+    if (requires_action_validation) {
+        const validation_failure: ?ToolExecutionResult = switch (try runtime_tool_admission.toolCallValidation(deps, arena, call_state.tool_call)) {
+            .not_registered => null,
+            .valid => valid: {
+                break :valid null;
+            },
+            .failure => |reason| .{
+                .model_output = reason,
+                .status = .failure,
+            },
+        };
+        if (validation_failure) |execution| {
+            try turn_state.terminal_validation_retry.observe(
+                arena,
+                call_state.tool_call,
+                execution.model_output,
+            );
+            const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, call_state.tool_call, execution, null);
+            const safe_tool_output = prepared.model_output;
+            _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                deps,
+                step_state.stream_ctx.alloc,
+                arena,
+                turn_id,
+                call_state.tool_call,
+                false,
+                call_state.tool_display_target,
+                execution,
+                safe_tool_output,
+                prepared.memory,
+                null,
+                step_state.advertised_dynamic_tool_names,
+            );
+            try runtime_tool_admission.recordRejectedToolCall(
+                deps,
+                arena,
+                call_state.tool_call,
+                safe_tool_output,
+                null,
+            );
+            debug_trace.eventf("tool", "execution_result", step_state.step_ctx, "call_id={s} name={s} result_kind=validation_failure model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, safe_tool_output.len });
+            try runtime_tool_batch.appendToolResultContent(
+                arena,
+                &turn_state.within_turn_suffix,
+                &turn_state.completed_tool_names,
+                &step_state.step_batch,
+                call_state.tool_call,
+                safe_tool_output,
+                prepared.memory,
+                .{ .increment_error = true },
+            );
+            return .next_call;
+        }
+        if (try runtime_tool_admission.toolAvailabilityFailure(deps, arena, call_state.tool_call)) |execution| {
+            const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, call_state.tool_call, execution, null);
+            const safe_tool_output = prepared.model_output;
+            _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                deps,
+                step_state.stream_ctx.alloc,
+                arena,
+                turn_id,
+                call_state.tool_call,
+                false,
+                call_state.tool_display_target,
+                execution,
+                safe_tool_output,
+                prepared.memory,
+                null,
+                step_state.advertised_dynamic_tool_names,
+            );
+            try runtime_tool_admission.recordRejectedToolCall(
+                deps,
+                arena,
+                call_state.tool_call,
+                safe_tool_output,
+                null,
+            );
+            debug_trace.eventf("tool", "execution_result", step_state.step_ctx, "call_id={s} name={s} result_kind=availability_failure model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, safe_tool_output.len });
+            try runtime_tool_batch.appendToolResultContent(
+                arena,
+                &turn_state.within_turn_suffix,
+                &turn_state.completed_tool_names,
+                &step_state.step_batch,
+                call_state.tool_call,
+                safe_tool_output,
+                prepared.memory,
+                .{ .increment_error = true },
+            );
+            return .next_call;
+        }
+    }
+    return .proceed;
+}
+
+/// Revalidates a granted permission against a refreshed live tool authority
+/// (T-86: the revalidation while-loop moved verbatim from executeCallAction).
+/// permission_result, live_authority, and status_started update through pointers;
+/// a cancelled revalidation ends the turn exactly as before.
+fn revalidateLiveAuthorityPermission(
+    deps: *const AgentRuntimeDeps,
+    config: Config,
+    job: QueuedPrompt,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    stop_state: *CommonStopState,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    call_state: *CallState,
+    permission_result_ptr: *command_admission.PermissionOutcome,
+    live_authority_ptr: *?runtime_deps.ResolvedLiveToolAuthority,
+    status_started_ptr: *bool,
+    live_authority_target: ?[]const u8,
+    call_allocator: Allocator,
+    execution_call: ToolCall,
+    review_context: types.ReviewTurnContext,
+    permission_authority_generation: u64,
+    is_file_mutation: bool,
+    defer_auto_command_lifecycle: bool,
+) !CallOutcome {
+    var validated_permission_generation = permission_authority_generation;
+    var exact_human_approval = permission_result_ptr.human_approval;
+    while (permission_result_ptr.tool_failure == null and
+        !permission_result_ptr.decision.isDenied() and
+        deps.live_tool_authority != null)
+    {
+        const refreshed = switch (try resolveLiveToolAuthority(
+            deps,
+            arena,
+            call_state.tool_call,
+            config.workspace_root,
+            step_state.advertised_dynamic_tool_names,
+            live_authority_target,
+        )) {
+            .resolved => |value| value,
+            .tool_failure => |failure| {
+                permission_result_ptr.* = .{ .tool_failure = failure };
+                break;
+            },
+        };
+        live_authority_ptr.* = refreshed;
+        if (refreshed.authority.generation == validated_permission_generation) {
+            if (liveAuthorityUnavailable(refreshed)) {
+                debug_trace.eventf(
+                    "subagent",
+                    "live_authority_rejected",
+                    step_state.step_ctx,
+                    "call_id={s} tool_name={s} generation={d} outcome=unavailable",
+                    .{ call_state.tool_call.id, call_state.tool_call.name, refreshed.authority.generation },
+                );
+                rejectPermissionForLiveAuthority(permission_result_ptr);
+            }
+            break;
+        }
+
+        validated_permission_generation = refreshed.authority.generation;
+        const prepared_authority = permission_result_ptr.execution_authority orelse
+            return error.MissingToolExecutionAuthority;
+        const maybe_revalidated: ?command_admission.PermissionOutcome = runtime_tool_admission.requestToolPermissionTraced(
+            deps,
+            call_allocator,
+            execution_call,
+            review_context,
+            refreshed.authority.permission_mode,
+            refreshed.authority.grants,
+            refreshed.authority,
+            .{ .action = .{
+                .authority = prepared_authority,
+                .human_approval = exact_human_approval,
+            } },
+            step_state.advertised_dynamic_tool_names,
+            config.workspace_root,
+            step_state.step_ctx,
+        ) catch |err| blk: {
+            if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
+            break :blk null;
+        };
+        if (maybe_revalidated == null or config.cancel_flag.load(.seq_cst)) {
+            runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+            if (!status_started_ptr.* and (is_file_mutation or defer_auto_command_lifecycle)) {
+                status_started_ptr.* = try runtime_tool_presentation.startToolVisibleLifecycle(
+                    deps,
+                    call_allocator,
+                    turn_id,
+                    null,
+                    execution_call,
+                    call_state.tool_display_target,
+                    step_state.advertised_dynamic_tool_names,
+                );
+            }
+            try runtime_tool_presentation.finishDeniedToolStatus(
+                deps,
+                call_allocator,
+                turn_id,
+                execution_call,
+                status_started_ptr.*,
+                call_state.tool_display_target,
+                "Cancelled",
+                step_state.advertised_dynamic_tool_names,
+            );
+            try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+            try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, call_state.tool_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+            turn_state.finish_trace.finish("interrupted");
+            return .finish_turn;
+        }
+        permission_result_ptr.* = maybe_revalidated.?;
+        if (exact_human_approval != .once) {
+            exact_human_approval = permission_result_ptr.human_approval;
+        }
+    }
+    return .proceed;
+}
+
+/// One tool call's execution: skill/file preparation, permission, execution,
+/// and result assembly (T-86: moved verbatim from processQueuedPromptLoop's
+/// per-call loop). Per-call defers stay inside this function.
+fn executeCallAction(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    batch: *ToolBatchState,
+    call_state: *CallState,
+    tool_call_index: usize,
+) !CallOutcome {
+    _ = agent;
+    _ = overlay_arena_state;
+    _ = semantic_presentation;
+    var skill_preparation = prepareSkillCall(deps, arena, call_state.tool_call, if (skills.catalog) |catalog| &catalog.locations else null) catch |err| {
+        if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
+        runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+        try finishPendingCancelledCalls(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            arena,
+            config,
+            turn_id,
+            batch.effective_tool_calls[tool_call_index..],
+            step_state.advertised_dynamic_tool_names,
+        );
+        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, call_state.tool_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+        turn_state.finish_trace.finish("interrupted");
+        return .finish_turn;
+    };
+    defer if (skill_preparation) |prepared| skill_invocation.freeCallPreparation(arena, prepared);
+    if (skill_preparation) |*skill_prepared| {
+        switch (skill_prepared.*) {
+            .selected => |*skill| call_state.tool_call.resolved_skill = skill,
+            .failure => |output| {
+                const execution = try skillPreparationFailure(arena, output);
+                const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, call_state.tool_call, execution, null);
+                _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+                    deps,
+                    step_state.stream_ctx.alloc,
+                    arena,
+                    turn_id,
+                    call_state.tool_call,
+                    false,
+                    call_state.tool_display_target,
+                    execution,
+                    prepared.model_output,
+                    prepared.memory,
+                    null,
+                    step_state.advertised_dynamic_tool_names,
+                );
+                try runtime_tool_admission.recordRejectedToolCall(deps, arena, call_state.tool_call, prepared.model_output, null);
+                for (execution.context_notices) |notice| try deps.pushContextNotice(notice);
+                try runtime_tool_batch.appendToolResultContent(
+                    arena,
+                    &turn_state.within_turn_suffix,
+                    &turn_state.completed_tool_names,
+                    &step_state.step_batch,
+                    call_state.tool_call,
+                    prepared.model_output,
+                    prepared.memory,
+                    .{ .increment_error = true },
+                );
+                return .next_call;
+            },
+        }
+    }
+    const is_file_mutation = file_mutation_contract.isToolName(call_state.tool_call.name);
+    var prepared_file_mutation: ?tooling_tool_admission.PreparedFileMutationCall = null;
+    defer if (prepared_file_mutation) |*prepared| prepared.deinit(arena);
+
+    const applicable_targets_fresh = if (is_file_mutation and
+        batch.preparation_batch.preparations[tool_call_index] != null)
+    fresh: {
+        const admission = tooling_tool_admission.prepareFileMutationCall(
+            arena,
+            call_state.tool_call,
+            .{
+                .tool_registry = deps.tool_registry,
+                .workspace_root = config.workspace_root,
+                .access_scope = config.access_scope,
+            },
+        ) catch |err| {
+            settleFailedContextGate(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                turn_id,
+                batch.effective_tool_calls[tool_call_index..],
+                step_state.advertised_dynamic_tool_names,
+                err,
+            ) catch {};
+            return err;
+        };
+        switch (admission) {
+            .tool_failure => break :fresh false,
+            // A host tool reuses a reserved mutation name; it has no
+            // builtin mutation targets to keep fresh.
+            .not_file_mutation => break :fresh false,
+            .prepared => |prepared| {
+                prepared_file_mutation = prepared;
+                break :fresh preparedFileMutationTargetMatches(
+                    if (batch.preparation_batch.preparations[tool_call_index]) |*preparation|
+                        preparation
+                    else
+                        null,
+                    prepared,
+                );
+            },
+        }
+    } else if (batch.preparation_batch.preparations[tool_call_index]) |*preparation|
+        preparedCallApplicableTargetsFresh(
+            arena,
+            deps,
+            config,
+            call_state.tool_call,
+            preparation,
+        ) catch |err| {
+            settleFailedContextGate(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                turn_id,
+                batch.effective_tool_calls[tool_call_index..],
+                step_state.advertised_dynamic_tool_names,
+                err,
+            ) catch {};
+            return err;
+        }
+    else
+        true;
+    if (!applicable_targets_fresh) {
+        try appendNotExecutedToolResult(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            arena,
+            turn_id,
+            call_state.tool_call,
+            step_state.advertised_dynamic_tool_names,
+            step_state.step_ctx,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+            &step_state.step_batch,
+            "applicable_targets_changed",
+        );
+        return .next_call;
+    }
+    const external_file_action_identity = if (prepared_file_mutation) |prepared|
+        prepared.externalActionIdentity()
+    else
+        null;
+    const live_authority_target = if (prepared_file_mutation) |prepared|
+        try arena.dupe(u8, prepared.targetPath())
+    else
+        null;
+    var live_target_failure: ?[]const u8 = null;
+    var live_authority = if (deps.live_tool_authority != null) live: {
+        const resolved = switch (try resolveLiveToolAuthority(
+            deps,
+            arena,
+            call_state.tool_call,
+            config.workspace_root,
+            step_state.advertised_dynamic_tool_names,
+            live_authority_target,
+        )) {
+            .resolved => |value| value,
+            .tool_failure => |failure| {
+                live_target_failure = failure;
+                break :live null;
+            },
+        };
+        if (liveAuthorityRejectsExecution(resolved)) {
+            const outcome: []const u8 = if (resolved.decision == .deny)
+                "denied"
+            else
+                "unavailable";
+            debug_trace.eventf(
+                "subagent",
+                "live_authority_rejected",
+                step_state.step_ctx,
+                "call_id={s} tool_name={s} generation={d} outcome={s}",
+                .{ call_state.tool_call.id, call_state.tool_call.name, resolved.authority.generation, outcome },
+            );
+            if (deps.tool_activity_recorder) |recorder| {
+                recorder.record(call_state.tool_call.id, call_state.tool_call.name, .denied) catch |err| {
+                    debug_trace.eventf(
+                        "subagent",
+                        "tool_activity_projection_lag",
+                        step_state.step_ctx,
+                        "call_id={s} tool_name={s} phase=denied outcome={s}",
+                        .{ call_state.tool_call.id, call_state.tool_call.name, @errorName(err) },
+                    );
+                };
+            }
+            try appendNotExecutedToolResult(
+                deps,
+                &step_state.stream_ctx.provisional_statuses,
+                step_state.stream_ctx.alloc,
+                arena,
+                turn_id,
+                call_state.tool_call,
+                step_state.advertised_dynamic_tool_names,
+                step_state.step_ctx,
+                &turn_state.within_turn_suffix,
+                &turn_state.completed_tool_names,
+                &step_state.step_batch,
+                if (resolved.decision == .deny)
+                    "live_authority_denied"
+                else
+                    "live_authority_unavailable",
+            );
+            return .next_call;
+        }
+        break :live resolved;
+    } else null;
+    const action_permission_mode = permissionModeForAction(
+        job.permission_mode,
+        call_state.root_live_permission_mode,
+        if (live_authority) |resolved| resolved.authority.permission_mode else null,
+    );
+    const action_grants: []const PermissionGrant = if (live_authority) |resolved|
+        resolved.authority.grants
+    else
+        turn_state.local_grants.items;
+    var status_started = false;
+    const defer_auto_command_lifecycle = try runtime_tool_admission.deferCapturedCommandLifecycleForAutoPermissionNotice(
+        deps.tool_registry,
+        arena,
+        call_state.tool_call,
+        action_permission_mode,
+        lifecycle.scope.kind == .interactive,
+    );
+    if (!runtime_tool_admission.deferVisibleLifecycleUntilAfterPermission(call_state.tool_call.name) and
+        !defer_auto_command_lifecycle)
+    {
+        status_started = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, step_state.stream_ctx.provisional_statuses.presentation_group_id, call_state.tool_call, call_state.tool_display_target, step_state.advertised_dynamic_tool_names);
+    }
+
+    var file_call_arena_state: std.heap.ArenaAllocator = undefined;
+    if (is_file_mutation) {
+        file_call_arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    }
+    defer if (is_file_mutation) mem_utils.deinit_arena(file_call_arena_state);
+    const call_allocator = if (is_file_mutation)
+        file_call_arena_state.allocator()
+    else
+        arena;
+    const execution_call = if (is_file_mutation)
+        try types.dupeToolCall(call_allocator, call_state.tool_call)
+    else
+        call_state.tool_call;
+    const review_attempt_available = action_permission_mode != .auto or
+        turn_state.turn_review_cache.reviewAttemptAvailable(execution_call);
+    const review_context = buildReviewTurnContext(
+        config,
+        step_state.successful_gateway_model,
+        turn_state.root_user_intent_context,
+        turn_state.within_turn_suffix.items,
+        batch.pending_assistant,
+        activeCredentialLease(turn_state.active_api_key, job),
+        execution_call.id,
+        review_attempt_available,
+    );
+    const tool_execution_root_user_context = try buildToolExecutionRootUserContext(
+        call_allocator,
+        turn_state.root_user_intent_context,
+        turn_state.within_turn_suffix.items,
+        step_state.step_batch.pending_user_suffix.items,
+    );
+    const permission_authority_generation = if (live_authority) |resolved|
+        resolved.authority.generation
+    else
+        0;
+    const preserved_denial = if (external_file_action_identity) |identity|
+        turn_state.turn_file_mutation_denials.preservedOutcome(identity)
+    else
+        null;
+    const preserved_review_hold = if (action_permission_mode == .auto)
+        turn_state.turn_review_cache.cached(execution_call)
+    else
+        null;
+    const effective_preserved_denial = preserved_denial orelse
+        preserved_review_hold;
+    if (effective_preserved_denial != null) {
+        debug_trace.eventf(
+            "permission",
+            "turn_permission_denial_preserved",
+            step_state.step_ctx,
+            "call_id={s} tool_name={s}",
+            .{ call_state.tool_call.id, call_state.tool_call.name },
+        );
+    }
+    const maybe_permission: ?command_admission.PermissionOutcome = if (live_target_failure) |failure|
+        .{ .tool_failure = failure }
+    else if (effective_preserved_denial) |outcome|
+        outcome
+    else
+        (if (prepared_file_mutation) |*prepared|
+            runtime_tool_admission.requestPreparedFileMutationPermissionTraced(
+                deps,
+                arena,
+                execution_call,
+                prepared,
+                review_context,
+                action_permission_mode,
+                action_grants,
+                if (live_authority) |resolved| resolved.authority else null,
+                step_state.advertised_dynamic_tool_names,
+                config.workspace_root,
+                step_state.step_ctx,
+            )
+        else
+            runtime_tool_admission.requestToolPermissionTraced(
+                deps,
+                call_allocator,
+                execution_call,
+                review_context,
+                action_permission_mode,
+                action_grants,
+                if (live_authority) |resolved| resolved.authority else null,
+                null,
+                step_state.advertised_dynamic_tool_names,
+                config.workspace_root,
+                step_state.step_ctx,
+            )) catch |err| blk: {
+            if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
+            break :blk null;
+        };
+    if (maybe_permission == null or config.cancel_flag.load(.seq_cst)) {
+        runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+        if (!status_started and (is_file_mutation or defer_auto_command_lifecycle)) {
+            status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
+                deps,
+                call_allocator,
+                turn_id,
+                step_state.stream_ctx.provisional_statuses.presentation_group_id,
+                execution_call,
+                call_state.tool_display_target,
+                step_state.advertised_dynamic_tool_names,
+            );
+        }
+        _ = try step_state.stream_ctx.provisional_statuses.finishDeniedCall(
+            deps,
+            step_state.stream_ctx.alloc,
+            call_allocator,
+            turn_id,
+            execution_call,
+            status_started,
+            call_state.tool_display_target,
+            "Cancelled",
+            step_state.advertised_dynamic_tool_names,
+        );
+        try finishPendingCancelledCalls(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            arena,
+            config,
+            turn_id,
+            batch.effective_tool_calls[tool_call_index + 1 ..],
+            step_state.advertised_dynamic_tool_names,
+        );
+        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, call_state.tool_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+        turn_state.finish_trace.finish("interrupted");
+        return .finish_turn;
+    }
+    var permission_result = maybe_permission.?;
+    switch (try revalidateLiveAuthorityPermission(
+        deps,
+        config,
+        job,
+        finalization,
+        arena,
+        turn_id,
+        stop_state,
+        turn_state,
+        step_state,
+        call_state,
+        &permission_result,
+        &live_authority,
+        &status_started,
+        live_authority_target,
+        call_allocator,
+        execution_call,
+        review_context,
+        permission_authority_generation,
+        is_file_mutation,
+        defer_auto_command_lifecycle,
+    )) {
+        .proceed => {},
+        .next_call => return .next_call,
+        .finish_turn => return .finish_turn,
+    }
+    if (external_file_action_identity) |identity| {
+        try turn_state.turn_file_mutation_denials.rememberHumanDenial(
+            arena,
+            identity,
+            permission_result,
+        );
+    }
+    if (permission_result.tool_failure) |failure_output| {
+        if (!status_started) {
+            status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
+                deps,
+                call_allocator,
+                turn_id,
+                step_state.stream_ctx.provisional_statuses.presentation_group_id,
+                execution_call,
+                call_state.tool_display_target,
+                step_state.advertised_dynamic_tool_names,
+            );
+        }
+        const failure: ToolExecutionResult = .{
+            .status = .failure,
+            .model_output = failure_output,
+            .status_detail = "preflight failed",
+            .failure_kind = .preflight,
+        };
+        const prepared_failure = try runtime_execution_memory.prepareToolModelOutput(
+            arena,
+            config,
+            call_state.tool_call,
+            failure_output,
+        );
+        _ = try step_state.stream_ctx.provisional_statuses.finishExecutedCall(
+            deps,
+            step_state.stream_ctx.alloc,
+            call_allocator,
+            turn_id,
+            execution_call,
+            status_started,
+            call_state.tool_display_target,
+            failure,
+            prepared_failure.model_output,
+            prepared_failure.memory,
+            null,
+            step_state.advertised_dynamic_tool_names,
+        );
+        try runtime_tool_batch.appendToolResultContent(
+            arena,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+            &step_state.step_batch,
+            call_state.tool_call,
+            prepared_failure.model_output,
+            prepared_failure.memory,
+            .{ .increment_error = true },
+        );
+        // A permission-stage tool_failure ran the tool's preflight
+        // content checks and failed them; record a tool failure.
+        try runtime_tool_admission.recordFailedToolCall(
+            deps,
+            arena,
+            call_state.tool_call,
+            prepared_failure.model_output,
+            null,
+        );
+        debug_trace.eventf(
+            "tool",
+            "execution_result",
+            step_state.step_ctx,
+            "call_id={s} name={s} result_kind=permission_preflight_failure model_output_bytes={d}",
+            .{ call_state.tool_call.id, call_state.tool_call.name, prepared_failure.model_output.len },
+        );
+        return .next_call;
+    }
+    const permission_outcome = permission_result;
+    const decision = permission_outcome.decision;
+    if (decision.isDenied()) {
+        if (step_state.successful_vision_route == .text_only) {
+            _ = try appendAuthorizedVisionAttemptIds(
+                arena,
+                &step_state.settled_vision_ids,
+                call_state.tool_call,
+                job.authorized_image_catalog,
+            );
+        }
+        const reason = permission_outcome.denial_reason orelse
+            decision.denialReason() orelse .user_denied;
+        try turn_state.turn_review_cache.remember(
+            arena,
+            call_state.tool_call,
+            permission_outcome,
+        );
+        const denied_output = try permissionDeniedModelOutput(
+            arena,
+            call_state.tool_call.name,
+            reason,
+            permission_outcome,
+        );
+        if (!status_started and (is_file_mutation or defer_auto_command_lifecycle)) {
+            status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
+                deps,
+                call_allocator,
+                turn_id,
+                step_state.stream_ctx.provisional_statuses.presentation_group_id,
+                execution_call,
+                call_state.tool_display_target,
+                step_state.advertised_dynamic_tool_names,
+            );
+        }
+        _ = try step_state.stream_ctx.provisional_statuses.finishDeniedCall(
+            deps,
+            step_state.stream_ctx.alloc,
+            call_allocator,
+            turn_id,
+            execution_call,
+            status_started,
+            call_state.tool_display_target,
+            runtime_tool_admission.permissionDeniedStatusLabel(reason),
+            step_state.advertised_dynamic_tool_names,
+        );
+        tool_dispatch.traceDeniedWebSearch(step_state.step_ctx, call_state.tool_call, reason);
+        debug_trace.eventf("tool", "execution_result", step_state.step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, @tagName(reason), denied_output.len });
+        try runtime_tool_batch.appendToolResultContent(
+            arena,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+            &step_state.step_batch,
+            call_state.tool_call,
+            denied_output,
+            reviewFeedbackMemory(reason, denied_output),
+            .{
+                .increment_total = false,
+                .status = .failure,
+            },
+        );
+        if (permission_outcome.feedback) |feedback| {
+            try appendPermissionFeedbackAfterToolResult(
+                deps,
+                arena,
+                &step_state.step_batch,
+                call_state.tool_call.id,
+                &.{feedback},
+            );
+        }
+        try runtime_tool_admission.recordRejectedToolCall(
+            deps,
+            arena,
+            call_state.tool_call,
+            denied_output,
+            null,
+        );
+        if (deps.tool_activity_recorder) |recorder| {
+            recorder.record(call_state.tool_call.id, call_state.tool_call.name, .denied) catch |err| {
+                debug_trace.eventf(
+                    "subagent",
+                    "tool_activity_projection_lag",
+                    step_state.step_ctx,
+                    "call_id={s} tool_name={s} phase=denied outcome={s}",
+                    .{ call_state.tool_call.id, call_state.tool_call.name, @errorName(err) },
+                );
+            };
+        }
+        return .next_call;
+    }
+
+    const execution_authority = permission_outcome.execution_authority orelse {
+        debug_trace.eventf(
+            "permission",
+            "missing_execution_authority",
+            step_state.step_ctx,
+            "call_id={s} tool_name={s}",
+            .{ call_state.tool_call.id, call_state.tool_call.name },
+        );
+        return error.MissingToolExecutionAuthority;
+    };
+    if (try tooling_tool_admission.callUsesCommandAuthority(
+        deps.tool_registry,
+        call_allocator,
+        call_state.tool_call,
+    )) {
+        if (execution_authority != .run_command) return error.InvalidRunCommandExecutionAuthority;
+    } else if (is_file_mutation) {
+        if (execution_authority != .file_mutation) {
+            return error.InvalidFileMutationExecutionAuthority;
+        }
+    } else if (std.mem.eql(u8, call_state.tool_call.name, "vision")) {
+        switch (execution_authority) {
+            .ordinary, .vision_paths => {},
+            .run_command, .file_mutation => return error.InvalidVisionExecutionAuthority,
+        }
+    } else if (execution_authority != .ordinary) {
+        return error.UnexpectedCommandExecutionAuthority;
+    }
+    const file_display_path = try runtime_tool_presentation.fileMutationDisplayPath(
+        call_allocator,
+        execution_authority,
+    );
+    if (file_display_path) |display_path| {
+        call_state.tool_display_target = display_path;
+    }
+
+    if (!status_started) {
+        status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
+            deps,
+            call_allocator,
+            turn_id,
+            step_state.stream_ctx.provisional_statuses.presentation_group_id,
+            execution_call,
+            call_state.tool_display_target,
+            step_state.advertised_dynamic_tool_names,
+        );
+    }
+
+    if (decision == .always and live_authority == null) {
+        if (execution_authority == .file_mutation) {
+            const offer = execution_authority.file_mutation.grant_offer orelse
+                return error.MissingToolExecutionAuthority;
+            try runtime_tool_admission.applyFrozenFileMutationSessionGrants(
+                arena,
+                deps,
+                &turn_state.local_grants,
+                offer.grants,
+            );
+        } else if (execution_authority == .vision_paths) {
+            for (execution_authority.vision_paths.targets) |target| {
+                try runtime_tool_admission.applyInitialSessionGrants(
+                    deps,
+                    arena,
+                    &turn_state.local_grants,
+                    config.workspace_root,
+                    call_state.tool_call,
+                    target.canonical_path,
+                );
+            }
+        } else {
+            const target_path = try deps.permission_target_for_call(deps.ctx, arena, call_state.tool_call, step_state.advertised_dynamic_tool_names);
+            try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &turn_state.local_grants, config.workspace_root, call_state.tool_call, target_path);
+        }
+    }
+
+    var one_time_execution_grants: std.ArrayList(PermissionGrant) = .empty;
+    defer mem_utils.deinitList(arena, &one_time_execution_grants);
+    var execution_grants: []const PermissionGrant = if (live_authority) |resolved|
+        resolved.authority.grants
+    else
+        turn_state.local_grants.items;
+    if (decision == .once and execution_authority == .file_mutation) {
+        if (execution_authority.file_mutation.grant_offer) |offer| {
+            try one_time_execution_grants.appendSlice(
+                arena,
+                execution_grants,
+            );
+            try runtime_tool_admission.appendFrozenFileMutationGrants(
+                arena,
+                &one_time_execution_grants,
+                offer.grants,
+            );
+            if (one_time_execution_grants.items.len > execution_grants.len) {
+                execution_grants = one_time_execution_grants.items;
+            }
+        }
+    }
+
+    if (config.cancel_flag.load(.seq_cst)) {
+        runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+        _ = try step_state.stream_ctx.provisional_statuses.finishDeniedCall(
+            deps,
+            step_state.stream_ctx.alloc,
+            call_allocator,
+            turn_id,
+            execution_call,
+            status_started,
+            call_state.tool_display_target,
+            "Cancelled",
+            step_state.advertised_dynamic_tool_names,
+        );
+        try finishPendingCancelledCalls(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            arena,
+            config,
+            turn_id,
+            batch.effective_tool_calls[tool_call_index + 1 ..],
+            step_state.advertised_dynamic_tool_names,
+        );
+        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, call_state.tool_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
+        turn_state.finish_trace.finish("interrupted");
+        return .finish_turn;
+    }
+
+    const committed_file_tool_name = if (is_file_mutation)
+        try runtime_tool_batch.reserveCommittedFileBookkeeping(arena, &turn_state.within_turn_suffix, &turn_state.completed_tool_names, call_state.tool_call.name)
+    else
+        null;
+
+    const terminal_write_lease_session_id = try agentShellWriteLeaseSessionId(
+        arena,
+        deps.tool_registry,
+        execution_call,
+    );
+    if (terminal_write_lease_session_id) |session_id| {
+        try finalization.track_agent_terminal_lease(session_id);
+    }
+
+    debug_trace.eventf("tool", "before_tool_execution", step_state.step_ctx, "call_id={s} name={s}", .{ call_state.tool_call.id, call_state.tool_call.name });
+    debug_trace.eventf("tool", "execution_start", step_state.step_ctx, "call_id={s} name={s}", .{ call_state.tool_call.id, call_state.tool_call.name });
+    if (deps.tool_activity_recorder) |recorder| {
+        recorder.record(call_state.tool_call.id, call_state.tool_call.name, .started) catch |err| {
+            debug_trace.eventf(
+                "subagent",
+                "tool_activity_projection_lag",
+                step_state.step_ctx,
+                "call_id={s} tool_name={s} phase=started outcome={s}",
+                .{ call_state.tool_call.id, call_state.tool_call.name, @errorName(err) },
+            );
+        };
+    }
+    const execution_lifecycle_id = types.ToolLifecycleId{ .turn_id = turn_id, .call_id = execution_call.id };
+    const execution_is_command = runtime_tool_presentation.activityKindForCall(arena, deps.tool_registry, call_state.tool_call) == .command;
+    var execution_error: ?anyerror = null;
+    var execution = deps.executeToolCall(.{
+        .skill_locations = if (skills.catalog) |catalog| &catalog.locations else null,
+        .call_allocator = call_allocator,
+        .result_allocator = arena,
+        .call = execution_call,
+        .authority = execution_authority,
+        .credential = activeCredentialLease(turn_state.active_api_key, job),
+        .permission_mode = action_permission_mode,
+        .root_user_intent_context = tool_execution_root_user_context,
+        .root_user_messages = &.{},
+        .root_user_evidence_complete = true,
+        .authorized_image_catalog = job.authorized_image_catalog,
+        .current_turn_messages = turn_state.within_turn_suffix.items,
+        .session_grants = execution_grants,
+        .live_authority = if (live_authority) |resolved| resolved.authority else null,
+        .advertised_dynamic_tool_names = step_state.advertised_dynamic_tool_names,
+        .max_tool_result_bytes = config.max_tool_result_bytes,
+        .classification_complete = if (batch.preparation_batch.preparations[tool_call_index]) |preparation|
+            switch (preparation) {
+                .candidate => |candidate| preparedCandidateClassificationComplete(candidate),
+                .terminal => false,
+            }
+        else
+            false,
+        .lifecycle_id = execution_lifecycle_id,
+        .presentation_group_id = step_state.stream_ctx.provisional_statuses.presentation_group_id,
+    }) catch |err| blk: {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (err == error.Cancelled and config.cancel_flag.load(.seq_cst)) {
+            break :blk ToolExecutionResult{
+                .status = .failure,
+                .cancelled = true,
+                .model_output = "command cancelled\n",
+            };
+        }
+        execution_error = err;
+        break :blk ToolExecutionResult{ .status = .failure, .model_output = try deps.format_tool_execution_error(deps.ctx, arena, call_state.tool_call.name, err) };
+    };
+    var result_commit_pending = execution.result_commit != null;
+    defer if (result_commit_pending) {
+        execution.result_commit.?.cancel();
+    };
+
+    if (execution.cancelled and config.cancel_flag.load(.seq_cst)) {
+        runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
+        if (execution.result_commit) |commit| {
+            try commit.commit();
+            result_commit_pending = false;
+        }
+        var replay_handed_off = execution.command_replay_capture == null;
+        defer if (!replay_handed_off) {
+            execution.command_replay_capture.?.discard(arena);
+        };
+        const cancelled_command = if (execution_is_command and
+            (config.session_child_capability != null or
+                config.ephemeral_command_replay != null))
+            runtime_execution_memory.retainCancelledCommandReplay(
+                arena,
+                execution.tool_result_memory,
+                execution.command_replay_capture,
+            )
+        else
+            null;
+        _ = try step_state.stream_ctx.provisional_statuses.finishCancelledCall(
+            deps,
+            step_state.stream_ctx.alloc,
+            call_allocator,
+            turn_id,
+            execution_call,
+            status_started,
+            call_state.tool_display_target,
+            execution,
+            step_state.advertised_dynamic_tool_names,
+        );
+        try finishPendingCancelledCalls(
+            deps,
+            &step_state.stream_ctx.provisional_statuses,
+            step_state.stream_ctx.alloc,
+            arena,
+            config,
+            turn_id,
+            batch.effective_tool_calls[tool_call_index + 1 ..],
+            step_state.advertised_dynamic_tool_names,
+        );
+        if (execution_is_command) {
+            try deps.push_command_output_complete(deps.ctx, execution_lifecycle_id);
+        }
+        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
+        const persist_error = if (execution_is_command)
+            runtime_interruption.persistInterruptedCommandTurnOnce(
+                deps,
+                finalization,
+                job,
+                step_state.partial_assistant,
+                call_state.tool_call,
+                turn_state.completed_tool_names.items,
+                &turn_state.interrupted_persisted,
+                step_state.step_ctx,
+                turn_state.within_turn_suffix.items,
+                stop_state.retained_candidate,
+                &stop_state.terminal_materializing,
+                cancelled_command,
+            )
+        else
+            runtime_interruption.persistInterruptedTurnOnce(
+                deps,
+                finalization,
+                job,
+                step_state.partial_assistant,
+                call_state.tool_call,
+                turn_state.completed_tool_names.items,
+                &turn_state.interrupted_persisted,
+                step_state.step_ctx,
+                turn_state.within_turn_suffix.items,
+                stop_state.retained_candidate,
+                &stop_state.terminal_materializing,
+            );
+        persist_error catch |err| {
+            replay_handed_off = turn_state.interrupted_persisted;
+            return err;
+        };
+        replay_handed_off = true;
+        turn_state.finish_trace.finish("interrupted");
+        return .finish_turn;
+    }
+
+    if (execution.status == .success) {
+        if (terminal_write_lease_session_id) |session_id| {
+            finalization.remove_agent_terminal_lease(session_id);
+        }
+    }
+
+    if (deps.tool_activity_recorder) |recorder| {
+        recorder.record(
+            call_state.tool_call.id,
+            call_state.tool_call.name,
+            if (execution.status == .success) .succeeded else .failed,
+        ) catch |err| {
+            debug_trace.eventf(
+                "subagent",
+                "tool_activity_projection_lag",
+                step_state.step_ctx,
+                "call_id={s} tool_name={s} phase={s} outcome={s}",
+                .{
+                    call_state.tool_call.id,
+                    call_state.tool_call.name,
+                    if (execution.status == .success) "succeeded" else "failed",
+                    @errorName(err),
+                },
+            );
+        };
+    }
+
+    if (execution.committed_file_handoff != null) {
+        var prepared = try runtime_execution_memory.prepareToolModelOutput(
+            arena,
+            config,
+            call_state.tool_call,
+            execution.model_output,
+        );
+        runtime_execution_memory.applyToolResultMemory(
+            &prepared.memory,
+            execution.tool_result_memory,
+        );
+        try runtime_tool_batch.processCommittedFileResult(
+            deps,
+            call_allocator,
+            arena,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+            &step_state.step_batch,
+            call_state.tool_call,
+            execution_call,
+            execution,
+            prepared.model_output,
+            prepared.memory,
+            committed_file_tool_name.?,
+            status_started,
+            file_display_path,
+            is_file_mutation,
+            turn_id,
+            step_state.advertised_dynamic_tool_names,
+            step_state.step_ctx,
+        );
+        if (permission_outcome.feedback) |feedback| {
+            try appendPermissionFeedbackAfterToolResult(
+                deps,
+                arena,
+                &step_state.step_batch,
+                call_state.tool_call.id,
+                &.{feedback},
+            );
+        }
+        return .next_call;
+    }
+    if (execution.tool_result_memory_prepared or
+        execution.deferred_tool_completion != null)
+    {
+        return error.InvalidPreparedToolExecutionResult;
+    }
+    if (step_state.successful_vision_route == .text_only) {
+        _ = try appendAuthorizedVisionAttemptIds(
+            arena,
+            &step_state.settled_vision_ids,
+            call_state.tool_call,
+            job.authorized_image_catalog,
+        );
+    }
+
+    runtime_parallel_execution.reportInnerToolUsage(deps, call_state.tool_call.name, execution);
+    if (execution.diff_entry) |payload| {
+        try deps.push_diff_block(deps.ctx, payload);
+    }
+    var replay_handed_off = execution.command_replay_capture == null;
+    defer if (!replay_handed_off) {
+        execution.command_replay_capture.?.discard(arena);
+    };
+    var prepared = try runtime_execution_memory.prepareToolExecutionOutput(
+        arena,
+        config,
+        call_state.tool_call,
+        execution,
+        execution.command_replay_capture,
+    );
+    runtime_execution_memory.applyToolResultMemory(
+        &prepared.memory,
+        execution.tool_result_memory,
+    );
+    try runtime_execution_memory.retainToolImages(arena, config, call_state.tool_call, &prepared);
+    runtime_execution_memory.finalizeCommandReplay(
+        arena,
+        call_state.tool_call,
+        &prepared,
+        config.session_child_capability,
+        execution.command_replay_capture,
+    ) catch |err| switch (err) {
+        error.CommandOutputCaptureFailed => {
+            const capture_failure = try command_result_mapping.Command.outputCaptureFailure(arena);
+            execution.status = .failure;
+            execution.model_output = capture_failure.model_output;
+            prepared.model_output = capture_failure.model_output;
+            prepared.memory.command_output_replay = .unavailable;
+            if (execution.command_replay_capture) |capture| {
+                capture.discard(arena);
+                execution.command_replay_capture = null;
+            }
+            replay_handed_off = true;
+        },
+        else => return err,
+    };
+    const safe_tool_output = prepared.model_output;
+    try turn_state.shell_execution_failure_retry.observe(
+        arena,
+        call_state.tool_call,
+        execution,
+    );
+    // ISSUE-65: nested shell failures inside a successful codemode
+    // envelope join the same streak as direct shell failures.
+    for (execution.nested_shell_failures) |nested_call| {
+        try turn_state.shell_execution_failure_retry.observe(
+            arena,
+            nested_call,
+            .{ .status = .failure, .model_output = "" },
+        );
+    }
+    try runtime_tool_presentation.finishExecutedToolStatus(
+        deps,
+        call_allocator,
+        turn_id,
+        execution_call,
+        status_started,
+        call_state.tool_display_target,
+        execution,
+        safe_tool_output,
+        prepared.memory,
+        execution.diff_entry,
+        step_state.advertised_dynamic_tool_names,
+    );
+    if (status_started) replay_handed_off = true;
+    if (execution_is_command) {
+        try deps.push_command_output_complete(deps.ctx, execution_lifecycle_id);
+    }
+    for (execution.context_notices) |notice| {
+        try deps.pushContextNotice(notice);
+    }
+
+    if (execution.finish_turn) {
+        try runtime_tool_batch.appendToolResultContent(
+            arena,
+            &turn_state.within_turn_suffix,
+            &turn_state.completed_tool_names,
+            &step_state.step_batch,
+            call_state.tool_call,
+            safe_tool_output,
+            prepared.memory,
+            .{
+                .increment_error = execution.status == .failure or
+                    tool_result_errors.isToolOutputError(safe_tool_output),
+                .record_completion = execution.status == .success,
+                .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
+                    execution.status,
+                    safe_tool_output,
+                ),
+            },
+        );
+        if (execution.result_commit) |commit| {
+            try commit.commit();
+            result_commit_pending = false;
+        }
+        replay_handed_off = true;
+        if (permission_outcome.feedback) |feedback| {
+            try appendPermissionFeedbackAfterToolResult(
+                deps,
+                arena,
+                &step_state.step_batch,
+                call_state.tool_call.id,
+                &.{feedback},
+            );
+        }
+        try runtime_tool_batch.drainPendingUserSuffix(
+            arena,
+            &step_state.step_batch,
+            &turn_state.within_turn_suffix,
+        );
+        var pushed_interactive_notice = false;
+        if (execution.interactive_notice) |notice| {
+            if (deps.push_interactive_notice) |push_notice| {
+                try push_notice(deps.ctx, notice);
+                pushed_interactive_notice = true;
+            }
+        }
+        if (!pushed_interactive_notice) {
+            if (execution.system_notice) |notice| {
+                try deps.push_system_notice(deps.ctx, notice);
+            }
+        }
+        const assistant_text: runtime_finalization.TerminalText = .{ .history = "", .presentation = if (stop_state.retained_candidate != null)
+            try hooks.prompt.joinVisibleSegments(
+                arena,
+                stop_state.retained_candidate,
+                stop_state.latest_partial,
+            )
+        else
+            null };
+        stop_state.terminal_materializing = true;
+        try finishCommonAssistantTerminal(
+            deps,
+            finalization,
+            arena,
+            job,
+            turn_state.within_turn_suffix.items,
+            &turn_state.summary_accumulator,
+            assistant_text,
+            .completed,
+            null,
+            &turn_state.finish_trace,
+            "tool",
+            null,
+        );
+        debug_trace.eventf("tool", "after_tool_execution", step_state.step_ctx, "call_id={s} name={s} result_kind=finish_turn model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, safe_tool_output.len });
+        debug_trace.eventf("tool", "execution_result", step_state.step_ctx, "call_id={s} name={s} result_kind=finish_turn model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, safe_tool_output.len });
+        return .finish_turn;
+    }
+
+    if (execution_error) |err| {
+        debug_trace.eventf("tool", "after_tool_execution", step_state.step_ctx, "call_id={s} name={s} result_kind={s} err={s} model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), @errorName(err), safe_tool_output.len });
+        debug_trace.eventf("tool", "execution_result", step_state.step_ctx, "call_id={s} name={s} result_kind={s} err={s} model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), @errorName(err), safe_tool_output.len });
+    } else {
+        debug_trace.eventf("tool", "after_tool_execution", step_state.step_ctx, "call_id={s} name={s} result_kind={s} model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), safe_tool_output.len });
+        debug_trace.eventf("tool", "execution_result", step_state.step_ctx, "call_id={s} name={s} result_kind={s} model_output_bytes={d}", .{ call_state.tool_call.id, call_state.tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), safe_tool_output.len });
+    }
+    try runtime_gateway_step.recordSelectedDynamicTools(arena, &turn_state.selected_dynamic_tools, execution);
+    try runtime_tool_batch.appendOrdinaryExecutedResult(
+        deps.tool_registry,
+        arena,
+        &turn_state.within_turn_suffix,
+        &turn_state.completed_tool_names,
+        &step_state.step_batch,
+        call_state.tool_call,
+        safe_tool_output,
+        prepared.memory,
+        execution,
+    );
+    if (execution.result_commit) |commit| {
+        try commit.commit();
+        result_commit_pending = false;
+    }
+    replay_handed_off = true;
+    if (execution.system_notice) |notice| {
+        try turn_state.within_turn_suffix.append(arena, .{
+            .role = .user,
+            .content = notice,
+        });
+    }
+    if (execution.interactive_notice) |notice| {
+        if (deps.push_interactive_notice) |push_notice| {
+            try push_notice(deps.ctx, notice);
+        } else {
+            try deps.push_system_notice(deps.ctx, notice.body);
+        }
+    }
+    if (permission_outcome.feedback) |feedback| {
+        try appendPermissionFeedbackAfterToolResult(
+            deps,
+            arena,
+            &step_state.step_batch,
+            call_state.tool_call.id,
+            &.{feedback},
+        );
+    }
+    return .proceed;
+}
+
+/// Executes the prepared tool batch call by call (T-86). The step_batch and
+/// settled_vision_ids lifetimes stay here so their defers fire at the
+/// original step scope.
+fn executeBatch(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    batch: *ToolBatchState,
+) !PhaseOutcome {
+    try runtime_tool_batch.appendAssistantToolCallStep(
+        arena,
+        &turn_state.within_turn_suffix,
+        if (step_state.terminal_provider_completion) null else step_state.completion.content,
+        batch.effective_tool_calls,
+        if (step_state.terminal_provider_completion or step_state.filtered_provider_calls.removed > 0)
+            try deps.agent_stream_provider.projectReplay(arena, step_state.provider_replay, batch.effective_tool_calls, !step_state.terminal_provider_completion, true)
+        else
+            step_state.provider_replay,
+    );
+    try appendRunningToolCalls(deps, finalization, job, turn_state.within_turn_suffix.items, batch.effective_tool_calls);
+
+    const step_has_content = !step_state.terminal_provider_completion and step_state.completion.content != null and step_state.completion.content.?.len > 0;
+    turn_state.empty_reply_nudged = false;
+    if (step_has_content) {
+        const first_tool_is_ask = batch.effective_tool_calls.len > 0 and
+            runtime_tool_presentation.activityKindForCall(arena, deps.tool_registry, batch.effective_tool_calls[0]) == .ask;
+        if (!first_tool_is_ask) try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+        turn_state.silent_tool_steps = 0;
+    } else {
+        turn_state.silent_tool_steps += 1;
+    }
+
+    step_state.step_batch = runtime_tool_batch.StepBatchState{
+        .observer = deps.observer,
+        .identical_failure_escalation = &turn_state.identical_failure_escalation,
+    };
+    turn_state.terminal_validation_retry.beginBatch();
+    turn_state.shell_execution_failure_retry.beginBatch();
+    turn_state.malformed_arguments_retry.beginBatch();
+    for (batch.effective_tool_calls) |tool_call| {
+        turn_state.malformed_arguments_retry.observe(tool_call);
+    }
+    step_state.settled_vision_ids = .empty;
+    step_state.parallel_skip_until = 0;
+    for (batch.prepared_tool_calls, 0..) |prepared_tool_call, tool_call_index| {
+        var call_state: CallState = .{};
+        switch (try executeCallPreparation(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
+            arena,
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+            batch,
+            &call_state,
+            prepared_tool_call,
+            tool_call_index,
+        )) {
+            .proceed => {},
+            .next_call => continue,
+            .finish_turn => return .finish_turn,
+        }
+        switch (try executeCallAction(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
+            arena,
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+            batch,
+            &call_state,
+            tool_call_index,
+        )) {
+            .proceed, .next_call => {},
+            .finish_turn => return .finish_turn,
+        }
+    }
+    return .proceed;
+}
+
+/// Step closing: drain, vision settlement, retry-batch notices, steering
+/// re-check, and the terminal reply (T-86: moved verbatim from
+/// processQueuedPromptLoop).
+fn finalizeStep(
+    deps: *const AgentRuntimeDeps,
+    semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
+    lifecycle: LifecycleContext,
+    config: Config,
+    job: QueuedPrompt,
+    skills: PreparedSkills,
+    finalization: *TurnFinalizationGuard,
+    arena: Allocator,
+    turn_id: u64,
+    overlay_arena_state: *std.heap.ArenaAllocator,
+    stop_state: *CommonStopState,
+    agent: *runtime_agent.Agent,
+    turn_state: *PromptTurnState,
+    step_state: *StepState,
+    batch: *ToolBatchState,
+) !PhaseOutcome {
+    _ = agent;
+    _ = overlay_arena_state;
+    _ = skills;
+    _ = semantic_presentation;
+    try runtime_tool_batch.drainPendingUserSuffix(
+        arena,
+        &step_state.step_batch,
+        &turn_state.within_turn_suffix,
+    );
+    if (step_state.successful_vision_route == .text_only and step_state.settled_vision_ids.items.len > 0) {
+        const transition = try runtime_vision_contracts.transition_pending_images(
+            arena,
+            .text_only,
+            turn_state.pending_image_ids,
+            .{ .valid = step_state.settled_vision_ids.items },
+        );
+        turn_state.pending_image_ids = transition.pending_ids;
+    }
+    try runtime_tool_batch.appendReviewContinuationSuffix(
+        config.review_enabled,
+        arena,
+        &turn_state.within_turn_suffix,
+        &step_state.step_batch,
+    );
+    if (turn_state.malformed_arguments_retry.finishBatch()) {
+        if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1)) {
+            const terminal_action = try observe_steering_boundary(deps, arena, arena, &turn_state.within_turn_suffix, turn_id, .finalizing);
+            switch (terminal_action) {
+                // The turn is already ending; an ineligible prompt runs as
+                // the next turn after the normal terminal finish.
+                .handoff, .none => {},
+                .continued => return .next_step,
+            }
+        }
+        debug_trace.eventf(
+            "agent",
+            "repeated_malformed_tool_arguments",
+            step_state.step_ctx,
+            "tool_call_count={d}",
+            .{batch.effective_tool_calls.len},
+        );
+        try finishFailedTurnWithNotice(
+            deps,
+            finalization,
+            arena,
+            job,
+            turn_state.within_turn_suffix.items,
+            &turn_state.summary_accumulator,
+            stop_state,
+            &turn_state.finish_trace,
+            repeated_malformed_arguments_notice,
+            "repeated_malformed_tool_arguments",
+        );
+        return .finish_turn;
+    }
+    if (turn_state.terminal_validation_retry.finishBatch()) {
+        if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1)) {
+            const terminal_action = try observe_steering_boundary(deps, arena, arena, &turn_state.within_turn_suffix, turn_id, .finalizing);
+            switch (terminal_action) {
+                .handoff, .none => {},
+                .continued => return .next_step,
+            }
+        }
+        try deps.push_system_notice(
+            deps.ctx,
+            repeated_terminal_validation_notice,
+        );
+        const assistant_text: runtime_finalization.TerminalText = .{ .history = "", .presentation = if (stop_state.retained_candidate != null)
+            try hooks.prompt.joinVisibleSegments(
+                arena,
+                stop_state.retained_candidate,
+                stop_state.latest_partial,
+            )
+        else
+            null };
+        stop_state.terminal_materializing = true;
+        try finishCommonAssistantTerminal(
+            deps,
+            finalization,
+            arena,
+            job,
+            turn_state.within_turn_suffix.items,
+            &turn_state.summary_accumulator,
+            assistant_text,
+            .completed,
+            null,
+            &turn_state.finish_trace,
+            "terminal_validation_retry",
+            null,
+        );
+        return .finish_turn;
+    }
+    if (turn_state.shell_execution_failure_retry.finishBatch(step_state.step_batch.step_changed_files)) {
+        if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1)) {
+            const terminal_action = try observe_steering_boundary(deps, arena, arena, &turn_state.within_turn_suffix, turn_id, .finalizing);
+            switch (terminal_action) {
+                .handoff, .none => {},
+                .continued => return .next_step,
+            }
+        }
+        debug_trace.eventf(
+            "agent",
+            "repeated_shell_execution_failure",
+            step_state.step_ctx,
+            "tool_call_count={d}",
+            .{batch.effective_tool_calls.len},
+        );
+        try finishFailedTurnWithNotice(
+            deps,
+            finalization,
+            arena,
+            job,
+            turn_state.within_turn_suffix.items,
+            &turn_state.summary_accumulator,
+            stop_state,
+            &turn_state.finish_trace,
+            repeated_shell_execution_failure_notice,
+            "repeated_shell_execution_failure",
+        );
+        return .finish_turn;
+    }
+    if (step_state.terminal_provider_completion) {
+        const raw_final = step_state.completion.content.?;
+        const final_text = try runtime_assistant_stream.normalizeAssistantTextForDisplay(arena, raw_final);
+        const rendered = if (final_text.len > 0) final_text else "Done.";
+
+        if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1) and
+            try append_pending_steering_after_assistant(deps, arena, &turn_state.within_turn_suffix, turn_id, raw_final, step_state.final_provider_replay, if (!lifecycle.view.hasStop() or stop_state.dispatched) .finalizing else .model))
+        {
+            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+            return .next_step;
+        }
+
+        if (!lifecycle.view.hasStop() or stop_state.dispatched) {
+            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+
+            const history_text = try arena.dupe(u8, raw_final);
+            const persisted_text = try runtime_finalization.stopTerminalText(
+                arena,
+                stop_state.retained_candidate,
+                history_text,
+            );
+            stop_state.terminal_materializing =
+                stop_state.retained_candidate != null;
+            try persistFinalReplyCheckpoint(
+                deps,
+                finalization,
+                job,
+                turn_state.within_turn_suffix.items,
+                persisted_text.history,
+                step_state.gateway_model,
+                step_state.request_recovery.attempt(),
+                turn_state.recovery_cause,
+                step_state.step_ctx,
+            );
+            try finishCommonAssistantTerminal(
+                deps,
+                finalization,
+                arena,
+                job,
+                turn_state.within_turn_suffix.items,
+                &turn_state.summary_accumulator,
+                persisted_text,
+                .completed,
+                null,
+                &turn_state.finish_trace,
+                "assistant",
+                .{ .role = .assistant, .content = step_state.partial_assistant, .provider_replay = step_state.final_provider_replay },
+            );
+            return .finish_turn;
+        }
+
+        const retained_final = try arena.dupe(u8, raw_final);
+        try turn_state.within_turn_suffix.append(arena, .{
+            .role = .assistant,
+            .content = retained_final,
+            .provider_replay = step_state.final_provider_replay,
+            .standalone_response = true,
+        });
+        stop_state.retained_candidate = retained_final;
+        stop_state.latest_partial = null;
+        try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
+
+        var stop_outcome = runtime_lifecycle.dispatchStopCheckpoint(
+            lifecycle,
+            config.cancel_flag,
+            .{
+                .turn_id = turn_id,
+                .step_index = turn_state.current_step_index,
+                .assistant_text = rendered,
+                .provider_disposition = step_state.disposition,
+                .can_continue = agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1),
+            },
+        ) catch |err| switch (err) {
+            error.Cancelled => {
+                if (try append_immediate_steering_after_cancel(
+                    deps,
+                    arena,
+                    &turn_state.within_turn_suffix,
+                    turn_id,
+                    "",
+                )) {
+                    stop_state.retained_candidate = null;
+                    stop_state.latest_partial = null;
+                    return .next_step;
+                }
+                runtime_telemetry.traceCancelObserved(step_state.step_ctx, false);
+                try runtime_interruption.persistInterruptedTurnOnce(
+                    deps,
+                    finalization,
+                    job,
+                    null,
+                    null,
+                    turn_state.completed_tool_names.items,
+                    &turn_state.interrupted_persisted,
+                    step_state.step_ctx,
+                    turn_state.within_turn_suffix.items,
+                    stop_state.retained_candidate,
+                    &stop_state.terminal_materializing,
+                );
+                turn_state.finish_trace.finish("interrupted");
+                return .finish_turn;
+            },
+        };
+        defer stop_outcome.deinit(lifecycle.outcome_allocator);
+
+        stop_state.dispatched = true;
+        switch (stop_outcome) {
+            .allow => {
+                if (agent_steps.allowsStep(config.agent_step_limit, turn_state.step + 1) and
+                    try continue_steering_after_stop(deps, arena, &turn_state.within_turn_suffix, turn_id, stop_state))
+                    return .next_step;
+                stop_state.terminal_materializing = true;
+                try finishCommonAssistantTerminal(
+                    deps,
+                    finalization,
+                    arena,
+                    job,
+                    turn_state.within_turn_suffix.items,
+                    &turn_state.summary_accumulator,
+                    .{ .history = "", .presentation = retained_final },
+                    .completed,
+                    null,
+                    &turn_state.finish_trace,
+                    "assistant",
+                    null,
+                );
+                return .finish_turn;
+            },
+            .continue_once => |context| {
+                const synthetic = try hooks.prompt.buildContinuationMessage(
+                    arena,
+                    context,
+                );
+                try turn_state.within_turn_suffix.append(arena, .{
+                    .role = .user,
+                    .content = synthetic,
+                });
+                return .next_step;
+            },
+        }
+    }
+    return .proceed;
+}
+
 fn processQueuedPromptLoop(
     deps: *const AgentRuntimeDeps,
     semantic_presentation: ?runtime_assistant_stream.SemanticPresentationSink,
@@ -7648,104 +13341,106 @@ fn processQueuedPromptLoop(
     stop_state: *CommonStopState,
     agent: *runtime_agent.Agent,
 ) !void {
-    var request_capabilities = initial_request_capabilities;
+    var turn_state_storage: PromptTurnState = .{};
+    const turn_state = &turn_state_storage;
+    turn_state.request_capabilities = initial_request_capabilities;
     // The prefix a compaction inside this turn rebuilds replaces the one the
     // turn started with; until then it is the same slice (ISSUE-68).
-    var stable_prefix = initial_stable_prefix;
-    var refreshed_prefix: std.ArrayList(ChatMessage) = .empty;
-    defer refreshed_prefix.deinit(arena);
+    turn_state.stable_prefix = initial_stable_prefix;
+    turn_state.refreshed_prefix = .empty;
+    defer turn_state.refreshed_prefix.deinit(arena);
     // The image route core's turn state. This loop is its shell: it runs each
     // effect `image_route.step` returns and feeds the result back.
-    var image_route_state = image_route.step(.{}, .{ .turn_started = request_capabilities.image_input_support }).state;
-    const history_messages = history_messages_ptr.*;
-    var within_turn_suffix = within_turn_suffix_ptr.*;
-    defer within_turn_suffix_ptr.* = within_turn_suffix;
-    var local_grants = local_grants_ptr.*;
-    defer local_grants_ptr.* = local_grants;
-    var turn_file_mutation_denials: runtime_tool_admission.TurnFileMutationDenials = .{};
-    defer turn_file_mutation_denials.deinit(arena);
-    var turn_review_cache: runtime_tool_admission.TurnReviewCache = .{};
-    defer turn_review_cache.deinit(arena);
-    var terminal_validation_retry: runtime_tool_admission.TerminalValidationRetryState = .{};
-    defer terminal_validation_retry.deinit(arena);
-    var shell_execution_failure_retry: runtime_tool_admission.ShellExecutionFailureRetryState = .{};
-    defer shell_execution_failure_retry.deinit(arena);
-    var identical_failure_escalation: runtime_tool_admission.IdenticalFailureEscalationState = .{};
-    defer identical_failure_escalation.deinit(arena);
-    var malformed_arguments_retry: runtime_tool_admission.MalformedArgumentsRetryState = .{};
-    var active_compaction_handoff: ?[]const u8 = null;
-    var active_compaction_history_tail: []const ChatMessage = &.{};
+    turn_state.image_route_state = image_route.step(.{}, .{ .turn_started = turn_state.request_capabilities.image_input_support }).state;
+    turn_state.history_messages = history_messages_ptr.items;
+    turn_state.within_turn_suffix = within_turn_suffix_ptr.*;
+    defer within_turn_suffix_ptr.* = turn_state.within_turn_suffix;
+    turn_state.local_grants = local_grants_ptr.*;
+    defer local_grants_ptr.* = turn_state.local_grants;
+    turn_state.turn_file_mutation_denials = .{};
+    defer turn_state.turn_file_mutation_denials.deinit(arena);
+    turn_state.turn_review_cache = .{};
+    defer turn_state.turn_review_cache.deinit(arena);
+    turn_state.terminal_validation_retry = .{};
+    defer turn_state.terminal_validation_retry.deinit(arena);
+    turn_state.shell_execution_failure_retry = .{};
+    defer turn_state.shell_execution_failure_retry.deinit(arena);
+    turn_state.identical_failure_escalation = .{};
+    defer turn_state.identical_failure_escalation.deinit(arena);
+    turn_state.malformed_arguments_retry = .{};
+    turn_state.active_compaction_handoff = null;
+    turn_state.active_compaction_history_tail = &.{};
     // The provider's count of the first request after a compaction is traced,
     // so its size can be checked against the room compaction had.
-    var trace_count_after_compaction = false;
-    var compaction_history = job.history;
-    var compacted_suffix_len: usize = 0;
+    turn_state.trace_count_after_compaction = false;
+    turn_state.compaction_history = job.history;
+    turn_state.compacted_suffix_len = 0;
     // Where the named skills' note sits in `within_turn_suffix` (D95).
-    var explicit_note_index = skills.explicit_note_index;
+    turn_state.explicit_note_index = skills.explicit_note_index;
     // Request-token calibration lives on the agent so the first request of a
     // new turn still calibrates from the previous turn's exact usage.
-    var completed_tool_names = completed_tool_names_ptr.*;
-    defer completed_tool_names_ptr.* = completed_tool_names;
-    var context_delivery_state: context_contract.DeliveryState = if (deps.context_enabled)
+    turn_state.completed_tool_names = completed_tool_names_ptr.*;
+    defer completed_tool_names_ptr.* = turn_state.completed_tool_names;
+    turn_state.context_delivery_state = if (deps.context_enabled)
         try context_contract.DeliveryState.initFromSnapshot(arena, job.context_snapshot)
     else
         .{};
-    defer context_delivery_state.deinit(arena);
+    defer turn_state.context_delivery_state.deinit(arena);
     // Files saved notes delivered that changed since; their current rules
     // are delivered again when a tool call reaches them.
-    var replaced_note_sources: std.ArrayList([]const u8) = .empty;
+    turn_state.replaced_note_sources = .empty;
     // Files an earlier turn's notes delivered: the first tool call this turn
     // that reaches one again gets a reminder line in place of the rules.
-    var remind_sources: std.ArrayList([]const u8) = .empty;
+    turn_state.remind_sources = .empty;
     // The newest saved note's stamp for each file a note delivered.
-    var note_stamps: std.ArrayList(types.ContextNoteSource) = .empty;
-    var instruction_read_check: InstructionReadCheck = .{};
-    const session_start_stamps: []const context_contract.RuleStamp = if (deps.context_enabled and deps.context_registry != null)
+    turn_state.note_stamps = .empty;
+    turn_state.instruction_read_check = .{};
+    turn_state.session_start_stamps = if (deps.context_enabled and deps.context_registry != null)
         try ruleStampsFromSnapshot(arena, deps.context_registry.?, job.context_snapshot)
     else
         &.{};
     // Without a registry the gate never runs, so nothing is seeded.
     if (deps.context_enabled) if (deps.context_registry) |registry| try seedNoteDeliveredSources(
         arena,
-        &context_delivery_state,
-        &replaced_note_sources,
-        &remind_sources,
-        &note_stamps,
+        &turn_state.context_delivery_state,
+        &turn_state.replaced_note_sources,
+        &turn_state.remind_sources,
+        &turn_state.note_stamps,
         registry.instruction_files,
         .{
             .workspace_root = config.workspace_root,
-            .read_policy = instruction_read_check.policy(),
-            .session_start = session_start_stamps,
+            .read_policy = turn_state.instruction_read_check.policy(),
+            .session_start = turn_state.session_start_stamps,
         },
         job.history,
         if (job.recovery_checkpoint) |checkpoint| checkpoint.execution else null,
     );
     // Notes the gate queued during a step; they join the turn at the next
     // step boundary.
-    var pending_context_notes: std.ArrayList(ChatMessage) = .empty;
+    turn_state.pending_context_notes = .empty;
     // Rule files edited since the model got its copy join the turn's own
     // message at its first boundary (ISSUE-68).
-    var covered_update: ?[]const u8 = null;
+    turn_state.covered_update = null;
     if (deps.context_enabled) if (deps.context_registry) |registry| {
-        covered_update = try queueRuleUpdates(
+        turn_state.covered_update = try queueRuleUpdates(
             lifecycle.outcome_allocator,
             arena,
             deps,
             registry,
             config,
             agent,
-            session_start_stamps,
-            note_stamps.items,
-            &context_delivery_state,
-            &replaced_note_sources,
-            &pending_context_notes,
-            &instruction_read_check,
+            turn_state.session_start_stamps,
+            turn_state.note_stamps.items,
+            &turn_state.context_delivery_state,
+            &turn_state.replaced_note_sources,
+            &turn_state.pending_context_notes,
+            &turn_state.instruction_read_check,
         );
     };
     // After fx's own summary the turn gathers the rules again, so the next
     // request sends the current ones; a provider block keeps its prefix.
-    var refresh_rules = deps.context_enabled and deps.context_registry != null and agent.sent_rules.instructions != null;
-    const root_user_intent_context = switch (config.origin) {
+    turn_state.refresh_rules = deps.context_enabled and deps.context_registry != null and agent.sent_rules.instructions != null;
+    turn_state.root_user_intent_context = switch (config.origin) {
         .subagent => if (config.current_prompt_is_root_authority)
             try auto_classifier_context.buildRootUserContextFromVerifiedRequests(
                 arena,
@@ -7773,48 +13468,48 @@ fn processQueuedPromptLoop(
                 job.history,
             ),
     };
-    var active_api_key: []const u8 = job.api_key;
-    var owned_refreshed_api_key: ?[]u8 = null;
-    defer if (owned_refreshed_api_key) |key| secret.zeroAndFree(std.heap.c_allocator, key);
-    var summary_accumulator = summary_accumulator_ptr.*;
-    defer summary_accumulator_ptr.* = summary_accumulator;
-    var finish_trace = finish_trace_ptr.*;
-    defer finish_trace_ptr.* = finish_trace;
-    var interrupted_persisted = interrupted_persisted_ptr.*;
-    defer interrupted_persisted_ptr.* = interrupted_persisted;
-    var silent_tool_steps: usize = 0;
-    var continuation_injected = false;
+    turn_state.active_api_key = job.api_key;
+    turn_state.owned_refreshed_api_key = null;
+    defer if (turn_state.owned_refreshed_api_key) |key| secret.zeroAndFree(std.heap.c_allocator, key);
+    turn_state.summary_accumulator = summary_accumulator_ptr.*;
+    defer summary_accumulator_ptr.* = turn_state.summary_accumulator;
+    turn_state.finish_trace = finish_trace_ptr.*;
+    defer finish_trace_ptr.* = turn_state.finish_trace;
+    turn_state.interrupted_persisted = interrupted_persisted_ptr.*;
+    defer interrupted_persisted_ptr.* = turn_state.interrupted_persisted;
+    turn_state.silent_tool_steps = 0;
+    turn_state.continuation_injected = false;
     // The last reply stopped for `other` with nothing in it and was answered
     // with the empty-reply nudge. A step that shows text or calls a tool clears
     // it, so each separate stall in a long turn gets one nudge.
-    var empty_reply_nudged = false;
+    turn_state.empty_reply_nudged = false;
     // The limit the turn's one retry of an empty, cut-short reply set. Later
     // steps keep it until the catalog names a limit of its own.
-    var length_retry_output_tokens: ?u32 = null;
+    turn_state.length_retry_output_tokens = null;
     // The effort of the next step when it resends a reply that hit its output
     // limit with nothing usable; null when the next step is not a resend. A
     // resend's own reply is never resent, so one such reply costs at most one
     // more request.
-    var length_resend_effort: ?types.ReasoningEffort = null;
-    var last_step_ctx = finish_trace.ctx;
-    var current_step_index: usize = 0;
-    var last_tool_call_name: []const u8 = "none";
-    var last_tool_call_id: []const u8 = "none";
-    var last_gateway_message_count: usize = stable_prefix.len + history_messages.items.len + 1;
-    var selected_dynamic_tools: std.ArrayList(agent_stream_provider.DynamicFunctionTool) = .empty;
-    try selected_dynamic_tools.ensureTotalCapacity(arena, config.initial_dynamic_tools.len);
+    turn_state.length_resend_effort = null;
+    turn_state.last_step_ctx = turn_state.finish_trace.ctx;
+    turn_state.current_step_index = 0;
+    turn_state.last_tool_call_name = "none";
+    turn_state.last_tool_call_id = "none";
+    turn_state.last_gateway_message_count = turn_state.stable_prefix.len + turn_state.history_messages.len + 1;
+    turn_state.selected_dynamic_tools = .empty;
+    try turn_state.selected_dynamic_tools.ensureTotalCapacity(arena, config.initial_dynamic_tools.len);
     for (config.initial_dynamic_tools) |tool| {
-        selected_dynamic_tools.appendAssumeCapacity(tool);
+        turn_state.selected_dynamic_tools.appendAssumeCapacity(tool);
     }
-    const current_user_effective = current_user_message;
+    turn_state.current_user_effective = current_user_message;
     const initial_pending_image_ids = try arena.alloc(usize, job.images.len);
     for (job.images, 0..) |attachment, index| initial_pending_image_ids[index] = attachment.id;
     if (initial_pending_image_ids.len > 0) {
         try image_attachments.validate_image_ids(initial_pending_image_ids);
     }
-    var pending_image_ids: []const usize = initial_pending_image_ids;
-    var configured_first_tool_choice_pending = true;
-    var active_presentation_group_id: ?types.ToolPresentationGroupId = null;
+    turn_state.pending_image_ids = initial_pending_image_ids;
+    turn_state.configured_first_tool_choice_pending = true;
+    turn_state.active_presentation_group_id = null;
     if (job.recovery_checkpoint) |checkpoint| {
         if (shouldRejectRecoveryAuthority(checkpoint, job.credential_source)) {
             return error.RecoveryCredentialAuthorityChanged;
@@ -7822,5159 +13517,239 @@ fn processQueuedPromptLoop(
     }
     // Attachment pixel sizes probed during this turn, so each step does not
     // reread every attachment snapshot. Entries live in the turn arena.
-    var attachment_dimensions: image_attachments.AttachmentDimensionCache = .empty;
-    const response_language_expectation = if (config.enforce_response_language and
+    turn_state.attachment_dimensions = .empty;
+    turn_state.response_language_expectation = if (config.enforce_response_language and
         config.origin == .root and
         job.recovery_checkpoint == null)
         response_language.infer_expectation(job.prompt)
     else
         null;
-    var response_language_correction_attempted = false;
+    turn_state.response_language_correction_attempted = false;
     // How the next resend is phrased, from the tool evidence of the attempt
     // that failed. `src/core/recovery/` decides when to resend.
-    var recovery_strategy: ?resend_strategy.Strategy = if (job.recovery_checkpoint) |checkpoint|
+    turn_state.recovery_strategy = if (job.recovery_checkpoint) |checkpoint|
         restoredRecoveryStrategy(checkpoint)
     else
         null;
-    var recovery_cause: types.ModelRecoveryCause = if (job.recovery_checkpoint) |checkpoint|
+    turn_state.recovery_cause = if (job.recovery_checkpoint) |checkpoint|
         checkpoint.cause
     else
         .network_interrupted;
-    var preserved_tool_evidence: resend_strategy.ToolEvidence = if (job.recovery_checkpoint) |checkpoint|
+    turn_state.preserved_tool_evidence = if (job.recovery_checkpoint) |checkpoint|
         restoredRecoveryToolEvidence(checkpoint.tool_state)
     else
         .none;
-    var restore_recovery_source = job.recovery_checkpoint != null;
+    turn_state.restore_recovery_source = job.recovery_checkpoint != null;
     // The turn's first model request resumes the one a previous fx process
     // left unfinished, when there is one.
-    var recovery_resume = job.recovery_resume;
+    turn_state.recovery_resume = job.recovery_resume;
     // The session sends one runtime context ahead of the history; a change
     // joins the conversation instead (D94).
-    var runtime_context = try runtime_context_state.State.init(
+    turn_state.runtime_context = try runtime_context_state.State.init(
         arena,
         job.history,
         if (job.recovery_checkpoint) |checkpoint| checkpoint.execution else null,
     );
-    finalization.captured_runtime_context = runtime_context.captured;
-    debug_trace.logf("context", "runtime context saved_copy={} known_update={}", .{ runtime_context.frozen != null, runtime_context.known_update != null });
-    var step: usize = 0;
-    agent_steps_loop: while (agent_steps.allowsStep(config.agent_step_limit, step)) : (step += 1) {
+    finalization.captured_runtime_context = turn_state.runtime_context.captured;
+    debug_trace.logf("context", "runtime context saved_copy={} known_update={}", .{ turn_state.runtime_context.frozen != null, turn_state.runtime_context.known_update != null });
+    turn_state.step = 0;
+    agent_steps_loop: while (agent_steps.allowsStep(config.agent_step_limit, turn_state.step)) : (turn_state.step += 1) {
+        var step_state_storage: StepState = StepState.init();
+        const step_state = &step_state_storage;
         // The notes the last step's gate queued follow that step's results and
         // come before any steering at this boundary (D93).
-        if (pending_context_notes.items.len > 0) {
-            try within_turn_suffix.appendSlice(arena, pending_context_notes.items);
-            pending_context_notes.clearRetainingCapacity();
+        if (turn_state.pending_context_notes.items.len > 0) {
+            try turn_state.within_turn_suffix.appendSlice(arena, turn_state.pending_context_notes.items);
+            turn_state.pending_context_notes.clearRetainingCapacity();
         }
-        current_step_index = step + 1;
-        const resend_effort = length_resend_effort;
-        length_resend_effort = null;
-        const step_effort = resend_effort orelse config.effort;
-        if (deps.observer) |observer| observer.beginStep(current_step_index);
+        turn_state.current_step_index = turn_state.step + 1;
+        step_state.resend_effort = turn_state.length_resend_effort;
+        turn_state.length_resend_effort = null;
+        step_state.step_effort = step_state.resend_effort orelse config.effort;
+        if (deps.observer) |observer| observer.beginStep(turn_state.current_step_index);
         defer if (deps.observer) |observer| observer.endStep();
-        const step_ctx: TraceContext = .{ .turn_id = turn_id, .step_id = debug_trace.nextStepId(), .subagent_id = config.subagent_id };
-        const presentation_group_id = runtime_tool_presentation.presentationGroupForStep(
-            active_presentation_group_id,
+        switch (try prepareStep(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
+            arena,
             turn_id,
-            step_ctx.step_id,
-        );
-        last_step_ctx = step_ctx;
-        if (config.cancel_flag.load(.seq_cst)) {
-            if (try append_immediate_steering_after_cancel(
-                deps,
-                arena,
-                &within_turn_suffix,
-                turn_id,
-                "",
-            )) continue :agent_steps_loop;
-            runtime_telemetry.traceCancelObserved(step_ctx, false);
-            try persistCancelledTurn(deps, finalization, job, null, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-            finish_trace.finish("interrupted");
-            return;
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+        )) {
+            .proceed => {},
+            .next_step => continue :agent_steps_loop,
+            .finish_turn => return,
         }
-        _ = overlay_arena_state.reset(.retain_capacity);
-        const overlay_arena = overlay_arena_state.allocator();
-        // A changed runtime context joins this boundary before its steering,
-        // as the notes above do (D93, D94).
-        var current_runtime_context: std.ArrayList(ChatMessage) = .empty;
-        try deps.append_runtime_context(deps.ctx, overlay_arena, &current_runtime_context);
-        const was_captured = runtime_context.captured != null;
-        const runtime_update = try runtime_context.refresh(arena, overlay_arena, current_runtime_context.items);
-        if (!was_captured and runtime_context.captured != null) {
-            finalization.captured_runtime_context = runtime_context.captured;
-            debug_trace.logf("context", "runtime context captured step={d} messages={d}", .{ current_step_index, runtime_context.messages().len });
-        }
-        if (runtime_update) |note| {
-            try within_turn_suffix.append(arena, .{ .role = .system, .content = note, .context_note = true });
-            debug_trace.logf("context", "runtime context update queued step={d} bytes={d}", .{ current_step_index, note.len });
-        }
-        const steering_action = try observe_steering_boundary(deps, arena, overlay_arena, &within_turn_suffix, turn_id, .model);
-        if (steering_action == .handoff) {
-            try finish_steering_handoff(
-                deps,
-                finalization,
-                job,
-                completed_tool_names.items,
-                &interrupted_persisted,
-                step_ctx,
-                within_turn_suffix.items,
-                stop_state,
-                &finish_trace,
-            );
-            return;
-        }
-        var ephemeral_overlay: std.ArrayList(ChatMessage) = .empty;
-        try ephemeral_overlay.appendSlice(overlay_arena, runtime_context.messages());
-        var provider_prompt = try build_provider_prompt_with_response_language_control(
-            overlay_arena,
-            stable_prefix,
-            ephemeral_overlay.items,
-            history_messages.items,
-            current_user_effective,
-            within_turn_suffix.items,
-            config.origin,
-            config.enforce_response_language,
-            response_language_correction_attempted,
-            active_compaction_handoff,
-            active_compaction_history_tail,
-            compacted_suffix_len,
-        );
-        var gateway_instructions = provider_prompt.instructions;
-        var gateway_messages = provider_prompt.messages;
-        const initial_decision_pending = recovery_strategy == .continue_after_confirmed_tool;
-        last_gateway_message_count = gateway_instructions.items.len + gateway_messages.items.len +
-            @intFromBool(initial_decision_pending);
-        var current_user_message_index = provider_prompt.current_user_index;
-        const response_language_hold_until_completion =
-            response_language_context_conflicts(response_language_expectation, stable_prefix) or
-            response_language_context_conflicts(response_language_expectation, ephemeral_overlay.items) or
-            response_language_context_conflicts(response_language_expectation, history_messages.items) or
-            response_language_context_conflicts(response_language_expectation, within_turn_suffix.items);
+        initStepStreamContext(deps, semantic_presentation, turn_id, turn_state, step_state);
+        defer step_state.stream_ctx.deinit();
 
-        debug_trace.logf("agent", "step start step={d} limit={d} messages={d}", .{ current_step_index, config.agent_step_limit, gateway_instructions.items.len + gateway_messages.items.len });
-        debug_trace.eventf("agent", "step_begin", step_ctx, "step_index={d} step_limit={d} gateway_messages={d}", .{ current_step_index, config.agent_step_limit, gateway_instructions.items.len + gateway_messages.items.len });
-
-        var stream_ctx = runtime_assistant_stream.StreamChunkContext{
-            .hooks = deps,
-            .flush_assistant_stream_per_content_chunk = deps.flush_assistant_stream_per_content_chunk,
-            .semantic_presentation = semantic_presentation,
-            .token_progress = &summary_accumulator,
-            .turn_id = turn_id,
-            .step_id = step_ctx.step_id,
-            .response_language_expected = response_language_expectation,
-            .response_language_hold_until_completion = response_language_hold_until_completion,
-            .provisional_statuses = .{
-                .presentation_group_id = presentation_group_id,
-            },
-        };
-        defer stream_ctx.deinit();
-
-        if (restore_recovery_source) {
-            const checkpoint = job.recovery_checkpoint.?;
-            restore_recovery_source = false;
-            // The reply finished before the turn was saved as done: deliver
-            // it as saved. A steer that arrived, or a stop hook still to run,
-            // means the turn goes on, so those cases restart as before.
-            if (deliversSavedResponse(checkpoint) and steering_action == .none and
-                (!lifecycle.view.hasStop() or stop_state.dispatched))
-            {
-                debug_trace.eventf(
-                    "agent",
-                    "recovery_delivered_saved_response",
-                    step_ctx,
-                    "bytes={d}",
-                    .{checkpoint.assistant_source.len},
-                );
-                // A host that already holds the reply got its closing newline
-                // too; one that holds none of the turn gets both now.
-                try stream_ctx.restoreRecoverySource(
-                    checkpoint.assistant_source,
-                    job.recovery_source_already_presented,
-                );
-                if (!job.recovery_source_already_presented) try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-                try finishCommonAssistantTerminal(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    .{ .history = checkpoint.assistant_source },
-                    .completed,
-                    null,
-                    &finish_trace,
-                    "recovered_assistant",
-                    .{ .role = .assistant, .content = checkpoint.assistant_source },
-                );
-                return;
-            }
-            try stream_ctx.restoreRecoverySource(
-                checkpoint.assistant_source,
-                job.recovery_source_already_presented,
-            );
-            try stream_ctx.beginRecoveryAttempt();
+        switch (try restoreRecoveredSource(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
+            arena,
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+        )) {
+            .proceed => {},
+            .next_step => continue :agent_steps_loop,
+            .finish_turn => return,
         }
 
-        const advertised_dynamic_tools: []const agent_stream_provider.DynamicFunctionTool = selected_dynamic_tools.items;
-        var advertised_dynamic_tool_names = try arena.alloc([]const u8, advertised_dynamic_tools.len);
-        for (advertised_dynamic_tools, 0..) |tool, index| advertised_dynamic_tool_names[index] = tool.name;
-        var stream_result: runtime_gateway_step.StreamResult = undefined;
-        var stream_result_set = false;
-        var gateway_model: []const u8 = job.model;
-        var successful_gateway_model: []const u8 = "";
-        var successful_request_cost: ?runtime_prompt_context.RequestCost = null;
-        var successful_vision_route: runtime_vision_contracts.VisionRoute = .native_images;
-        var successful_vision_mode: runtime_gateway_step.VisionToolMode = .unavailable;
-        var reset_stream_for_next_attempt = false;
-        // The current failure's HTTP error notice is already on screen.
-        var http_failure_notice_shown = false;
-        // The next send reads the stored credential again, after a sign-in.
-        var credential_reload_pending = false;
-        var auth_retry_used = false;
-        var assistant_prefill_recovery_used = false;
-        var skip_next_preflight_refresh = false;
-        var context_overflow_recovery: ContextOverflowRecoveryState = .ready;
-        var request_size_retries: usize = 0;
-        // The images the last request refused for its size carried.
-        var request_images_last_refused: ?usize = null;
-        var recovery_has_unexecuted_tool_start = false;
-        var successful_recovery_strategy: ?resend_strategy.Strategy = null;
         defer {
-            if (recovery_has_unexecuted_tool_start and finalization.outcome != .paused) {
-                settle_deferred_tool_starts(deps, &stream_ctx, arena, turn_id, config.cancel_flag);
+            if (step_state.recovery_has_unexecuted_tool_start and finalization.outcome != .paused) {
+                settle_deferred_tool_starts(deps, &step_state.stream_ctx, arena, turn_id, config.cancel_flag);
             }
         }
-        // This step's model request, recovered by `src/core/recovery/`: it
-        // decides when to resend after a transient failure, and the status
-        // line says so. Prefill, language, image-size, and overflow retries
-        // stay fx's own and resend inside the same module send.
-        var request_recovery = runtime_request_recovery.RequestRecovery.init(deps, config.cancel_flag, step_ctx);
-        request_recovery.continue_flag = config.recovery_continue_flag;
+        initStepRequestRecovery(deps, config, step_state);
         // `deinit` clears a status still shown on every exit; an error exit
         // reports `failed` first.
-        defer request_recovery.deinit();
-        errdefer request_recovery.endWithError();
-        const resumed = recovery_resume;
-        recovery_resume = null;
-        if (try request_recovery.start(resumed) == null) {
-            // The module asks before resending a resumed request. The turn
-            // reaches the log now, with the question's record, so Esc ends
-            // it and a relaunch asks again
-            // (`tests/tla/recovery/Resume.tla` CancelNeverResumes).
-            try persistRecoveryCheckpoint(
-                deps,
-                finalization,
-                job,
-                within_turn_suffix.items,
-                "",
-                gateway_model,
-                0,
-                false,
-                recovery_cause,
-                recovery_strategy,
-                preserved_tool_evidence,
-                step_ctx,
-                request_recovery.sendRecord(),
-            );
-            if (try request_recovery.waitForSend() == null) {
-                runtime_telemetry.traceCancelObserved(step_ctx, false);
-                try request_recovery.cancel();
-                try persistCancelledTurn(deps, finalization, job, "", completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                finish_trace.finish("interrupted");
-                return;
-            }
-        }
+        defer step_state.request_recovery.deinit();
+        errdefer step_state.request_recovery.endWithError();
 
-        while (true) {
-            if (reset_stream_for_next_attempt) {
-                try stream_ctx.beginRecoveryAttempt();
-                reset_stream_for_next_attempt = false;
-            }
-
-            gateway_model = job.model;
-            const just_rebuilt_request = skip_next_preflight_refresh and active_compaction_handoff != null and context_overflow_recovery != .pending;
-            if (skip_next_preflight_refresh and !credential_reload_pending) {
-                skip_next_preflight_refresh = false;
-            } else {
-                skip_next_preflight_refresh = false;
-                _ = try refreshGatewayCredentialForJob(
-                    deps,
-                    std.heap.c_allocator,
-                    job,
-                    if (credential_reload_pending) .reload else .if_needed,
-                    &active_api_key,
-                    &owned_refreshed_api_key,
-                    step_ctx,
-                );
-                credential_reload_pending = false;
-            }
-            provider_prompt = try build_provider_prompt_with_response_language_control(
-                overlay_arena,
-                stable_prefix,
-                ephemeral_overlay.items,
-                history_messages.items,
-                current_user_effective,
-                within_turn_suffix.items,
-                config.origin,
-                config.enforce_response_language,
-                response_language_correction_attempted,
-                active_compaction_handoff,
-                active_compaction_history_tail,
-                compacted_suffix_len,
-            );
-            gateway_instructions = provider_prompt.instructions;
-            gateway_messages = provider_prompt.messages;
-            current_user_message_index = provider_prompt.current_user_index;
-            debug_trace.eventf("agent", "before_provider_preflight", step_ctx, "model={s} messages={d}", .{ gateway_model, gateway_instructions.items.len + gateway_messages.items.len });
-            try appendRecoveryConversationContext(
-                overlay_arena,
-                &gateway_messages,
-                recovery_strategy,
-            );
-            const recovery_source_messages = gateway_messages.items;
-            // One image decision per request, read from one capability
-            // snapshot: the core asks for capabilities first when it must,
-            // and every route, mode, and tool image choice below follows the
-            // decision it returns (`tests/tla/image_route/spec/ImageRoute.tla`
-            // OneSnapshot).
-            const user_images = requestUserImages(recovery_source_messages, current_user_message_index);
-            var image_event: image_route.Event = .{ .request_ready = .{
-                .user_images = job.images.len > 0 or user_images.this_turn,
-                .earlier_images = user_images.earlier,
-                .pending_images = pending_image_ids.len > 0,
-                .tool_images = requestHasToolImages(recovery_source_messages),
-                .fallback = config.provider_capabilities.vision_fallback and deps.tool_registry.lookup("vision") != null,
-                .catalog_down = if (deps.model_catalog_unavailable) |unavailable| unavailable(deps.ctx) else false,
-            } };
-            var image_decision: ?image_route.Decision = null;
-            var image_failure: ?image_route.FailReason = null;
-            var notify_catalog_down = false;
-            // Ends: the core asks for capabilities at most once per turn, and
-            // its reply never asks again (ImageRoute.tla ResolveOncePerTurn).
-            while (true) {
-                const image_out = image_route.step(image_route_state, image_event);
-                image_route_state = image_out.state;
-                var reply: ?image_route.Event = null;
-                for (image_out.effects()) |effect| switch (effect) {
-                    .resolve_capabilities => {
-                        request_capabilities = try deps.resolve_model_capabilities(deps.ctx, overlay_arena, gateway_model);
-                        reply = .{ .capabilities_resolved = request_capabilities.image_input_support };
-                    },
-                    .notify_catalog_down => notify_catalog_down = true,
-                    .send => |chosen| image_decision = chosen,
-                    .fail => |reason| image_failure = reason,
-                };
-                image_event = reply orelse break;
-            }
-            if (image_failure) |reason| switch (reason) {
-                .capability_unknown => {
-                    diagnostics.recordModelCatalogEvent(true, .image_gate, "model={s} image_support=unknown err=ModelImageCapabilityUnavailable", .{gateway_model});
-                    return error.ModelImageCapabilityUnavailable;
-                },
-                .no_native_image => {
-                    diagnostics.recordModelCatalogEvent(true, .image_gate, "model={s} image_support=non_native err=SubscriptionNativeImageUnavailable", .{gateway_model});
-                    return error.SubscriptionNativeImageUnavailable;
-                },
-            };
-            // Each request ends in exactly one send or fail (ImageRoute.tla
-            // Answered), so a missing decision is a bug in the core.
-            const image_choice = image_decision.?;
-            const vision_route: runtime_vision_contracts.VisionRoute = if (image_choice.route == .fallback)
-                .text_only
-            else
-                .native_images;
-            const vision_mode = visionToolMode(image_choice.mode);
-            debug_trace.eventf(
-                "agent",
-                "vision_policy",
-                step_ctx,
-                "model={s} image_support={s} route={s} mode={s} pending_images={d} tool_images={s} earlier_images={s}",
-                .{
-                    gateway_model,
-                    @tagName(image_route_state.support),
-                    @tagName(image_choice.route),
-                    @tagName(image_choice.mode),
-                    pending_image_ids.len,
-                    @tagName(image_choice.tool_images),
-                    @tagName(image_choice.earlier_images),
-                },
-            );
-            const projected_request_messages = blk: {
-                // The core fails a request whose images attached this turn
-                // have no route, so the user images left on that route came
-                // from earlier turns. They stay in the history and leave this
-                // request as notes (ImageRoute.tla NoSilentWithhold).
-                if (image_choice.route == .unavailable) {
-                    break :blk try image_attachments.withholdEarlierImages(overlay_arena, recovery_source_messages, image_choice.earlier_images);
-                }
-                if (job.authorized_image_catalog.len == 0 and job.images.len == 0) {
-                    break :blk recovery_source_messages;
-                }
-                break :blk switch (image_choice.route) {
-                    .native => try runtime_vision_contracts.project_native_messages(
-                        overlay_arena,
-                        recovery_source_messages,
-                        current_user_message_index,
-                        deps.agent_stream_provider,
-                        .{ .provider = job.provider, .model = gateway_model },
-                    ),
-                    .fallback => fallback: {
-                        if (job.authorized_image_catalog.len == 0) {
-                            return error.MissingAuthorizedImageCatalog;
-                        }
-                        break :fallback try runtime_vision_contracts.project_text_only_messages(
-                            overlay_arena,
-                            recovery_source_messages,
-                            current_user_message_index,
-                            job.authorized_image_catalog,
-                        );
-                    },
-                    // Handled above.
-                    .unavailable => unreachable,
-                };
-            };
-            if (image_choice.route == .native and projected_request_messages.len < recovery_source_messages.len) {
-                debug_trace.logf("history", "native_vision_history_projected removed_messages={d} reason=native_image_input", .{
-                    recovery_source_messages.len - projected_request_messages.len,
-                });
-            }
-            // Also maps legacy terminal history onto shell.
-            const request_unwrap = request_unwrap_eligible(vision_mode);
-            const terminal_request_messages = try project_terminal_request_messages(
-                overlay_arena,
-                deps.tool_registry,
-                request_unwrap,
-                projected_request_messages,
-                deps.agent_stream_provider,
-                .{ .provider = job.provider, .model = gateway_model },
-            );
-            const subagent_request_messages = try project_subagent_request_messages(
-                overlay_arena,
-                deps.tool_registry,
-                request_unwrap,
-                terminal_request_messages,
-                deps.agent_stream_provider,
-                .{ .provider = job.provider, .model = gateway_model },
-            );
-            if (terminal_request_messages.ptr != projected_request_messages.ptr or subagent_request_messages.ptr != terminal_request_messages.ptr) {
-                debug_trace.logf("history", "legacy_tool_history_projected terminal={s} subagent={s} messages={d}", .{
-                    if (terminal_request_messages.ptr != projected_request_messages.ptr) "true" else "false",
-                    if (subagent_request_messages.ptr != terminal_request_messages.ptr) "true" else "false",
-                    subagent_request_messages.len,
-                });
-            }
-            // Images the session dropped leave every request as notes.
-            const result_request_messages = try image_attachments.withholdDroppedImages(overlay_arena, try project_read_tool_result_request_messages(
-                overlay_arena,
-                request_unwrap,
-                subagent_request_messages,
-            ));
-            const materialized_messages = if (image_choice.route == .native) native: {
-                const loaded_messages = try runtime_execution_memory.materializeToolImages(overlay_arena, config, result_request_messages);
-                const max_dimension = image_data.requestMaxDimension(image_data.countRequestImages(loaded_messages));
-                const safe_tool_messages = try runtime_execution_memory.withholdRequestToolImages(overlay_arena, loaded_messages, max_dimension, config.max_tool_result_bytes);
-                const projection = try image_attachments.withholdOversizedAttachments(
-                    overlay_arena,
-                    arena,
-                    &attachment_dimensions,
-                    safe_tool_messages,
-                    max_dimension,
-                );
-                break :native projection.messages;
-            } else result_request_messages;
-            const image_projection = try runtime_gateway_step.projectToolImageMessages(overlay_arena, materialized_messages, image_choice.tool_images, config.max_tool_result_bytes);
-            // Saved turns keep steering without its envelope; the model gets it
-            // back as the live update it saw when the turn took it.
-            const steering_messages = try runtime_execution_memory.rewrapRestoredSteering(overlay_arena, image_projection.messages);
-            // After the steering rewrap, which recognizes a parent's steering
-            // by how its text starts.
-            const located_messages = try image_attachments.noteAttachmentLocations(overlay_arena, steering_messages);
-            // The one place context notes join their tool results, before
-            // anything measures, observes, or sends the request (D93).
-            const noted_messages = try agent_stream_provider.carryContextNotes(overlay_arena, located_messages);
-            const request_messages = try with_replyable_conversation_tail(overlay_arena, noted_messages);
-            if (request_messages.ptr != noted_messages.ptr) {
-                debug_trace.eventf("history", "assistant_tail_continued", step_ctx, "messages={d}", .{noted_messages.len});
-            }
-            // Images withheld because the catalog could not confirm image
-            // input are invisible in the transcript otherwise. The core asks
-            // to tell the user once per turn, and only when the catalog itself
-            // is known to be down; a confirmed model without image input
-            // relies on the model-facing notice instead.
-            if (notify_catalog_down) {
-                try deps.push_text(deps.ctx, .{ .operational = catalogDownNotice(image_choice) });
-                try deps.push_text(deps.ctx, .{ .operational = "\n" });
-            }
-            last_gateway_message_count = gateway_instructions.items.len + request_messages.len;
-            var provider_opts = model_capabilities.resolveProviderOptionsForCapabilities(request_capabilities, step_effort);
-            provider_opts.prompt_caching = config.provider_capabilities.gateway_prompt_caching;
-            provider_opts.provider_order = config.provider_order;
-            provider_opts.provider_strict = config.provider_strict;
-            runtime_telemetry.traceGatewayProviderOptions(step_ctx, gateway_model, step_effort, provider_opts);
-            const tool_choice: types.ToolChoice = if (recovery_strategy == .reconcile_tool)
-                .none
-            else if (configured_first_tool_choice_pending and vision_mode != .required)
-                config.first_call_tool_choice
-            else
-                .auto;
-            var request_data = agent_stream_provider.RequestData{
-                .model = gateway_model,
-                .instructions = gateway_instructions.items,
-                .messages = request_messages,
-                .tools = .{
-                    .registry = deps.tool_registry,
-                    .advertised_names = config.advertised_tool_names,
-                    .advertised_functions = config.advertised_functions,
-                    .selected_dynamic = advertised_dynamic_tools,
-                },
-                .tool_choice = tool_choice,
-                .vision_mode = vision_mode,
-                .provider_options = provider_opts,
-                .max_output_tokens = model_capabilities.requestOutputTokens(request_capabilities) orelse length_retry_output_tokens,
-                .budget = .{ .cancel_flag = config.cancel_flag },
-            };
-            // The request re-sends every image the session keeps, and
-            // building it whole would hold all of them, encoded, at once.
-            // Images that pass every limit by their own size leave before the
-            // build; `fitRequestImages` fits the rest to this model's limit,
-            // and `holdImagesToBlocks` rounds what it left out to a block.
-            const request_image_sizes = try request_image_budget.imageSizes(overlay_arena, request_data.messages);
-            const past_limit = try request_image_budget.withholdImagesPastLimit(
-                overlay_arena,
-                request_data.messages,
-                request_image_budget.largestRequestBytes(agent.requestByteLimit(gateway_model)),
-                config.max_tool_result_bytes,
-            );
-            if (past_limit.withheld > 0) {
-                debug_trace.eventf("images", "request_images_withheld_before_build", step_ctx, "withheld={d}", .{past_limit.withheld});
-                request_data.messages = past_limit.messages;
-            }
-            var prepared_request_body: ?[]const u8 = null;
-            var request_cost_for_attempt: ?runtime_prompt_context.RequestCost = null;
-            var request_images_for_attempt: usize = 0;
-            if (try deps.agent_stream_provider.buildRequest(
-                overlay_arena,
-                request_data,
-            )) |built_request_body| {
-                const image_limits: request_image_budget.Limits = .{ .max_request_bytes = request_image_budget.maxRequestBytes(
-                    agent.requestByteLimit(gateway_model),
-                    deps.agent_stream_provider.max_request_bytes,
-                ) };
-                const fitted_body = try fitRequestImages(
-                    overlay_arena,
-                    deps.agent_stream_provider,
-                    &request_data,
-                    built_request_body,
-                    image_limits,
-                    config.max_tool_result_bytes,
-                    step_ctx,
-                );
-                const request_body = try holdImagesToBlocks(
-                    overlay_arena,
-                    deps.agent_stream_provider,
-                    &request_data,
-                    fitted_body,
-                    request_image_sizes,
-                    image_limits,
-                    config.max_tool_result_bytes,
-                    step_ctx,
-                );
-                prepared_request_body = request_body;
-                request_images_for_attempt = image_data.countRequestImages(request_data.messages);
-                const measured_request_cost = try runtime_prompt_context.measureProviderRequest(std.heap.c_allocator, request_body, request_data);
-                const applicable_calibration = if (agent.request_token_calibration) |*calibration|
-                    if (std.mem.eql(u8, calibration.modelSlice(), gateway_model) and calibration.cost.applies(measured_request_cost))
-                        calibration.cost
-                    else
-                        null
-                else
-                    null;
-                const request_cost = if (applicable_calibration) |calibration|
-                    runtime_prompt_context.calibrateProviderRequest(measured_request_cost, calibration)
-                else
-                    measured_request_cost;
-                request_cost_for_attempt = request_cost;
-                const has_new_compactable_context = !just_rebuilt_request;
-                const overflow_pending = context_overflow_recovery == .pending;
-                // The same request without the conversation, measured the same
-                // way: the part compaction cannot shrink.
-                var fixed_request = request_data;
-                fixed_request.messages = &.{};
-                agent.request_fixed_tokens = if (try deps.agent_stream_provider.buildRequest(overlay_arena, fixed_request)) |fixed_body| fixed: {
-                    const measured = try runtime_prompt_context.measureProviderRequest(std.heap.c_allocator, fixed_body, fixed_request);
-                    const fixed = if (applicable_calibration) |calibration| runtime_prompt_context.calibrateProviderRequest(measured, calibration) else measured;
-                    break :fixed fixed.estimated_input_tokens;
-                } else null;
-                var size = compactionSize(agent, request_capabilities, config.auto_compact_percent, config.auto_compact_tokens, gateway_model);
-                size.request_tokens = request_cost.estimated_input_tokens;
-                size.overflow = overflow_pending;
-                if (just_rebuilt_request) compactor.traceLog(false, "request after compaction estimated_tokens={d} fixed_tokens={any} usable_tokens={any} after_tokens={d}", .{ request_cost.estimated_input_tokens, size.fixed_tokens, size.usable_tokens, size.afterTokens() });
-                const usable_tokens = size.usable_tokens;
-                const compact_at_tokens = size.compact_at_tokens;
-                const wants_compaction = has_new_compactable_context and (overflow_pending or size.due());
-                try maybeNudgeContextPressure(deps, arena, agent, size, wants_compaction, overflow_pending, has_new_compactable_context);
-                compactor.traceEventIf(
-                    wants_compaction,
-                    step_ctx,
-                    .decision,
-                    "decision={s} overflow={} request_bytes={d} estimated_tokens={d} text_tokens={d} has_images={} image_baseline={} prior_input_tokens={any} usable_tokens={any} compact_at_tokens={any} compact_at_cap={any} compact_at_percent={d} max_output_tokens={any}",
-                    .{
-                        if (wants_compaction) "compact" else "no_op",
-                        overflow_pending,
-                        request_cost.serialized_bytes,
-                        request_cost.estimated_input_tokens,
-                        request_cost.text_tokens,
-                        request_cost.image_identity != null,
-                        request_cost.image_identity != null and applicable_calibration != null,
-                        if (applicable_calibration) |calibration| calibration.exact_input_tokens else null,
-                        usable_tokens,
-                        compact_at_tokens,
-                        config.auto_compact_tokens,
-                        config.auto_compact_percent,
-                        request_data.max_output_tokens,
-                    },
-                );
-                if (!wants_compaction) {
-                    if (overflow_pending) {
-                        compactor.traceFailure(step_ctx, .overflow_without_compaction, "estimated_tokens={d} usable_tokens={any}", .{ request_cost.estimated_input_tokens, usable_tokens });
-                        return error.ContextCapacityExceeded;
-                    }
-                    if (!has_new_compactable_context) if (usable_tokens) |tokens| if (request_cost.estimated_input_tokens > tokens) {
-                        compactor.traceFailure(step_ctx, .no_compactable_context, "estimated_tokens={d} usable_tokens={d}", .{ request_cost.estimated_input_tokens, tokens });
-                        return error.ContextCapacityExceeded;
-                    };
-                } else {
-                    // The pending user is source too, even before the first tool.
-                    const active_prefix: types.AssistantHistoryTurn = .{
-                        .user = .{ .text = job.prompt, .images = job.images, .work_id = job.work_id, .author = job.author },
-                        .assistant = @constCast(""),
-                        .execution = try runtime_execution_memory.buildExecutionMemory(arena, within_turn_suffix.items[compacted_suffix_len..]),
-                    };
-                    var source: CompactionSource = .{
-                        .deps = deps,
-                        .finalization = finalization,
-                        .arena = arena,
-                        .job = job,
-                        .current_turn_messages = within_turn_suffix.items,
-                        .route_model = gateway_model,
-                        .consumed_attempts = request_recovery.attempt() - 1,
-                        .tool_evidence = preserved_tool_evidence,
-                        .trace_ctx = step_ctx,
-                    };
-                    var summary_model: runtime_text_completion.CompactorCaller = .{
-                        .observer = deps.observer,
-                        .stream_provider = deps.agent_stream_provider,
-                        .cooperative_transport_pulse = deps.cooperative_transport_pulse,
-                        .provider = job.provider,
-                        .model = gateway_model,
-                        .api_key = active_api_key,
-                        .credential_source = job.credential_source,
-                        .account_id = job.account_id,
-                        .gateway_team = job.gateway_team,
-                        .session_id = lifecycle.scope.session_id,
-                        .retry_count = config.gateway_retry_count,
-                        .provider_options = request_data.provider_options,
-                        .max_output_tokens = request_data.max_output_tokens,
-                        .capabilities_context = deps.ctx,
-                        .capabilities_fn = deps.available_model_capabilities,
-                        // The request just built starts like the one sent
-                        // before it, so the provider has most of it cached.
-                        // After an overflow it no longer fits.
-                        .conversation = if (overflow_pending) null else request_data,
-                    };
-                    var compaction_failure: ?compaction_activity.ErrorProvenance = null;
-                    const compacted = compactContext(arena, deps, .{
-                        .activity_origin = if (overflow_pending) .provider_overflow else .automatic,
-                        .failure_provenance = &compaction_failure,
-                        .before_summary = source.hook(),
-                        .compactor = .{
-                            .history = compaction_history,
-                            .append_messages = session_runtime.appendHistoryChatMessages,
-                            .active = active_prefix,
-                            .size = size,
-                            .caller = summary_model.caller(),
-                            .records = if (config.session_child_capability) |capability| result_store.compactorStore(capability) else null,
-                            .cancel_flag = config.cancel_flag,
-                            .trace_ctx = step_ctx,
-                        },
-                    }) catch |err| {
-                        if (compaction_activity.failure(err, .summary, config.cancel_flag.load(.seq_cst)).outcome == .cancelled) {
-                            runtime_telemetry.traceCancelObserved(step_ctx, false);
-                            try runtime_interruption.persistCompactionInterruptedTurnOnce(
-                                deps,
-                                finalization,
-                                job,
-                                completed_tool_names.items,
-                                &interrupted_persisted,
-                                step_ctx,
-                                within_turn_suffix.items,
-                                stop_state.retained_candidate,
-                                &stop_state.terminal_materializing,
-                            );
-                            finish_trace.finish("interrupted");
-                            return;
-                        }
-                        if (deps.compaction_failure) |out| out.* = compaction_failure;
-                        return err;
-                    };
-                    if (compacted) |outcome| {
-                        const raw_history_turns = history_range.rawHistoryTurnCount(compaction_history);
-                        const active_cut: runtime_execution_memory.CompactedExecutionBoundary = if (outcome.cut.turns == raw_history_turns) .{
-                            .tool_steps = outcome.cut.tool_steps,
-                            .steering = outcome.cut.steering,
-                        } else .{};
-                        compacted_suffix_len += try runtime_execution_memory.retainedMessageOffset(within_turn_suffix.items[compacted_suffix_len..], active_cut);
-                        explicit_note_index = try keepExplicitSkillNote(arena, &within_turn_suffix, skills.explicit, explicit_note_index, compacted_suffix_len);
-                        var retained_messages: std.ArrayList(ChatMessage) = .empty;
-                        try session_runtime.appendHistoryChatMessages(arena, &retained_messages, outcome.retained_history);
-                        try projectEmptyHistoryReplay(arena, deps.agent_stream_provider, .{ .provider = job.provider, .model = gateway_model }, retained_messages.items);
-                        active_compaction_handoff = outcome.model_text;
-                        trace_count_after_compaction = true;
-                        active_compaction_history_tail = retained_messages.items;
-                        const next_history = try arena.alloc(HistoryTurn, outcome.retained_history.len + 1);
-                        next_history[0] = .{ .compacted_summary = outcome.checkpoint };
-                        @memcpy(next_history[1..], outcome.retained_history);
-                        compaction_history = next_history;
-                        finalization.compacted_execution = .{
-                            .tool_steps = finalization.compacted_execution.tool_steps + active_cut.tool_steps,
-                            .steering = finalization.compacted_execution.steering + active_cut.steering,
-                        };
-                        // A provider block keeps its original prefix. After fx's own
-                        // summary the update may be gone, so use the rules already
-                        // gathered for this turn. They stay fixed through later cuts.
-                        if (refresh_rules) {
-                            agent.sent_rules.clear(lifecycle.outcome_allocator);
-                            refreshed_prefix.clearRetainingCapacity();
-                            try appendStablePromptContext(
-                                lifecycle.outcome_allocator,
-                                arena,
-                                deps,
-                                config,
-                                agent,
-                                session_start_stamps,
-                                activeRootFromSnapshot(arena, deps.context_registry.?, config, job.context_snapshot),
-                                if (skills.catalog) |section| section.text else null,
-                                &refreshed_prefix,
-                            );
-                            stable_prefix = refreshed_prefix.items;
-                            agent.request_fixed_tokens = null;
-                            refresh_rules = false;
-                            const instructions: []const u8 = agent.sent_rules.instructions orelse "";
-                            if (current_step_index == 1 and next_history.len == 1 and instructions.len > 0) {
-                                if (covered_update) |update| removeCoveredUpdate(&within_turn_suffix, compacted_suffix_len, update);
-                            }
-                        }
-                        if (deps.context_enabled) if (deps.context_registry) |registry| {
-                            try rebuildRuleDelivery(
-                                arena,
-                                &context_delivery_state,
-                                &replaced_note_sources,
-                                &remind_sources,
-                                registry.instruction_files,
-                                .{
-                                    .workspace_root = config.workspace_root,
-                                    .read_policy = instruction_read_check.policy(),
-                                    .session_start = session_start_stamps,
-                                },
-                                job.context_snapshot,
-                                next_history,
-                                within_turn_suffix.items[compacted_suffix_len..],
-                            );
-                        };
-                        if (overflow_pending) {
-                            context_overflow_recovery = .used;
-                            // The shorter history can fit more images than the
-                            // request last refused for its size carried, so size
-                            // retries count again from the next refusal. This
-                            // happens once per step, so the retries still end.
-                            request_images_last_refused = null;
-                        }
-                        compactor.traceEvent(
-                            step_ctx,
-                            .installed,
-                            "request_bytes_before={d} estimated_tokens_before={d} summary_bytes={d} tools={d}",
-                            .{ request_cost.serialized_bytes, request_cost.estimated_input_tokens, outcome.model_text.len, outcome.tool_count },
-                        );
-                        agent.request_token_calibration = null;
-                        // A successful compaction re-arms the pre-compaction nudge.
-                        agent.context_nudge_sent = false;
-                        skip_next_preflight_refresh = true;
-                        // A message queued while the compaction ran must ride the
-                        // rebuilt request, not wait for the reply after it.
-                        const post_compaction_action = try observe_steering_boundary(deps, arena, overlay_arena, &within_turn_suffix, turn_id, .model);
-                        if (post_compaction_action == .handoff) {
-                            try finish_steering_handoff(
-                                deps,
-                                finalization,
-                                job,
-                                completed_tool_names.items,
-                                &interrupted_persisted,
-                                step_ctx,
-                                within_turn_suffix.items,
-                                stop_state,
-                                &finish_trace,
-                            );
-                            return;
-                        }
-                        continue;
-                    }
-                }
-            }
-            if (context_overflow_recovery == .pending) {
-                compactor.traceFailure(step_ctx, .overflow_recovery_incomplete, "estimated_tokens={d}", .{if (request_cost_for_attempt) |cost| cost.estimated_input_tokens else 0});
-                return error.ContextCapacityExceeded;
-            }
-            summary_accumulator.prepareTokenRequest();
-            runtime_assistant_stream.pushTokenProgressUpdate(&stream_ctx, .changed) catch |progress_err| {
-                debug_trace.logf("agent", "token progress publication failed source=gateway_prepare err={s}", .{@errorName(progress_err)});
-            };
-            if (job.provider == .gateway) {
-                try persistRecoveryCheckpoint(
-                    deps,
-                    finalization,
-                    job,
-                    within_turn_suffix.items,
-                    stream_ctx.interruption_source_or(""),
-                    gateway_model,
-                    request_recovery.attempt() - 1,
-                    true,
-                    recovery_cause,
-                    recovery_strategy,
-                    effectiveRecoveryToolEvidence(
-                        preserved_tool_evidence,
-                        null,
-                        &stream_ctx,
-                    ),
-                    step_ctx,
-                    request_recovery.sendRecord(),
-                );
-            } else {
-                // No write goes before this send, so its record goes now.
-                request_recovery.flushRecord();
-            }
-
-            disarmCacheWarming(deps);
-            const gateway_wait_started_ms = io_mod.milliTimestamp();
-            // When the answered request started: the provider keeps its cache
-            // entry for its lifetime from then.
-            var request_started_ms = gateway_wait_started_ms;
-            var gateway_delivery = runtime_gateway_step.DeliveryCertainty.init();
-            var gateway_attempt_evidence: runtime_gateway_step.AttemptEvidence = .{};
-            var provider_events = ProviderEventContext{
-                .stream = &stream_ctx,
-                .recovery = &request_recovery,
-                .required_vision = vision_mode == .required,
-            };
-            var provider_admission = ProviderAdmission{
-                .stream = &stream_ctx,
-            };
-            var model_request = agent_stream_provider.ModelRequest{
-                .observer = deps.observer,
-                .credential = if (job.credential_source == .host_managed)
-                    .host_managed
-                else
-                    .{ .direct = .{
-                        .secret_bytes = active_api_key,
-                        .source = job.credential_source orelse .ai_gateway_api_key,
-                        .account_id = job.account_id,
-                        .tenant_context = job.gateway_team,
-                    } },
-                .session_id = lifecycle.scope.session_id,
-                .model = gateway_model,
-                .retry_count = config.gateway_retry_count,
-                .instructions = request_data.instructions,
-                .messages = request_data.messages,
-                .tools = request_data.tools,
-                .tool_choice = request_data.tool_choice,
-                .vision_mode = request_data.vision_mode,
-                .provider_options = request_data.provider_options,
-                .max_output_tokens = request_data.max_output_tokens,
-                .budget = request_data.budget,
-                .prepared_request_body = prepared_request_body,
-                .trace_ctx = step_ctx,
-                .content_capture_limit = null,
-                .cooperative_pulse = request_recovery.cooperativePulse(deps.cooperative_transport_pulse),
-                .delivery = &gateway_delivery,
-                .attempt_evidence = &gateway_attempt_evidence,
-                .events = .{ .context = &provider_events, .emit_fn = onProviderEvent },
-                .admission = .{ .context = &provider_admission, .admit_fn = ProviderAdmission.admit },
-                .cancel_flag = config.cancel_flag,
-                .provider_attempt_owner = .agent,
-            };
-            request_recovery.beginSend();
-            const streamed = streamMainCompletion(deps, arena, model_request);
-            request_recovery.endSend();
-            stream_result = streamed catch |err| {
-                runtime_assistant_stream.pushTokenProgressUpdate(&stream_ctx, summary_accumulator.finishTokenRequestWithoutUsage(gateway_delivery.load() == .possibly_sent)) catch |progress_err| {
-                    debug_trace.logf("agent", "token progress publication failed source=gateway_error err={s}", .{@errorName(progress_err)});
-                };
-                const cancel_requested = config.cancel_flag.load(.seq_cst);
-                const consumed_attempts = (request_recovery.attempt() - 1) +
-                    @as(usize, @intFromBool(gateway_attempt_evidence.provider_admitted));
-                const network_failure = gateway_attempt_evidence.network_failure;
-                const failure_cause: types.ModelRecoveryCause = if (network_failure) |evidence|
-                    switch (evidence.cause) {
-                        .transport_interrupted => .network_interrupted,
-                        .connectivity_lost => .connectivity_lost,
-                        .stream_stalled => .provider_stream_timeout,
-                    }
-                else
-                    recovery_cause;
-                const failure_diagnostic = types.ModelFailureDiagnostic.init(@errorName(err));
-                const failure_tool_evidence = effectiveRecoveryToolEvidence(
-                    preserved_tool_evidence,
-                    null,
-                    &stream_ctx,
-                );
-                const next_strategy: ?resend_strategy.Strategy = if (network_failure) |evidence|
-                    resend_strategy.select(
-                        switch (evidence.delivery) {
-                            .definitely_unsent => .definitely_unsent,
-                            .possibly_sent => .possibly_sent,
-                        },
-                        failure_tool_evidence,
-                    )
-                else
-                    null;
-                const replay_safe = network_failure != null and streamReplaySafe(&stream_ctx);
-                // A resend that reconciles uncertain tool evidence must not
-                // start another tool, so a tool start ends the turn instead.
-                const reconciliation_tool_violation =
-                    recovery_strategy == .reconcile_tool and stream_ctx.saw_tool_start;
-                // Network failures wait and resend through the recovery
-                // module. Any other thrown error keeps its terminal path.
-                const failure_kind: ?runtime_request_recovery.Failure.Kind = if (network_failure != null)
-                    runtime_request_recovery.failureKind(failure_cause)
-                else
-                    null;
-                const retryable = !cancel_requested and
-                    failure_kind != null and
-                    !reconciliation_tool_violation;
-                const will_auto_retry = retryable;
-                debug_trace.eventf(
-                    "gateway",
-                    "stream_error",
-                    step_ctx,
-                    "err={s} cancel_requested={s} attempt={d} saw_content={s} saw_tool_start={s} saw_provider_tool_start={s} recovery={s} replay_safe={s} retry={s}",
-                    .{
-                        @errorName(err),
-                        if (cancel_requested) "true" else "false",
-                        request_recovery.attempt(),
-                        if (stream_ctx.saw_visible_text) "true" else "false",
-                        if (stream_ctx.saw_tool_start) "true" else "false",
-                        if (stream_ctx.saw_provider_tool_start) "true" else "false",
-                        if (next_strategy) |strategy| @tagName(strategy) else "stop",
-                        if (replay_safe) "true" else "false",
-                        if (will_auto_retry) "true" else "false",
-                    },
-                );
-                if (stop_state.retained_candidate != null) {
-                    try copyLatestStopPartial(
-                        arena,
-                        stop_state,
-                        stream_ctx.accepted_source(),
-                    );
-                }
-                try persistRecoveryCheckpoint(
-                    deps,
-                    finalization,
-                    job,
-                    within_turn_suffix.items,
-                    stream_ctx.interruption_source_or(""),
-                    gateway_model,
-                    consumed_attempts,
-                    false,
-                    failure_cause,
-                    next_strategy orelse recovery_strategy,
-                    failure_tool_evidence,
-                    step_ctx,
-                    .keep,
-                );
-                var delay_completed = true;
-                if (will_auto_retry) {
-                    _ = try request_recovery.failed(.{ .kind = failure_kind.? });
-                    delay_completed = try request_recovery.waitForSend() != null;
-                }
-                if (cancel_requested or !delay_completed) {
-                    runtime_telemetry.traceCancelObserved(step_ctx, false);
-                    try request_recovery.cancel();
-                    try stream_ctx.provisional_statuses.finishTrackedCancelled(
-                        deps,
-                        stream_ctx.alloc,
-                        arena,
-                        turn_id,
-                    );
-                    const interruption_source = stream_ctx.interruption_source_or("");
-                    try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
-                    if (try append_immediate_steering_after_cancel(
-                        deps,
-                        arena,
-                        &within_turn_suffix,
-                        turn_id,
-                        interruption_source,
-                    )) {
-                        reset_recovery_after_immediate_steering(
-                            &recovery_strategy,
-                            &recovery_cause,
-                            &preserved_tool_evidence,
-                        );
-                        if (interruption_source.len > 0) {
-                            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-                        }
-                        continue :agent_steps_loop;
-                    }
-                    try persistCancelledTurn(deps, finalization, job, interruption_source, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                    finish_trace.finish("interrupted");
-                    return;
-                }
-                if (will_auto_retry) {
-                    preserved_tool_evidence = failure_tool_evidence;
-                    recovery_strategy = next_strategy;
-                    recovery_cause = failure_cause;
-                    if (recovery_strategy == .regenerate_tool) {
-                        recovery_has_unexecuted_tool_start = true;
-                    }
-                    reset_stream_for_next_attempt = true;
-                    continue;
-                }
-                if (reconciliation_tool_violation) {
-                    try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
-                    try finishUncertainToolReview(
-                        deps,
-                        &request_recovery,
-                        finalization,
-                        &stream_ctx,
-                        arena,
-                        &finish_trace,
-                        failure_diagnostic,
-                    );
-                    return;
-                }
-                if (request_recovery.attempt() > 1) {
-                    try request_recovery.replaceStatus(.{
-                        .kind = .terminal_provider_error,
-                        .attempt = consumed_attempts,
-                        .cause = failure_cause,
-                        .diagnostic = failure_diagnostic,
-                    });
-                    restorePromptAfterTerminalFailure(deps, job, config);
-                }
-                try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
-                const failed_assistant_source = stream_ctx.interruption_source_or("");
-                if (stop_state.retained_candidate != null) {
-                    try copyLatestStopPartial(
-                        arena,
-                        stop_state,
-                        failed_assistant_source,
-                    );
-                }
-                if (!recovery_has_unexecuted_tool_start and
-                    stream_ctx.saw_tool_start and
-                    !stream_ctx.saw_provider_tool_start)
-                {
-                    try stream_ctx.provisional_statuses.finishUnmatchedRecoveryStarts(
-                        deps,
-                        stream_ctx.alloc,
-                        arena,
-                        turn_id,
-                        &.{},
-                    );
-                }
-                if (std.mem.trim(u8, failed_assistant_source, " \t\r\n").len > 0) {
-                    if (stop_state.retained_candidate == null) {
-                        try runtime_interruption.persistFailedPartialTurnOnce(
-                            deps,
-                            finalization,
-                            job,
-                            failed_assistant_source,
-                            &interrupted_persisted,
-                            step_ctx,
-                            within_turn_suffix.items,
-                            &stop_state.terminal_materializing,
-                        );
-                    }
-                }
-                return err;
-            };
-            stream_result_set = true;
-            pushNetworkRecord(deps, job.provider, gateway_model, gateway_wait_started_ms, &stream_result);
-            const first_failure = streamFailure(stream_result);
-            const auth_replay = auth_transition.decideAuthReplay(.{
-                .authentication_rejected = first_failure != null and first_failure.?.kind == .unauthorized,
-                .refreshable = if (job.credential_source) |source| credentials.sourceRefreshable(source) else false,
-                .delivery_safe = stream_ctx.interruption_source_or("").len == 0 and
-                    !stream_ctx.saw_tool_start and
-                    streamCompletion(stream_result).tool_calls.len == 0,
-                .already_replayed = auth_retry_used,
-            });
-            if (auth_replay == .refresh_and_replay) {
-                if (try refreshGatewayCredentialForJob(
-                    deps,
-                    std.heap.c_allocator,
-                    job,
-                    .force,
-                    &active_api_key,
-                    &owned_refreshed_api_key,
-                    step_ctx,
-                )) {
-                    auth_retry_used = true;
-                    var replay_delivery = runtime_gateway_step.DeliveryCertainty.init();
-                    var replay_evidence: runtime_gateway_step.AttemptEvidence = .{};
-                    model_request.credential.direct.secret_bytes = active_api_key;
-                    model_request.delivery = &replay_delivery;
-                    model_request.attempt_evidence = &replay_evidence;
-                    const replay_wait_started_ms = io_mod.milliTimestamp();
-                    request_started_ms = replay_wait_started_ms;
-                    stream_result = try streamMainCompletion(deps, arena, model_request);
-                    pushNetworkRecord(deps, job.provider, gateway_model, replay_wait_started_ms, &stream_result);
-                    debug_trace.eventf(
-                        "auth",
-                        "authenticated_request_replayed",
-                        step_ctx,
-                        "attempt={d}",
-                        .{request_recovery.attempt()},
-                    );
-                }
-            }
-            if (streamCompletionPtr(&stream_result)) |completion| {
-                agent.observeUsage(completion.usage);
-                if (deps.record_usage) |record| record(deps.ctx, completion.usage) catch |err| {
-                    debug_trace.logf("agent", "event=usage_not_saved err={s}", .{@errorName(err)});
-                };
-                armCacheWarming(deps, .{
-                    .candidate = .{
-                        .gateway_with_direct_credential = job.provider == .gateway and
-                            job.credential_source != .host_managed and active_api_key.len > 0,
-                        .model = gateway_model,
-                        .root_turn = config.origin == .root,
-                        .prompt_caching = request_data.provider_options.prompt_caching,
-                        .reasoning = request_data.provider_options.reasoning != null,
-                        .model_has_efforts = request_capabilities.reasoning_efforts.len > 0,
-                    },
-                    .provider = deps.agent_stream_provider,
-                    .body = prepared_request_body,
-                    .session_id = lifecycle.scope.session_id,
-                    .api_key = active_api_key,
-                    .credential_source = job.credential_source,
-                    .account_id = job.account_id,
-                    .gateway_team = job.gateway_team,
-                    .started_ms = request_started_ms,
-                });
-                // The completion buffer is step-scoped, so no cross-step
-                // dedupe: each completion reports its serving provider once.
-                // The push_event callback takes ownership of the payload on
-                // every outcome, including error returns, so this scope never
-                // frees `owned` after the call.
-                if (completion.resolved_provider) |provider| {
-                    if (std.heap.c_allocator.dupe(u8, provider)) |owned| {
-                        deps.push_event(deps.ctx, .{ .provider_resolved = owned }) catch |err| {
-                            debug_trace.logf("agent", "provider_resolved event dropped err={s}", .{@errorName(err)});
-                        };
-                    } else |_| {
-                        debug_trace.logf("agent", "provider_resolved event dropped err=OutOfMemory", .{});
-                    }
-                }
-                completion.tool_calls = try normalize_terminal_request_tool_calls(
-                    arena,
-                    deps.tool_registry,
-                    request_unwrap,
-                    completion.tool_calls,
-                );
-                completion.tool_calls = try normalize_subagent_request_tool_calls(
-                    arena,
-                    deps.tool_registry,
-                    request_unwrap,
-                    completion.tool_calls,
-                );
-            }
-            if (recovery_strategy == .reconcile_tool and
-                streamSucceeded(stream_result) and
-                (streamCompletion(stream_result).tool_calls.len > 0 or
-                    stream_ctx.saw_tool_start))
-            {
-                debug_trace.eventf(
-                    "agent",
-                    "uncertain_provider_tool_rejected",
-                    step_ctx,
-                    "tool_call_count={d} tool_choice=none",
-                    .{streamCompletion(stream_result).tool_calls.len},
-                );
-                try persistRecoveryCheckpoint(
-                    deps,
-                    finalization,
-                    job,
-                    within_turn_suffix.items,
-                    stream_ctx.interruption_source_or(""),
-                    gateway_model,
-                    request_recovery.attempt(),
-                    false,
-                    recovery_cause,
-                    .reconcile_tool,
-                    .uncertain,
-                    step_ctx,
-                    .keep,
-                );
-                try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
-                try finishUncertainToolReview(
-                    deps,
-                    &request_recovery,
-                    finalization,
-                    &stream_ctx,
-                    arena,
-                    &finish_trace,
-                    types.ModelFailureDiagnostic.init("UnexpectedToolCallDuringReconciliation"),
-                );
-                return;
-            }
-            const response_completion = streamCompletion(stream_result);
-            const response_failure = streamFailure(stream_result);
-            const has_compactable_context = if (active_compaction_handoff == null)
-                history_messages.items.len > 0 or within_turn_suffix.items.len > 0
-            else
-                compacted_suffix_len < within_turn_suffix.items.len;
-            if (response_failure) |failure| {
-                // A size rejection with images aboard retries with a lower
-                // limit, which leaves out the oldest images instead of
-                // compacting the conversation.
-                if (request_cost_for_attempt) |rejected| if (shouldRetryWithFewerImages(
-                    failure,
-                    request_images_for_attempt,
-                    request_images_last_refused,
-                    attemptReplaySafe(&stream_ctx),
-                    config.cancel_flag.load(.seq_cst),
-                )) {
-                    const limit = loweredRequestByteLimit(rejected.serialized_bytes);
-                    agent.lowerRequestByteLimit(gateway_model, limit);
-                    request_images_last_refused = request_images_for_attempt;
-                    request_size_retries += 1;
-                    debug_trace.eventf("images", "request_size_retry", step_ctx, "model={s} rejected_bytes={d} images_sent={d} limit_bytes={d} retry={d}", .{
-                        gateway_model,
-                        rejected.serialized_bytes,
-                        request_images_for_attempt,
-                        limit,
-                        request_size_retries,
-                    });
-                    _ = summary_accumulator.finishTokenRequestWithoutUsage(false);
-                    stream_result.deinit(arena);
-                    stream_result_set = false;
-                    reset_stream_for_next_attempt = true;
-                    continue;
-                };
-                if (shouldRecoverContextOverflow(
-                    failure,
-                    has_compactable_context,
-                    attemptReplaySafe(&stream_ctx),
-                    context_overflow_recovery == .ready,
-                    config.cancel_flag.load(.seq_cst),
-                )) {
-                    compactor.traceEvent(
-                        step_ctx,
-                        .provider_overflow_recovery,
-                        "model={s} request_bytes={d} estimated_tokens={d}",
-                        .{
-                            gateway_model,
-                            if (request_cost_for_attempt) |cost| cost.serialized_bytes else 0,
-                            if (request_cost_for_attempt) |cost| cost.estimated_input_tokens else 0,
-                        },
-                    );
-                    _ = summary_accumulator.finishTokenRequestWithoutUsage(false);
-                    stream_result.deinit(arena);
-                    stream_result_set = false;
-                    context_overflow_recovery = .pending;
-                    reset_stream_for_next_attempt = true;
-                    skip_next_preflight_refresh = true;
-                    continue;
-                }
-            }
-            const settled_disposition = if (streamSucceeded(stream_result))
-                types.classifyProviderCompletion(response_completion)
-            else
-                types.ProviderCompletionDisposition.completed;
-            if (streamSucceeded(stream_result) and
-                (settled_disposition == .interrupted or
-                    settled_disposition == .provider_failure))
-            {
-                try materializeConfirmedProviderTools(
-                    deps,
-                    &stream_ctx,
-                    arena,
-                    config,
-                    turn_id,
-                    response_completion,
-                    .{ .provider = job.provider, .model = gateway_model },
-                    advertised_dynamic_tool_names,
-                    step_ctx,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                );
-            }
-            const settled_attempts: usize = request_recovery.attempt();
-            if (job.provider == .gateway or
-                response_failure == null or response_failure.?.kind != .unauthorized)
-            {
-                try persistRecoveryCheckpoint(
-                    deps,
-                    finalization,
-                    job,
-                    within_turn_suffix.items,
-                    stream_ctx.interruption_source_or(response_completion.content orelse ""),
-                    gateway_model,
-                    settled_attempts,
-                    false,
-                    recovery_cause,
-                    recovery_strategy,
-                    effectiveRecoveryToolEvidence(
-                        preserved_tool_evidence,
-                        response_completion,
-                        &stream_ctx,
-                    ),
-                    step_ctx,
-                    request_recovery.responseRecord(response_failure == null),
-                );
-            }
-            runtime_assistant_stream.pushTokenProgressUpdate(&stream_ctx, summary_accumulator.reconcileTokenRequest(response_completion.usage, response_completion.delivery_ambiguous)) catch |progress_err| {
-                debug_trace.logf("agent", "token progress publication failed source=gateway_usage err={s}", .{@errorName(progress_err)});
-            };
-            const gateway_wait_finished_ms = io_mod.milliTimestamp();
-            summary_accumulator.addThinkingWait(gateway_wait_started_ms, stream_ctx.first_model_output_at_ms orelse gateway_wait_finished_ms);
-
-            // `assistant_prefill_recovery_used` caps this repair at one resend
-            // per step; it does not go through the recovery module.
-            const prefill_tool_name: ?[]const u8 = if (!assistant_prefill_recovery_used and
-                streamReplaySafe(&stream_ctx))
-                postToolAssistantPrefillRejection(
-                    if (response_failure) |failure| failureHttpStatus(failure.kind) else .ok,
-                    if (response_failure) |failure| failure.detail orelse "" else "",
-                    request_messages,
-                )
-            else
-                null;
-            if (prefill_tool_name) |tool_name| {
-                debug_trace.eventf(
-                    "gateway",
-                    "assistant_prefill_recovery",
-                    step_ctx,
-                    "tool_name={s} attempt={d}",
-                    .{ tool_name, request_recovery.attempt() },
-                );
-                try within_turn_suffix.append(arena, .{
-                    .role = .user,
-                    .content = assistant_prefill_recovery_prompt,
-                });
-                stream_result.deinit(arena);
-                stream_result_set = false;
-                assistant_prefill_recovery_used = true;
-                reset_stream_for_next_attempt = true;
-                continue;
-            }
-
-            if (response_failure) |failure| if (isRetryableModelFailure(failure.kind)) {
-                // 429 and 5xx wait and resend through the recovery module,
-                // which honors the server's Retry-After. Esc during the wait
-                // falls through to the cancel path below.
-                const cause: types.ModelRecoveryCause = if (failure.kind == .rate_limited)
-                    .rate_limited
-                else
-                    .provider_unavailable;
-                const failure_tool_evidence = effectiveRecoveryToolEvidence(
-                    preserved_tool_evidence,
-                    response_completion,
-                    &stream_ctx,
-                );
-                if (!config.cancel_flag.load(.seq_cst)) {
-                    _ = try request_recovery.failed(.{
-                        // Both causes above are transient.
-                        .kind = runtime_request_recovery.failureKind(cause).?,
-                        .retry_after_ms = retryAfterMs(failure.retry_after_seconds),
-                    });
-                    if (try request_recovery.waitForSend() != null) {
-                        preserved_tool_evidence = failure_tool_evidence;
-                        stream_result.deinit(arena);
-                        stream_result_set = false;
-                        recovery_strategy = resend_strategy.select(.possibly_sent, failure_tool_evidence);
-                        recovery_cause = cause;
-                        reset_stream_for_next_attempt = true;
-                        continue;
-                    }
-                }
-            };
-
-            // On a host that can ask, an error that resending alone cannot fix
-            // waits for the user: Enter or a picker choice resends the
-            // request unchanged, and Esc ends the turn through the cancel
-            // path below. Cancelling the out-of-credits picker, or choosing
-            // another model, ends it on the error.
-            if (response_failure) |failure| if (request_recovery.canAskUser() and
-                !config.cancel_flag.load(.seq_cst))
-            {
-                if (needsUserFailureKind(arena, failure, job.credential_source)) |kind| {
-                    // The provider's reason stays visible while fx waits, and
-                    // after Esc, so the user knows what to change. A sign-in
-                    // needs no reason: fx opens it.
-                    if (kind != .sign_in) {
-                        try pushWaitingHttpFailureReason(deps, arena, failure, job, request_capabilities);
-                        http_failure_notice_shown = true;
-                    }
-                    switch (try waitForUser(&request_recovery, deps, kind)) {
-                        .resend => {
-                            stream_result.deinit(arena);
-                            stream_result_set = false;
-                            http_failure_notice_shown = false;
-                            // The resend uses the credential the sign-in stored.
-                            if (kind == .sign_in) credential_reload_pending = true;
-                            recovery_strategy = resend_strategy.select(.definitely_unsent, .none);
-                            reset_stream_for_next_attempt = true;
-                            continue;
-                        },
-                        .switch_model => {
-                            // The prompt goes back to the composer before the
-                            // picker opens, so the picker keeps it as the
-                            // draft and the user can send it again on the new
-                            // model.
-                            restorePromptAfterTerminalFailure(deps, job, config);
-                            try deps.push_event(deps.ctx, .open_model_picker);
-                        },
-                        .cancelled => {},
-                    }
-                }
-            };
-
-            var attempt_completion = response_completion;
-            const response_language_candidate = if (stream_ctx.raw_text.items.len > 0)
-                stream_ctx.raw_text.items
-            else if (attempt_completion.content) |content|
-                content
-            else
-                "";
-            const accepted_partial_assistant = stream_ctx.interruption_source_or(
-                attempt_completion.content orelse "",
-            );
-
-            if (config.cancel_flag.load(.seq_cst)) {
-                runtime_telemetry.traceCancelObserved(step_ctx, false);
-                try request_recovery.cancel();
-                try finishPendingCancelledCalls(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    config,
-                    turn_id,
-                    attempt_completion.tool_calls,
-                    advertised_dynamic_tool_names,
-                );
-                const interruption_source = stream_ctx.interruption_source_or(
-                    attempt_completion.content orelse "",
-                );
-                if (try append_immediate_steering_after_cancel(
-                    deps,
-                    arena,
-                    &within_turn_suffix,
-                    turn_id,
-                    interruption_source,
-                )) {
-                    reset_recovery_after_immediate_steering(
-                        &recovery_strategy,
-                        &recovery_cause,
-                        &preserved_tool_evidence,
-                    );
-                    if (interruption_source.len > 0) {
-                        try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-                    }
-                    continue :agent_steps_loop;
-                }
-                try persistCancelledTurn(deps, finalization, job, interruption_source, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                finish_trace.finish("interrupted");
-                return;
-            }
-
-            const attempt_disposition = settled_disposition;
-            if (streamSucceeded(stream_result) and
-                attempt_disposition == .completed)
-            {
-                const candidate_language = response_language.evidence(response_language_candidate);
-                const language_decision = response_language.decide(.{
-                    .expected = response_language_expectation,
-                    .candidate = candidate_language,
-                    .correction_attempted = response_language_correction_attempted,
-                    .has_tool_calls = attempt_completion.tool_calls.len > 0 or
-                        stream_ctx.saw_tool_start,
-                });
-                switch (language_decision) {
-                    .accept, .undecidable => try stream_ctx.accept_staged_response_language(),
-                    .accept_without_prose => {
-                        try discardCompletionProse(arena, deps.agent_stream_provider, .{
-                            .provider = job.provider,
-                            .model = gateway_model,
-                        }, &stream_result.completed);
-                        attempt_completion = stream_result.completed.completion;
-                        debug_trace.eventf(
-                            "agent",
-                            "response_language_mismatch",
-                            step_ctx,
-                            "expected={s} observed={s} model={s} attempt={d} retry=false tool_calls=true prose_discarded=true",
-                            .{
-                                @tagName(response_language_expectation.?),
-                                @tagName(candidate_language.script.?),
-                                gateway_model,
-                                request_recovery.attempt(),
-                            },
-                        );
-                        stream_ctx.drop_staged_response_language_candidate();
-                    },
-                    .retry_once, .fail_without_commit => {
-                        const observed = candidate_language.script.?;
-                        // `retry_once` is the cap: one correction per turn,
-                        // outside the recovery module.
-                        const can_retry = language_decision == .retry_once;
-                        debug_trace.eventf(
-                            "agent",
-                            "response_language_mismatch",
-                            step_ctx,
-                            "expected={s} observed={s} model={s} attempt={d} retry={s}",
-                            .{
-                                @tagName(response_language_expectation.?),
-                                @tagName(observed),
-                                gateway_model,
-                                request_recovery.attempt(),
-                                if (can_retry) "true" else "false",
-                            },
-                        );
-                        if (can_retry) {
-                            if (deps.report_usage) |report_fn| {
-                                if (attempt_completion.usage.input_tokens != null or
-                                    attempt_completion.usage.output_tokens != null)
-                                {
-                                    report_fn(deps.ctx, attempt_completion.usage);
-                                }
-                            }
-                            stream_ctx.drop_staged_response_language_candidate();
-                            stream_result.deinit(arena);
-                            stream_result_set = false;
-                            response_language_correction_attempted = true;
-                            reset_stream_for_next_attempt = true;
-                            continue;
-                        }
-                        stream_ctx.drop_staged_response_language_candidate();
-                        try deps.push_system_notice(deps.ctx, response_language_failure_notice);
-                        finish_trace.finish("response_language_mismatch");
-                        return error.ResponseLanguageMismatch;
-                    },
-                }
-            }
-
-            try runtime_assistant_stream.flushAssistantStream(&stream_ctx);
-
-            const partial_assistant = if (attempt_disposition == .completed)
-                stream_ctx.accepted_source_or(attempt_completion.content orelse "")
-            else
-                accepted_partial_assistant;
-            if (stop_state.retained_candidate != null) {
-                try copyLatestStopPartial(arena, stop_state, partial_assistant);
-            }
-
-            var attempt_failure_diagnostic: ?types.ModelFailureDiagnostic = null;
-            if (streamSucceeded(stream_result) and
-                (attempt_disposition == .interrupted or
-                    attempt_disposition == .provider_failure))
-            {
-                // A response cut short or ended by a provider error waits and
-                // resends through the recovery module. Content-filter and
-                // non-retryable endings keep their terminal path below.
-                const finish_reason = attempt_completion.finish_reason;
-                const failure_cause = attempt_completion.provider_failure_cause;
-                const content_filtered = attempt_disposition == .provider_failure and
-                    finish_reason.? == .content_filter;
-                const cause: types.ModelRecoveryCause = if (failure_cause == .gateway_stream_timeout)
-                    .provider_stream_timeout
-                else if (failure_cause == .rate_limited)
-                    .rate_limited
-                else if (attempt_disposition == .interrupted)
-                    .response_interrupted
-                else
-                    .provider_unavailable;
-                const diagnostic = try providerCompletionDiagnostic(
-                    arena,
-                    attempt_completion,
-                    if (content_filtered) "content_filter" else types.ModelFailureDiagnostic.defaultTextForCause(cause),
-                );
-                attempt_failure_diagnostic = diagnostic;
-                // A content filter waits for the user on a host that can ask,
-                // and ends the turn elsewhere, as other non-retryable endings do.
-                const failure_kind: ?runtime_request_recovery.Failure.Kind = if (content_filtered)
-                    (if (request_recovery.canAskUser()) .content_filter else null)
-                else if (failure_cause == .non_retryable)
-                    null
-                else
-                    runtime_request_recovery.failureKind(cause);
-                const retryable = failure_kind != null and !config.cancel_flag.load(.seq_cst);
-                const retries = retryable;
-                if (attempt_disposition == .provider_failure or
-                    failure_cause == .gateway_stream_timeout)
-                {
-                    traceRouteFailure(
-                        step_ctx,
-                        job.model,
-                        gateway_model,
-                        request_recovery.attempt(),
-                        attempt_completion,
-                        &stream_ctx,
-                        retries,
-                    );
-                }
-                if (retries) {
-                    const failure_tool_evidence = effectiveRecoveryToolEvidence(
-                        preserved_tool_evidence,
-                        attempt_completion,
-                        &stream_ctx,
-                    );
-                    _ = try request_recovery.failed(.{ .kind = failure_kind.? });
-                    if (try request_recovery.waitForSend() != null) {
-                        preserved_tool_evidence = failure_tool_evidence;
-                        recovery_strategy = resend_strategy.select(.possibly_sent, failure_tool_evidence);
-                        recovery_cause = cause;
-                        if (recovery_strategy == .regenerate_tool) {
-                            recovery_has_unexecuted_tool_start = true;
-                        }
-                        reset_stream_for_next_attempt = true;
-                        continue;
-                    }
-                    runtime_telemetry.traceCancelObserved(step_ctx, false);
-                    try request_recovery.cancel();
-                    try finishPendingCancelledCalls(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        arena,
-                        config,
-                        turn_id,
-                        attempt_completion.tool_calls,
-                        advertised_dynamic_tool_names,
-                    );
-                    if (try append_immediate_steering_after_cancel(
-                        deps,
-                        arena,
-                        &within_turn_suffix,
-                        turn_id,
-                        partial_assistant,
-                    )) {
-                        reset_recovery_after_immediate_steering(
-                            &recovery_strategy,
-                            &recovery_cause,
-                            &preserved_tool_evidence,
-                        );
-                        if (partial_assistant.len > 0) {
-                            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-                        }
-                        continue :agent_steps_loop;
-                    }
-                    try persistCancelledTurn(deps, finalization, job, partial_assistant, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                    finish_trace.finish("interrupted");
-                    return;
-                }
-            }
-            if (streamSucceeded(stream_result) and attempt_disposition == .provider_failure) {
-                const finish_reason = attempt_completion.finish_reason.?;
-                const diagnostic = attempt_failure_diagnostic orelse
-                    try providerCompletionDiagnostic(arena, attempt_completion, finish_reason.label());
-                const replay_safe = providerFailureReplaySafe(attempt_completion, &stream_ctx);
-                debug_trace.eventf("agent", "provider_completion_failed", step_ctx, "finish_reason={s} content_bytes={d} tool_call_count={d}", .{
-                    finish_reason.label(),
-                    completionContentBytes(attempt_completion),
-                    attempt_completion.tool_calls.len,
-                });
-                if (attempt_completion.provider_failure_cause == .non_retryable) {
-                    try deps.push_system_notice(deps.ctx, diagnostic.view());
-                    restorePromptAfterTerminalFailure(deps, job, config);
-                    const failed_assistant_source = stream_ctx.interruption_source_or("");
-                    if (stop_state.retained_candidate == null and
-                        std.mem.trim(u8, failed_assistant_source, " \t\r\n").len > 0)
-                    {
-                        try runtime_interruption.persistFailedPartialTurnOnce(
-                            deps,
-                            finalization,
-                            job,
-                            failed_assistant_source,
-                            &interrupted_persisted,
-                            step_ctx,
-                            within_turn_suffix.items,
-                            &stop_state.terminal_materializing,
-                        );
-                    }
-                } else if (finish_reason == .provider_error) {
-                    if (replay_safe) {
-                        try pushTerminalProviderFailureStatus(
-                            &request_recovery,
-                            attempt_completion,
-                            diagnostic,
-                        );
-                    } else {
-                        try pushUnsafeNoRetryStatus(
-                            &request_recovery,
-                            unsafeNoRetryReason(attempt_completion, &stream_ctx),
-                            diagnostic,
-                        );
-                    }
-                    restorePromptAfterTerminalFailure(deps, job, config);
-                }
-
-                if (finish_reason == .content_filter) {
-                    try pushTerminalProviderFailureStatus(
-                        &request_recovery,
-                        attempt_completion,
-                        diagnostic,
-                    );
-                }
-                finish_trace.finish(if (finish_reason == .provider_error) "provider_error" else "content_filter");
-                return error.ModelError;
-            }
-
-            // Only a complete response finishes the request; the terminal
-            // outcomes after the loop keep fx's handling.
-            if (streamSucceeded(stream_result) and
-                (settled_disposition == .completed or settled_disposition == .length_limited))
-            {
-                try request_recovery.succeeded();
-            }
-            successful_gateway_model = gateway_model;
-            successful_request_cost = request_cost_for_attempt;
-            successful_vision_route = vision_route;
-            successful_vision_mode = vision_mode;
-            successful_recovery_strategy = recovery_strategy;
-            retainCompletedResultInTurnArena(&stream_result);
-            if (vision_mode != .required) configured_first_tool_choice_pending = false;
-            break;
-        }
-        defer if (stream_result_set) stream_result.deinit(arena);
-
-        var completion = streamCompletion(stream_result);
-        const provider_replay: ?types.ProviderReplay = if (completion.provider_state_json) |parts| replay: {
-            // Later requests borrow these turn-arena bytes after response cleanup.
-            stream_result.completed.completion.provider_state_json = null;
-            break :replay .{ .source = .{ .provider = job.provider, .model = gateway_model }, .parts_json = parts };
-        } else null;
-        if (successful_request_cost) |request_cost| {
-            if (completion.usage.input_tokens) |exact_input_tokens| {
-                if (trace_count_after_compaction) compactor.traceLog(false, "request after compaction exact_input_tokens={d} estimated_tokens={d}", .{ exact_input_tokens, request_cost.estimated_input_tokens });
-                trace_count_after_compaction = false;
-                agent.storeRequestTokenCalibration(successful_gateway_model, .{
-                    .request = request_cost,
-                    .exact_input_tokens = @intCast(@min(
-                        exact_input_tokens,
-                        std.math.maxInt(usize),
-                    )),
-                });
-            }
-        }
-        const tool_admission = types.authoritativeToolAdmission(completion);
-        const filtered_provider_calls: FilteredProviderCalls = if (tool_admission == .admitted) try filterMaterializedProviderCalls(
+        switch (try sendRequest(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
             arena,
-            within_turn_suffix.items,
-            completion.tool_calls,
-        ) else .{ .calls = completion.tool_calls, .removed = 0 };
-        completion.tool_calls = filtered_provider_calls.calls;
-        if (filtered_provider_calls.removed > 0) {
-            debug_trace.eventf(
-                "agent",
-                "provider_tool_recovery_duplicate_suppressed",
-                step_ctx,
-                "tool_call_count={d}",
-                .{filtered_provider_calls.removed},
-            );
-            if (completion.tool_calls.len == 0 and
-                completion.finish_reason == .tool_calls)
-            {
-                const has_novel_content = std.mem.trim(
-                    u8,
-                    stream_ctx.raw_text.items,
-                    " \t\r\n",
-                ).len > 0;
-                if (!has_novel_content) {
-                    try stream_ctx.start_response();
-                    recovery_strategy = null;
-                    recovery_cause = .network_interrupted;
-                    preserved_tool_evidence = .none;
-                    continue;
-                }
-                completion.finish_reason = .stop;
-            }
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+        )) {
+            .proceed => {},
+            .next_step => continue :agent_steps_loop,
+            .finish_turn => return,
         }
-        const current_partial_assistant = if (stream_ctx.raw_text.items.len > 0)
-            stream_ctx.raw_text.items
-        else if (completion.content) |content|
-            content
-        else
-            "";
-        const partial_assistant = current_partial_assistant;
-
-        if (streamFailure(stream_result)) |failure| {
-            // Every exit below returns normally, so the request reports its
-            // end here rather than through the step's errdefer.
-            request_recovery.endWithError();
-            if (!http_failure_notice_shown) {
-                const http_detail = try httpFailureDetail(arena, failure, job, request_capabilities);
-                try deps.push_http_error(deps.ctx, failureHttpStatus(failure.kind), http_detail, job.credential_source);
-            }
-            if (stop_state.retained_candidate != null) {
-                stop_state.terminal_materializing = true;
-                const assistant_text = try runtime_finalization.stopTerminalText(
-                    arena,
-                    stop_state.retained_candidate,
-                    stop_state.latest_partial,
-                );
-                try finishCommonAssistantTerminal(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    assistant_text,
-                    .failed,
-                    null,
-                    &finish_trace,
-                    "http_error",
-                    null,
-                );
-                return;
-            }
-            if (std.mem.trim(u8, partial_assistant, " \t\r\n").len > 0) {
-                stop_state.terminal_materializing = true;
-                try finishCommonAssistantTerminal(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    .{ .history = partial_assistant },
-                    .failed,
-                    null,
-                    &finish_trace,
-                    "http_error",
-                    null,
-                );
-                return;
-            }
-            if (try runtime_finalization.finishExecutionOnlyFailureIfNeeded(
-                deps,
-                finalization,
-                arena,
-                job,
-                within_turn_suffix.items,
-                &summary_accumulator,
-                &finish_trace,
-                &stop_state.terminal_materializing,
-                "http_error",
-            )) return;
-            try finalization.finish(.failed, null, null);
-            finish_trace.finish("http_error");
-            return;
-        }
-
-        const disposition = types.classifyProviderCompletion(completion);
-        switch (disposition) {
-            .completed, .length_limited => {},
-            .interrupted => {
-                try pushTerminalAutoRetryStatusIfNeeded(
-                    &request_recovery,
-                    successful_recovery_strategy != null,
-                    types.ModelFailureDiagnostic.init("StreamInterrupted"),
-                );
-                debug_trace.eventf("agent", "provider_finish_missing", step_ctx, "content_bytes={d} tool_call_count={d}", .{
-                    if (completion.content) |content| content.len else 0,
-                    completion.tool_calls.len,
-                });
-                finish_trace.finish("stream_interrupted");
-                return error.StreamInterrupted;
-            },
-            .provider_failure => {
-                const finish_reason = completion.finish_reason.?;
-                debug_trace.eventf("agent", "provider_completion_failed", step_ctx, "finish_reason={s} content_bytes={d} tool_call_count={d}", .{
-                    finish_reason.label(),
-                    if (completion.content) |content| content.len else 0,
-                    completion.tool_calls.len,
-                });
-                finish_trace.finish(if (finish_reason == .provider_error) "provider_error" else "content_filter");
-                return error.ModelError;
-            },
-            .invalid_completion => {
-                try pushTerminalAutoRetryStatusIfNeeded(
-                    &request_recovery,
-                    successful_recovery_strategy != null,
-                    types.ModelFailureDiagnostic.init("InvalidProviderCompletion"),
-                );
-                const finish_reason = completion.finish_reason.?;
-                if (completion.tool_calls.len > 0) {
-                    debug_trace.eventf("agent", "provider_tool_calls_rejected", step_ctx, "finish_reason={s} tool_call_count={d}", .{
-                        finish_reason.label(),
-                        completion.tool_calls.len,
-                    });
-                } else {
-                    debug_trace.eventf("agent", "provider_tool_finish_missing_calls", step_ctx, "finish_reason={s}", .{finish_reason.label()});
-                }
-                finish_trace.finish("invalid_tool_finish");
-                return error.ModelError;
-            },
-        }
-        if (successful_vision_mode == .required and completion.tool_calls.len == 0) {
-            try pushTerminalAutoRetryStatusIfNeeded(
-                &request_recovery,
-                successful_recovery_strategy != null,
-                types.ModelFailureDiagnostic.init("RequiredVisionToolCallMissing"),
-            );
-            debug_trace.eventf(
-                "agent",
-                "required_vision_call_missing",
-                step_ctx,
-                "pending_images={d}",
-                .{pending_image_ids.len},
-            );
-            finish_trace.finish("required_vision_call_missing");
-            return error.RequiredVisionToolCallMissing;
-        }
-        if (recovery_has_unexecuted_tool_start) {
-            try stream_ctx.provisional_statuses.finishUnmatchedRecoveryStarts(
-                deps,
-                stream_ctx.alloc,
-                arena,
-                turn_id,
-                completion.tool_calls,
-            );
-            recovery_has_unexecuted_tool_start = false;
-        }
-        const finish_reason = completion.finish_reason.?;
-        recovery_strategy = null;
-        recovery_cause = .network_interrupted;
-        preserved_tool_evidence = .none;
-
-        if (deps.report_usage) |report_fn| {
-            if (completion.usage.input_tokens != null or completion.usage.output_tokens != null) {
-                report_fn(deps.ctx, completion.usage);
-            }
-        }
-
-        if (disposition == .completed and completion.tool_calls.len > 0) {
-            switch (tool_admission) {
-                .admitted => reportProviderExecutedUsage(deps, completion.tool_calls),
-                .reject_duplicate_identity => {
-                    try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure=duplicate", .{});
-                    finish_trace.finish("duplicate_tool_identity");
-                    return error.MalformedAuthoritativeToolIdentity;
-                },
-                .reject_malformed_identity => |failure| {
-                    try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=fx_local", .{@tagName(failure)});
-                    finish_trace.finish("malformed_tool_identity");
-                    return error.MalformedAuthoritativeToolIdentity;
-                },
-                .reject_unstorable_identity => |failure| {
-                    try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "field={s} failure={s}", .{ @tagName(failure.field), @tagName(failure.reason) });
-                    finish_trace.finish("unstorable_tool_identity");
-                    return error.MalformedAuthoritativeToolIdentity;
-                },
-                .reject_malformed_provider_result => |failure| {
-                    try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-                    debug_trace.eventf("agent", "authoritative_tool_admission_rejected", step_ctx, "failure={s} provenance=provider_executed", .{@tagName(failure)});
-                    finish_trace.finish("malformed_provider_result");
-                    return error.MalformedProviderResultIdentity;
-                },
-                .reject_malformed_provider_arguments => {
-                    try stream_ctx.provisional_statuses.finishMalformedProviderToolArguments(
-                        deps,
-                        arena,
-                        turn_id,
-                        completion.tool_calls,
-                    );
-                    debug_trace.eventf(
-                        "agent",
-                        "provider_tool_arguments_rejected",
-                        step_ctx,
-                        "failure=malformed_json provenance=provider_executed",
-                        .{},
-                    );
-                    finish_trace.finish("malformed_provider_tool_arguments");
-                    return error.MalformedProviderToolArguments;
-                },
-            }
-        }
-        if (disposition == .completed) try stream_ctx.start_response();
-        var step_has_visible_tool_calls = false;
-        for (completion.tool_calls) |call| {
-            if (runtime_tool_presentation.activityKindForCall(arena, deps.tool_registry, call) == .ask) continue;
-            step_has_visible_tool_calls = true;
-            break;
-        }
-        const step_has_visible_text =
-            stream_ctx.saw_visible_text or
-            (completion.content != null and
-                std.mem.trim(u8, completion.content.?, " \t\r\n").len > 0);
-        const presentation_group_transition =
-            runtime_tool_presentation.transitionPresentationGroup(
-                active_presentation_group_id,
-                stream_ctx.provisional_statuses.presentation_group_id,
-                turn_id,
-                step_ctx.step_id,
-                .{
-                    .has_visible_tool_calls = step_has_visible_tool_calls,
-                    .has_visible_text = step_has_visible_text,
-                    .saw_tool_start = stream_ctx.saw_tool_start,
-                    .saw_visible_text_after_tool_start = stream_ctx.saw_visible_text_after_tool_start,
-                },
-            );
-        stream_ctx.provisional_statuses.presentation_group_id =
-            presentation_group_transition.tool_group_id;
-        active_presentation_group_id =
-            presentation_group_transition.active_group_id;
-        debug_trace.eventf(
-            "agent",
-            "tool_presentation_group",
-            step_ctx,
-            "anchor_step_id={d} visible_tool_calls={s} saw_tool_start={s} visible_text={s} saw_visible_text_after_tool_start={s}",
-            .{
-                if (active_presentation_group_id) |group| group.anchor_step_id else 0,
-                if (step_has_visible_tool_calls) "true" else "false",
-                if (stream_ctx.saw_tool_start) "true" else "false",
-                if (step_has_visible_text) "true" else "false",
-                if (stream_ctx.saw_visible_text_after_tool_start) "true" else "false",
-            },
-        );
-
-        debug_trace.logf(
-            "agent",
-            "step completion step={d} content_bytes={d} tool_calls={d} finish_reason={s}",
-            .{
-                step + 1,
-                if (completion.content) |content| content.len else 0,
-                completion.tool_calls.len,
-                finish_reason.label(),
-            },
-        );
-        debug_trace.eventf(
-            "agent",
-            "assistant_completion",
-            step_ctx,
-            "content_bytes={d} tool_call_count={d} finish_reason={s} provider_finish_reason={s}",
-            .{
-                if (completion.content) |content| content.len else 0,
-                completion.tool_calls.len,
-                finish_reason.label(),
-                completion.finish_reason_raw.slice(),
-            },
-        );
-        try runtime_telemetry.traceReturnedToolCalls(arena, step_ctx, completion.tool_calls);
-        // A reply the provider cut short before any text, such as reasoning
-        // that never reached an answer followed at most by tool calls cut off
-        // mid-arguments, is dropped and asked once more when the resend can
-        // differ: with fx's limit when the request named none and the
-        // provider takes one, since the provider's own default ran out, and at
-        // `low` effort when that reasons less. A resend's own reply, visible
-        // text, tool calls the provider already ran, and a resend that would
-        // repeat the request end the turn as before.
-        const may_resend = disposition == .length_limited and
-            resend_effort == null and
-            std.mem.trim(u8, partial_assistant, " \t\r\n").len == 0 and
-            !hasProviderExecutedCall(completion.tool_calls) and
-            agent_steps.allowsStep(config.agent_step_limit, step + 1);
-        const raised_limit: ?u32 = if (may_resend and
-            length_retry_output_tokens == null and
-            model_capabilities.requestOutputTokens(request_capabilities) == null)
-            model_capabilities.emptyLengthRetryOutputTokens(request_capabilities)
-        else
-            null;
-        const lowered_effort = if (may_resend)
-            model_capabilities.lengthResendEffort(request_capabilities, step_effort)
-        else
-            null;
-        if (raised_limit != null or lowered_effort != null) {
-            if (raised_limit) |limit| length_retry_output_tokens = limit;
-            const effort = lowered_effort orelse step_effort;
-            length_resend_effort = effort;
-            try stream_ctx.provisional_statuses.finishRejectedCompletions(deps, arena, turn_id, completion.tool_calls, advertised_dynamic_tool_names);
-            debug_trace.eventf("agent", "length_limited_resend", step_ctx, "dropped_tool_calls={d} max_output_tokens={any} effort={s}", .{
-                completion.tool_calls.len,
-                raised_limit,
-                effort.label(),
-            });
-            try deps.push_text(deps.ctx, .{ .operational = lengthResendNotice(raised_limit != null, lowered_effort != null) });
-            try deps.push_text(deps.ctx, .{ .operational = "\n" });
-            continue;
-        }
-        try runtime_assistant_stream.emitProviderLengthNotice(deps, arena, disposition);
-        const terminal_provider_completion = isTerminalProviderExecutedCompletion(completion);
-        const final_provider_replay = if (terminal_provider_completion or filtered_provider_calls.removed > 0)
-            try deps.agent_stream_provider.projectReplay(arena, provider_replay, &.{}, true, !terminal_provider_completion)
-        else
-            provider_replay;
-
-        if (disposition == .length_limited and completion.tool_calls.len > 0) {
-            const assistant_text = try runtime_assistant_stream.finishLengthLimitedToolCallCompletion(deps, arena, completion, stream_ctx.raw_text.items.len);
-            debug_trace.eventf("agent", "provider_completion_blocked", step_ctx, "finish_reason={s} tool_calls={d}", .{
-                finish_reason.label(),
-                completion.tool_calls.len,
-            });
-            if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
-                try append_pending_steering_after_assistant(deps, arena, &within_turn_suffix, turn_id, assistant_text, provider_replay, .finalizing))
-            {
-                try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-                continue :agent_steps_loop;
-            }
-            if (stop_state.retained_candidate != null) {
-                const persisted_text = try runtime_finalization.stopTerminalText(
-                    arena,
-                    stop_state.retained_candidate,
-                    assistant_text,
-                );
-                stop_state.terminal_materializing = true;
-                try finishCommonAssistantTerminal(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    persisted_text,
-                    .failed,
-                    .length_limited,
-                    &finish_trace,
-                    "provider_length",
-                    null,
-                );
-                return;
-            }
-            const finish_execution = try runtime_execution_memory.buildExecutionMemory(arena, within_turn_suffix.items);
-            const completed_summary = summary_accumulator.finish();
-            var turn: HistoryTurn = .{ .assistant = .{
-                .user = .{ .text = job.prompt, .images = job.images, .work_id = job.work_id, .author = job.author },
-                .assistant = @constCast(assistant_text),
-                .execution = try finalization.persistedExecution(arena, finish_execution),
-            } };
-            types.setHistoryTurnSummary(&turn, completed_summary);
-            try deps.propagate_history_turn(deps.ctx, turn);
-            try finalization.finish(.failed, .length_limited, .{
-                .turn = try types.dupeHistoryTurn(std.heap.c_allocator, turn),
-                .summary = completed_summary,
-            });
-            finish_trace.finish("provider_length");
-            return;
-        }
-
-        if (completion.tool_calls.len == 0) {
-            const has_content =
-                std.mem.trim(u8, partial_assistant, " \t\r\n").len > 0;
-            const empty_other = finish_reason == .other and !has_content;
-            if (!empty_other) empty_reply_nudged = false;
-            const needs_continuation =
-                disposition == .completed and
-                !empty_other and
-                !continuation_injected and
-                silent_tool_steps >= 2 and
-                !has_content;
-
-            if (needs_continuation) {
-                continuation_injected = true;
-                const continuation_prompt = "Summarize what you just did.";
-                debug_trace.logf("agent", "injecting continuation after {d} silent tool steps omitted_assistant_bytes={d} preserved_provider_state={s}", .{
-                    silent_tool_steps,
-                    if (completion.content) |content| content.len else 0,
-                    if (completion.provider_state_json != null) "true" else "false",
-                });
-                try appendContinuationPrompt(arena, &within_turn_suffix, completion.content, provider_replay, continuation_prompt);
-                continue;
-            }
-
-            const empty_final: []const u8 = if (disposition == .length_limited) empty_length_limited_reply else "Done.";
-            // A stalled reply keeps no stand-in text, so steering or a subagent's
-            // report that continues the turn below never saves "Done." for it
-            // (`tests/e2e/gateway-stream-lifecycle.test.ts` "an empty reply that
-            // stops for another reason gives way to a subagent's report, with no
-            // Done.").
-            const raw_final = if (has_content) partial_assistant else if (empty_other) "" else empty_final;
-            const final_text = try runtime_assistant_stream.normalizeAssistantTextForDisplay(arena, raw_final);
-            const rendered = if (final_text.len > 0) final_text else empty_final;
-            const history_text = try arena.dupe(u8, raw_final);
-            const history_replay = if (has_content) final_provider_replay else try deps.agent_stream_provider.projectReplay(arena, final_provider_replay, &.{}, false, true);
-
-            if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
-                try append_pending_steering_after_assistant(deps, arena, &within_turn_suffix, turn_id, history_text, history_replay, if (!lifecycle.view.hasStop() or stop_state.dispatched) .finalizing else .model))
-            {
-                try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-                continue;
-            }
-
-            if (empty_other) {
-                const provider_reason = completion.finish_reason_raw.slice();
-                // One nudge per stall, and never past the step limit
-                // (`tests/tla/agent_runtime/EmptyReply.tla` NoDoubleNudge, StepsBounded).
-                const nudge = !empty_reply_nudged and agent_steps.allowsStep(config.agent_step_limit, step + 1);
-                debug_trace.eventf("agent", if (nudge) "empty_reply_nudge" else "empty_reply_failed", step_ctx, "provider_finish_reason={s} after_nudge={s}", .{
-                    provider_reason,
-                    if (empty_reply_nudged) "true" else "false",
-                });
-                if (nudge) {
-                    empty_reply_nudged = true;
-                    try deps.push_text(deps.ctx, .{ .operational = try emptyReplyNotice(arena, provider_reason, empty_reply_asking) });
-                    try deps.push_text(deps.ctx, .{ .operational = "\n" });
-                    try appendContinuationPrompt(arena, &within_turn_suffix, completion.content, provider_replay, empty_reply_nudge_prompt);
-                    continue;
-                }
-                // A second empty reply in a row, or one with no step left:
-                // the turn failed, and the notice says why instead of "Done."
-                // (`tests/tla/agent_runtime/EmptyReply.tla` NoPlaceholder).
-                try finishFailedTurnWithNotice(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    stop_state,
-                    &finish_trace,
-                    try emptyReplyNotice(arena, provider_reason, empty_reply_follow_up),
-                    "empty_reply",
-                );
-                return;
-            }
-
-            if (!lifecycle.view.hasStop() or stop_state.dispatched) {
-                if (!has_content) {
-                    try deps.push_text(deps.ctx, .{ .operational = rendered });
-                }
-                try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
-                const persisted_text = try runtime_finalization.stopTerminalText(
-                    arena,
-                    stop_state.retained_candidate,
-                    history_text,
-                );
-                stop_state.terminal_materializing =
-                    stop_state.retained_candidate != null;
-                if (has_content and disposition == .completed) try persistFinalReplyCheckpoint(
-                    deps,
-                    finalization,
-                    job,
-                    within_turn_suffix.items,
-                    persisted_text.history,
-                    gateway_model,
-                    request_recovery.attempt(),
-                    recovery_cause,
-                    step_ctx,
-                );
-                try finishCommonAssistantTerminal(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    persisted_text,
-                    .completed,
-                    if (disposition == .length_limited)
-                        .length_limited
-                    else
-                        null,
-                    &finish_trace,
-                    "assistant",
-                    .{ .role = .assistant, .content = history_text, .provider_replay = history_replay },
-                );
-                return;
-            }
-
-            try within_turn_suffix.append(arena, .{
-                .role = .assistant,
-                .content = history_text,
-                .provider_replay = history_replay,
-                .standalone_response = true,
-            });
-            stop_state.retained_candidate = history_text;
-            stop_state.latest_partial = null;
-            if (!has_content) {
-                try deps.push_text(deps.ctx, .{ .operational = rendered });
-            }
-            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
-            var stop_outcome = runtime_lifecycle.dispatchStopCheckpoint(
-                lifecycle,
-                config.cancel_flag,
-                .{
-                    .turn_id = turn_id,
-                    .step_index = current_step_index,
-                    .assistant_text = rendered,
-                    .provider_disposition = disposition,
-                    .can_continue = agent_steps.allowsStep(config.agent_step_limit, step + 1),
-                },
-            ) catch |err| switch (err) {
-                error.Cancelled => {
-                    if (try append_immediate_steering_after_cancel(
-                        deps,
-                        arena,
-                        &within_turn_suffix,
-                        turn_id,
-                        "",
-                    )) {
-                        stop_state.retained_candidate = null;
-                        stop_state.latest_partial = null;
-                        continue :agent_steps_loop;
-                    }
-                    runtime_telemetry.traceCancelObserved(step_ctx, false);
-                    try runtime_interruption.persistInterruptedTurnOnce(
-                        deps,
-                        finalization,
-                        job,
-                        null,
-                        null,
-                        completed_tool_names.items,
-                        &interrupted_persisted,
-                        step_ctx,
-                        within_turn_suffix.items,
-                        stop_state.retained_candidate,
-                        &stop_state.terminal_materializing,
-                    );
-                    finish_trace.finish("interrupted");
-                    return;
-                },
-            };
-            defer stop_outcome.deinit(lifecycle.outcome_allocator);
-
-            stop_state.dispatched = true;
-            switch (stop_outcome) {
-                .allow => {
-                    if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
-                        try continue_steering_after_stop(deps, arena, &within_turn_suffix, turn_id, stop_state))
-                        continue :agent_steps_loop;
-                    stop_state.terminal_materializing = true;
-                    try finishCommonAssistantTerminal(
-                        deps,
-                        finalization,
-                        arena,
-                        job,
-                        within_turn_suffix.items,
-                        &summary_accumulator,
-                        .{ .history = "", .presentation = history_text },
-                        .completed,
-                        if (disposition == .length_limited)
-                            .length_limited
-                        else
-                            null,
-                        &finish_trace,
-                        "assistant",
-                        null,
-                    );
-                    return;
-                },
-                .continue_once => |context| {
-                    const synthetic = try hooks.prompt.buildContinuationMessage(
-                        arena,
-                        context,
-                    );
-                    try within_turn_suffix.append(arena, .{
-                        .role = .user,
-                        .content = synthetic,
-                    });
-                    continue;
-                },
-            }
-        }
-
-        const prepared_tool_calls = try arena.alloc(
-            PreparedToolCall,
-            completion.tool_calls.len,
-        );
-        for (completion.tool_calls, 0..) |tool_call, tool_call_index| {
-            if (successful_vision_mode == .required and
-                !std.mem.eql(u8, tool_call.name, "vision"))
-            {
-                const owned_call = try runtime_lifecycle.dupeBlockedToolCall(arena, tool_call);
-                errdefer types.freeToolCall(arena, owned_call);
-                prepared_tool_calls[tool_call_index] = .{ .blocked = .{
-                    .call = owned_call,
-                    .model_output = try tool_result_errors.toolExecutionFailureJson(
-                        arena,
-                        .{
-                            .tool_name = tool_call.name,
-                            .message = "Only Vision can be called while attached images are pending.",
-                            .suggestion = "Call Vision for the pending images before using other tools.",
-                        },
-                    ),
-                    .kind = .required_vision,
-                } };
-                continue;
-            }
-            if (std.mem.eql(u8, tool_call.name, "vision") and
-                successful_vision_mode == .unavailable)
-            {
-                const owned_call = try runtime_lifecycle.dupeBlockedToolCall(arena, tool_call);
-                errdefer types.freeToolCall(arena, owned_call);
-                prepared_tool_calls[tool_call_index] = .{ .blocked = .{
-                    .call = owned_call,
-                    .model_output = try tool_result_errors.toolExecutionFailureJson(
-                        arena,
-                        .{
-                            .tool_name = "vision",
-                            .message = runtime_vision_contracts.native_route_unavailable_message,
-                            .suggestion = if (request_capabilities.image_input_support == .native or
-                                (request_capabilities.image_input_support == .unknown and job.provider != .gateway))
-                                "Continue using the model's native image input without Vision."
-                            else
-                                "Continue without Vision.",
-                        },
-                    ),
-                    .kind = .route_unavailable,
-                } };
-                continue;
-            }
-            prepared_tool_calls[tool_call_index] = runtime_lifecycle.prepareToolCallForLifecycle(
-                arena,
-                lifecycle,
-                config.cancel_flag,
-                turn_id,
-                current_step_index,
-                tool_call,
-            ) catch |err| {
-                if (err == error.Cancelled and config.cancel_flag.load(.seq_cst)) {
-                    runtime_telemetry.traceCancelObserved(step_ctx, true);
-                    try finishPreparedCallsOnCancellation(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        arena,
-                        config,
-                        turn_id,
-                        prepared_tool_calls[0..tool_call_index],
-                        &.{},
-                        advertised_dynamic_tool_names,
-                    );
-                    try finishPendingCancelledCalls(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        arena,
-                        config,
-                        turn_id,
-                        completion.tool_calls[tool_call_index..],
-                        advertised_dynamic_tool_names,
-                    );
-                    try runtime_interruption.persistInterruptedTurnOnce(
-                        deps,
-                        finalization,
-                        job,
-                        partial_assistant,
-                        tool_call,
-                        completed_tool_names.items,
-                        &interrupted_persisted,
-                        step_ctx,
-                        within_turn_suffix.items,
-                        stop_state.retained_candidate,
-                        &stop_state.terminal_materializing,
-                    );
-                    finish_trace.finish("interrupted");
-                    return;
-                }
-                return err;
-            };
-        }
-        const effective_tool_calls = try arena.alloc(
-            ToolCall,
-            prepared_tool_calls.len,
-        );
-        const saved_output_sources: runtime_tool_presentation.TurnSavedOutputSources = .{
-            .registry = deps.tool_registry,
-            .workspace_root = config.workspace_root,
-            .turns = &.{ history_messages.items, within_turn_suffix.items },
-        };
-        for (prepared_tool_calls, 0..) |prepared_call, i| {
-            effective_tool_calls[i] = prepared_call.call();
-            effective_tool_calls[i].resolved_display_target = try runtime_tool_presentation.readToolResultDisplayTarget(
-                arena,
-                deps.tool_registry,
-                effective_tool_calls[i],
-                saved_output_sources,
-            );
-        }
-        const pending_assistant: ChatMessage = .{
-            .role = .assistant,
-            .content = if (terminal_provider_completion or partial_assistant.len == 0)
-                null
-            else
-                partial_assistant,
-            .tool_calls = effective_tool_calls,
-            .provider_replay = provider_replay,
-        };
-
-        var preparation_batch = tool_preparation.ReadyCallBatch.init(
+        defer if (step_state.stream_result_set) step_state.stream_result.deinit(arena);
+        switch (try consumeStream(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
             arena,
-            prepared_tool_calls.len,
-        ) catch |err| {
-            return settleFailedContextGate(
-                deps,
-                &stream_ctx.provisional_statuses,
-                stream_ctx.alloc,
-                turn_id,
-                effective_tool_calls,
-                advertised_dynamic_tool_names,
-                err,
-            );
-        };
-        defer preparation_batch.deinit(arena, arena);
-        var classifier_ctx: PreparationClassifierContext = .{
-            .deps = deps,
-        };
-        if (deps.context_enabled) {
-            for (prepared_tool_calls, 0..) |prepared_call, i| {
-                switch (prepared_call) {
-                    .ready => {},
-                    .blocked, .provider_executed => continue,
-                }
-                const tool_call = prepared_call.call();
-                preparation_batch.prepare(arena, i, tool_call, .{
-                    .tool_registry = deps.tool_registry,
-                    .workspace_root = config.workspace_root,
-                    .access_scope = config.access_scope,
-                    .advertised_dynamic_tool_names = advertised_dynamic_tool_names,
-                    .cancel_flag = config.cancel_flag,
-                    .classifiers = .{
-                        .ctx = @ptrCast(&classifier_ctx),
-                        .idempotent = prepareNoIdempotentTerminal,
-                        .validation = prepareValidationTerminal,
-                        .availability = prepareAvailabilityTerminal,
-                        .deferred_dynamic = prepareDeferredDynamicCandidate,
-                    },
-                }) catch |err| {
-                    if (err == error.Cancelled and config.cancel_flag.load(.seq_cst)) {
-                        runtime_telemetry.traceCancelObserved(step_ctx, true);
-                        try finishPreparedCallsOnCancellation(
-                            deps,
-                            &stream_ctx.provisional_statuses,
-                            stream_ctx.alloc,
-                            arena,
-                            config,
-                            turn_id,
-                            prepared_tool_calls,
-                            preparation_batch.preparations,
-                            advertised_dynamic_tool_names,
-                        );
-                        try runtime_interruption.persistInterruptedTurnOnce(
-                            deps,
-                            finalization,
-                            job,
-                            partial_assistant,
-                            tool_call,
-                            completed_tool_names.items,
-                            &interrupted_persisted,
-                            step_ctx,
-                            within_turn_suffix.items,
-                            stop_state.retained_candidate,
-                            &stop_state.terminal_materializing,
-                        );
-                        finish_trace.finish("interrupted");
-                        return;
-                    }
-                    return settleFailedContextGate(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        turn_id,
-                        effective_tool_calls,
-                        advertised_dynamic_tool_names,
-                        err,
-                    );
-                };
-            }
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+        )) {
+            .proceed => {},
+            .next_step => continue :agent_steps_loop,
+            .finish_turn => return,
         }
-
-        const context_deferred_calls = arena.alloc(bool, prepared_tool_calls.len) catch |err| {
-            return settleFailedContextGate(
-                deps,
-                &stream_ctx.provisional_statuses,
-                stream_ctx.alloc,
-                turn_id,
-                effective_tool_calls,
-                advertised_dynamic_tool_names,
-                err,
-            );
-        };
-        @memset(context_deferred_calls, false);
-        var context_delta = false;
-        if (deps.context_enabled and preparation_batch.applicable_targets.items.len > 0) {
-            const context_registry = deps.context_registry orelse
-                return error.ContextRegistryUnavailable;
-            var selected = context_registry.selectDefaultApplicableContext(arena, .{
-                .workspace_root = config.workspace_root,
-                .access_scope = config.access_scope,
-                .targets = preparation_batch.applicable_targets.items,
-                .delivered_sources = context_delivery_state.delivered_sources.items,
-                .evaluated_endpoints = context_delivery_state.evaluated_endpoints.items,
-                .remind_sources = remind_sources.items,
-                .context_limits = config.context_limits,
-            }) catch |err| {
-                return settleFailedContextGate(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    turn_id,
-                    effective_tool_calls,
-                    advertised_dynamic_tool_names,
-                    err,
-                );
-            };
-            defer selected.deinit(arena);
-            for (selected.notices) |notice| try deps.pushContextNotice(notice);
-
-            context_delta = selected.content != null;
-            if (context_delta) {
-                if (prepared_tool_calls.len == 1) {
-                    if (!runtime_parallel_execution.isReadOnlyCall(
-                        deps.tool_registry,
-                        effective_tool_calls[0],
-                    )) {
-                        if (preparation_batch.preparations[0]) |preparation| {
-                            context_deferred_calls[0] = preparation == .candidate;
-                        }
-                    }
-                } else if (!config.cancel_flag.load(.seq_cst)) context_probes: {
-                    for (preparation_batch.preparations, effective_tool_calls, 0..) |maybe_preparation, tool_call, index| {
-                        if (runtime_parallel_execution.isReadOnlyCall(
-                            deps.tool_registry,
-                            tool_call,
-                        )) continue;
-                        const preparation = maybe_preparation orelse continue;
-                        const candidate = switch (preparation) {
-                            .terminal => continue,
-                            .candidate => |candidate| candidate,
-                        };
-                        context_deferred_calls[index] = candidateHasApplicableContextDelta(
-                            arena,
-                            context_registry,
-                            config,
-                            &context_delivery_state,
-                            candidate,
-                        ) catch |err| {
-                            if (config.cancel_flag.load(.seq_cst)) break :context_probes;
-                            return settleFailedContextGate(
-                                deps,
-                                &stream_ctx.provisional_statuses,
-                                stream_ctx.alloc,
-                                turn_id,
-                                effective_tool_calls,
-                                advertised_dynamic_tool_names,
-                                err,
-                            );
-                        };
-                        if (config.cancel_flag.load(.seq_cst)) break :context_probes;
-                    }
-                }
-            }
-
-            if (config.cancel_flag.load(.seq_cst)) {
-                var cancelled_call: ?ToolCall = null;
-                find_scoped_candidate: for (preparation_batch.preparations, effective_tool_calls) |maybe_preparation, tool_call| {
-                    const preparation = maybe_preparation orelse continue;
-                    switch (preparation) {
-                        .candidate => |candidate| {
-                            if (candidate.applicable_targets.len == 0) continue;
-                            cancelled_call = tool_call;
-                            break :find_scoped_candidate;
-                        },
-                        .terminal => {},
-                    }
-                }
-                std.debug.assert(cancelled_call != null);
-                runtime_telemetry.traceCancelObserved(step_ctx, true);
-                try finishPreparedCallsOnCancellation(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    config,
-                    turn_id,
-                    prepared_tool_calls,
-                    preparation_batch.preparations,
-                    advertised_dynamic_tool_names,
-                );
-                try runtime_interruption.persistInterruptedTurnOnce(
-                    deps,
-                    finalization,
-                    job,
-                    partial_assistant,
-                    cancelled_call,
-                    completed_tool_names.items,
-                    &interrupted_persisted,
-                    step_ctx,
-                    within_turn_suffix.items,
-                    stop_state.retained_candidate,
-                    &stop_state.terminal_materializing,
-                );
-                finish_trace.finish("interrupted");
-                return;
-            }
-
-            commitContextNote(lifecycle.outcome_allocator, arena, &agent.sent_rules, &pending_context_notes, &context_delivery_state, context_registry.instruction_files, config.context_limits.project_instruction_file_bytes, &selected, replaced_note_sources.items, &remind_sources) catch |err| {
-                return settleFailedContextGate(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    turn_id,
-                    effective_tool_calls,
-                    advertised_dynamic_tool_names,
-                    err,
-                );
-            };
-        }
-        try runtime_tool_batch.appendAssistantToolCallStep(
+        var batch_storage: ToolBatchState = .{};
+        const batch = &batch_storage;
+        switch (try prepareBatch(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
             arena,
-            &within_turn_suffix,
-            if (terminal_provider_completion) null else completion.content,
-            effective_tool_calls,
-            if (terminal_provider_completion or filtered_provider_calls.removed > 0)
-                try deps.agent_stream_provider.projectReplay(arena, provider_replay, effective_tool_calls, !terminal_provider_completion, true)
-            else
-                provider_replay,
-        );
-        try appendRunningToolCalls(deps, finalization, job, within_turn_suffix.items, effective_tool_calls);
-
-        const step_has_content = !terminal_provider_completion and completion.content != null and completion.content.?.len > 0;
-        empty_reply_nudged = false;
-        if (step_has_content) {
-            const first_tool_is_ask = effective_tool_calls.len > 0 and
-                runtime_tool_presentation.activityKindForCall(arena, deps.tool_registry, effective_tool_calls[0]) == .ask;
-            if (!first_tool_is_ask) try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-            silent_tool_steps = 0;
-        } else {
-            silent_tool_steps += 1;
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+            batch,
+        )) {
+            .proceed => {},
+            .next_step => continue :agent_steps_loop,
+            .finish_turn => return,
         }
-
-        var step_batch = runtime_tool_batch.StepBatchState{
-            .observer = deps.observer,
-            .identical_failure_escalation = &identical_failure_escalation,
-        };
-        terminal_validation_retry.beginBatch();
-        shell_execution_failure_retry.beginBatch();
-        malformed_arguments_retry.beginBatch();
-        for (effective_tool_calls) |tool_call| {
-            malformed_arguments_retry.observe(tool_call);
-        }
-        var settled_vision_ids: std.ArrayList(usize) = .empty;
-        defer mem_utils.deinitList(arena, &settled_vision_ids);
-        var parallel_skip_until: usize = 0;
-        for (prepared_tool_calls, 0..) |prepared_tool_call, tool_call_index| {
-            if (tool_call_index < parallel_skip_until) continue;
-            var tool_call = prepared_tool_call.call();
-            tool_call.resolved_display_target = effective_tool_calls[tool_call_index].resolved_display_target;
-            const root_live_permission_mode = snapshotRootPermissionMode(deps);
-            const root_action_permission_mode = permissionModeForAction(
-                job.permission_mode,
-                root_live_permission_mode,
-                null,
-            );
-
-            const parallel_group = if (successful_vision_mode != .required and
-                !context_delta and
-                deps.live_tool_authority == null)
-                runtime_parallel_execution.leadingParallelGroup(
-                    deps.tool_registry,
-                    effective_tool_calls[tool_call_index..],
-                )
-            else
-                runtime_parallel_execution.LeadingGroup{};
-            const parallel_permission_eligible = switch (parallel_group.kind) {
-                .none => false,
-                .read_only => root_action_permission_mode == .auto or
-                    root_action_permission_mode == .yolo,
-                // Each call is reviewed before the group starts.
-                .subagent => true,
-            };
-            const parallel_candidate_len = if (parallel_permission_eligible)
-                parallel_group.len
-            else
-                0;
-            const parallel_len = if (parallel_candidate_len > 1) parallel: {
-                const applicable_targets_fresh = parallelApplicableTargetsFresh(
-                    arena,
-                    deps,
-                    config,
-                    effective_tool_calls[tool_call_index .. tool_call_index + parallel_candidate_len],
-                    preparation_batch.preparations[tool_call_index .. tool_call_index + parallel_candidate_len],
-                ) catch |err| {
-                    return settleFailedContextGate(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        turn_id,
-                        effective_tool_calls[tool_call_index..],
-                        advertised_dynamic_tool_names,
-                        err,
-                    );
-                };
-                break :parallel if (applicable_targets_fresh) parallel_candidate_len else 0;
-            } else 0;
-            if (parallel_len > 1) {
-                const parallel_calls = effective_tool_calls[tool_call_index .. tool_call_index + parallel_len];
-                const parallel_prepared = prepared_tool_calls[tool_call_index .. tool_call_index + parallel_len];
-                const parallel_skill_preparations = try arena.alloc(?skill_contract.CallPreparation, parallel_calls.len);
-                @memset(parallel_skill_preparations, null);
-                defer {
-                    for (parallel_calls) |*call| call.resolved_skill = null;
-                    for (parallel_skill_preparations) |maybe_prepared| {
-                        if (maybe_prepared) |prepared| skill_invocation.freeCallPreparation(arena, prepared);
-                    }
-                    arena.free(parallel_skill_preparations);
-                }
-                const precomputed_results = try arena.alloc(?ToolExecutionResult, parallel_calls.len);
-                @memset(precomputed_results, null);
-                const parallel_status_started = try arena.alloc(bool, parallel_calls.len);
-                @memset(parallel_status_started, false);
-                const parallel_status_terminalized = try arena.alloc(bool, parallel_calls.len);
-                @memset(parallel_status_terminalized, false);
-                for (parallel_prepared, 0..) |parallel_prepared_call, group_index| {
-                    const parallel_call = parallel_prepared_call.call();
-                    last_tool_call_name = parallel_call.name;
-                    last_tool_call_id = parallel_call.id;
-                    debug_trace.eventf("tool", "tool_call", step_ctx, "call_id={s} name={s}", .{ parallel_call.id, parallel_call.name });
-                    switch (parallel_prepared_call) {
-                        .blocked => |blocked| {
-                            precomputed_results[group_index] = .{
-                                .status = .failure,
-                                .model_output = blocked.model_output.?,
-                            };
-                            continue;
-                        },
-                        .provider_executed => unreachable,
-                        .ready => {},
-                    }
-                    if (config.cancel_flag.load(.seq_cst)) {
-                        runtime_telemetry.traceCancelObserved(step_ctx, true);
-                        try finishPendingParallelCancelled(
-                            deps,
-                            &stream_ctx.provisional_statuses,
-                            stream_ctx.alloc,
-                            arena,
-                            config,
-                            turn_id,
-                            parallel_calls,
-                            precomputed_results,
-                            parallel_status_started,
-                            parallel_status_terminalized,
-                            advertised_dynamic_tool_names,
-                        );
-                        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, parallel_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                        finish_trace.finish("interrupted");
-                        return;
-                    }
-                    if (preparation_batch.preparations[tool_call_index + group_index]) |preparation| {
-                        switch (preparation) {
-                            .candidate => |candidate| {
-                                if (preparedCandidateClassificationComplete(candidate)) {
-                                    continue;
-                                }
-                            },
-                            .terminal => |terminal| {
-                                const model_output = try preparedTerminalModelOutput(
-                                    arena,
-                                    parallel_call,
-                                    terminal,
-                                );
-                                precomputed_results[group_index] = .{
-                                    .status = switch (terminal.status) {
-                                        .success => .success,
-                                        .failure => .failure,
-                                    },
-                                    .model_output = model_output,
-                                };
-                                continue;
-                            },
-                        }
-                    }
-                    if (try runtime_tool_admission.registeredToolValidationFailure(deps, arena, parallel_call)) |failure| {
-                        precomputed_results[group_index] = failure;
-                        continue;
-                    }
-                    if (try runtime_tool_admission.toolAvailabilityFailure(deps, arena, parallel_call)) |failure| {
-                        precomputed_results[group_index] = failure;
-                        continue;
-                    }
-                }
-
-                var executable_calls: std.ArrayList(ToolCall) = .empty;
-                defer mem_utils.deinitList(arena, &executable_calls);
-                var executable_classification_complete: std.ArrayList(bool) = .empty;
-                defer mem_utils.deinitList(arena, &executable_classification_complete);
-                for (parallel_calls, precomputed_results, 0..) |unbound_call, precomputed, group_index| {
-                    if (precomputed != null) continue;
-                    var parallel_call = unbound_call;
-                    if (config.cancel_flag.load(.seq_cst)) {
-                        runtime_telemetry.traceCancelObserved(step_ctx, true);
-                        try finishPendingParallelCancelled(
-                            deps,
-                            &stream_ctx.provisional_statuses,
-                            stream_ctx.alloc,
-                            arena,
-                            config,
-                            turn_id,
-                            parallel_calls,
-                            precomputed_results,
-                            parallel_status_started,
-                            parallel_status_terminalized,
-                            advertised_dynamic_tool_names,
-                        );
-                        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, parallel_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                        finish_trace.finish("interrupted");
-                        return;
-                    }
-                    parallel_skill_preparations[group_index] = prepareSkillCall(deps, arena, parallel_call, if (skills.catalog) |catalog| &catalog.locations else null) catch |err| {
-                        if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
-                        runtime_telemetry.traceCancelObserved(step_ctx, true);
-                        try finishPendingParallelCancelled(
-                            deps,
-                            &stream_ctx.provisional_statuses,
-                            stream_ctx.alloc,
-                            arena,
-                            config,
-                            turn_id,
-                            parallel_calls,
-                            precomputed_results,
-                            parallel_status_started,
-                            parallel_status_terminalized,
-                            advertised_dynamic_tool_names,
-                        );
-                        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, parallel_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                        finish_trace.finish("interrupted");
-                        return;
-                    };
-                    if (parallel_skill_preparations[group_index]) |*prepared| switch (prepared.*) {
-                        .selected => |*skill| {
-                            parallel_call.resolved_skill = skill;
-                            parallel_calls[group_index].resolved_skill = skill;
-                        },
-                        .failure => |output| {
-                            precomputed_results[group_index] = try skillPreparationFailure(arena, output);
-                            continue;
-                        },
-                    };
-                    if (!runtime_tool_admission.deferVisibleLifecycleUntilAfterPermission(parallel_call.name)) {
-                        parallel_status_started[group_index] = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, stream_ctx.provisional_statuses.presentation_group_id, parallel_call, null, advertised_dynamic_tool_names);
-                    }
-
-                    const parallel_preserved_review_hold = if (root_action_permission_mode == .auto)
-                        turn_review_cache.cached(parallel_call)
-                    else
-                        null;
-                    const parallel_review_attempt_available = root_action_permission_mode != .auto or
-                        turn_review_cache.reviewAttemptAvailable(parallel_call);
-                    const parallel_review_context = buildReviewTurnContext(
-                        config,
-                        successful_gateway_model,
-                        root_user_intent_context,
-                        within_turn_suffix.items,
-                        pending_assistant,
-                        activeCredentialLease(active_api_key, job),
-                        parallel_call.id,
-                        parallel_review_attempt_available,
-                    );
-                    if (parallel_preserved_review_hold != null) {
-                        debug_trace.eventf(
-                            "permission",
-                            "turn_permission_denial_preserved",
-                            step_ctx,
-                            "call_id={s} tool_name={s}",
-                            .{ parallel_call.id, parallel_call.name },
-                        );
-                    }
-                    const maybe_parallel_permission: ?command_admission.PermissionOutcome = if (parallel_preserved_review_hold) |outcome|
-                        outcome
-                    else
-                        runtime_tool_admission.requestToolPermissionTraced(deps, arena, parallel_call, parallel_review_context, root_action_permission_mode, local_grants.items, null, null, advertised_dynamic_tool_names, config.workspace_root, step_ctx) catch |err| blk: {
-                            if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
-                            break :blk null;
-                        };
-                    if (maybe_parallel_permission == null or config.cancel_flag.load(.seq_cst)) {
-                        runtime_telemetry.traceCancelObserved(step_ctx, true);
-                        try finishPendingParallelCancelled(
-                            deps,
-                            &stream_ctx.provisional_statuses,
-                            stream_ctx.alloc,
-                            arena,
-                            config,
-                            turn_id,
-                            parallel_calls,
-                            precomputed_results,
-                            parallel_status_started,
-                            parallel_status_terminalized,
-                            advertised_dynamic_tool_names,
-                        );
-                        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, parallel_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                        finish_trace.finish("interrupted");
-                        return;
-                    }
-                    const permission_outcome = maybe_parallel_permission.?;
-                    if (permission_outcome.tool_failure) |failure_output| {
-                        const failure: ToolExecutionResult = .{
-                            .status = .failure,
-                            .model_output = failure_output,
-                            .status_detail = "preflight failed",
-                            .failure_kind = .preflight,
-                        };
-                        precomputed_results[group_index] = failure;
-                        continue;
-                    }
-                    const decision = permission_outcome.decision;
-                    if (decision.isDenied()) {
-                        const reason = permission_outcome.denial_reason orelse
-                            decision.denialReason() orelse .user_denied;
-                        try turn_review_cache.remember(
-                            arena,
-                            parallel_call,
-                            permission_outcome,
-                        );
-                        const denied_output = try permissionDeniedModelOutput(
-                            arena,
-                            parallel_call.name,
-                            reason,
-                            permission_outcome,
-                        );
-                        parallel_status_terminalized[group_index] = try stream_ctx.provisional_statuses.finishDeniedCall(
-                            deps,
-                            stream_ctx.alloc,
-                            arena,
-                            turn_id,
-                            parallel_call,
-                            parallel_status_started[group_index],
-                            null,
-                            runtime_tool_admission.permissionDeniedStatusLabel(reason),
-                            advertised_dynamic_tool_names,
-                        );
-                        tool_dispatch.traceDeniedWebSearch(step_ctx, parallel_call, reason);
-                        debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ parallel_call.id, parallel_call.name, @tagName(reason), denied_output.len });
-                        precomputed_results[group_index] = .{
-                            .status = .failure,
-                            .model_output = denied_output,
-                            .tool_result_memory = reviewFeedbackMemory(reason, denied_output),
-                        };
-                        continue;
-                    }
-
-                    if (decision == .always) {
-                        const target_path = try deps.permission_target_for_call(deps.ctx, arena, parallel_call, advertised_dynamic_tool_names);
-                        try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, parallel_call, target_path);
-                    }
-
-                    if (!parallel_status_started[group_index]) {
-                        parallel_status_started[group_index] = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, stream_ctx.provisional_statuses.presentation_group_id, parallel_call, null, advertised_dynamic_tool_names);
-                    }
-                    const parallel_authority = permission_outcome.execution_authority orelse
-                        return error.MissingToolExecutionAuthority;
-                    if (parallel_authority != .ordinary) {
-                        return error.UnexpectedCommandExecutionAuthority;
-                    }
-                    try executable_calls.append(arena, parallel_call);
-                    const classification_complete = if (preparation_batch.preparations[tool_call_index + group_index]) |preparation|
-                        switch (preparation) {
-                            .candidate => |candidate| preparedCandidateClassificationComplete(candidate),
-                            .terminal => false,
-                        }
-                    else
-                        false;
-                    try executable_classification_complete.append(
-                        arena,
-                        classification_complete,
-                    );
-                }
-
-                var parallel_run: ?runtime_parallel_execution.ParallelRunResult = null;
-                var parallel_run_arena_state: ?std.heap.ArenaAllocator = null;
-                if (executable_calls.items.len > 0) {
-                    if (config.cancel_flag.load(.seq_cst)) {
-                        runtime_telemetry.traceCancelObserved(step_ctx, true);
-                        try finishPendingParallelCancelled(
-                            deps,
-                            &stream_ctx.provisional_statuses,
-                            stream_ctx.alloc,
-                            arena,
-                            config,
-                            turn_id,
-                            parallel_calls,
-                            precomputed_results,
-                            parallel_status_started,
-                            parallel_status_terminalized,
-                            advertised_dynamic_tool_names,
-                        );
-                        try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                        try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, executable_calls.items[0], completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                        finish_trace.finish("interrupted");
-                        return;
-                    }
-                    for (executable_calls.items) |executable_call| {
-                        debug_trace.eventf(
-                            "tool",
-                            "before_tool_execution",
-                            step_ctx,
-                            "call_id={s} name={s}",
-                            .{ executable_call.id, executable_call.name },
-                        );
-                        debug_trace.eventf(
-                            "tool",
-                            "execution_start",
-                            step_ctx,
-                            "call_id={s} name={s}",
-                            .{ executable_call.id, executable_call.name },
-                        );
-                        if (deps.tool_activity_recorder) |recorder| {
-                            recorder.record(
-                                executable_call.id,
-                                executable_call.name,
-                                .started,
-                            ) catch |err| {
-                                debug_trace.eventf(
-                                    "subagent",
-                                    "tool_activity_projection_lag",
-                                    step_ctx,
-                                    "call_id={s} tool_name={s} phase=started outcome={s}",
-                                    .{
-                                        executable_call.id,
-                                        executable_call.name,
-                                        @errorName(err),
-                                    },
-                                );
-                            };
-                        }
-                    }
-                    debug_trace.eventf(
-                        "tool",
-                        "parallel_tool_group_start",
-                        step_ctx,
-                        "kind={s} count={d}",
-                        .{ @tagName(parallel_group.kind), executable_calls.items.len },
-                    );
-                    const parallel_execution_root_user_context = try buildToolExecutionRootUserContext(
-                        arena,
-                        root_user_intent_context,
-                        within_turn_suffix.items,
-                        step_batch.pending_user_suffix.items,
-                    );
-                    var parallel_exec_ctx = runtime_parallel_execution.ParallelHookExecContext{
-                        .skill_locations = if (skills.catalog) |catalog| &catalog.locations else null,
-                        .hooks = deps,
-                        .turn_id = turn_id,
-                        .root_user_intent_context = parallel_execution_root_user_context,
-                        .current_turn_messages = within_turn_suffix.items,
-                        .session_grants = local_grants.items,
-                        .permission_mode = root_action_permission_mode,
-                        .advertised_dynamic_tool_names = advertised_dynamic_tool_names,
-                        .max_tool_result_bytes = config.max_tool_result_bytes,
-                        .classification_complete = executable_classification_complete.items,
-                        .presentation_group_id = stream_ctx.provisional_statuses.presentation_group_id,
-                    };
-                    var completion_publisher = ParallelSubagentCompletionPublisher{
-                        .deps = deps,
-                        .turn_id = turn_id,
-                        .advertised_dynamic_tool_names = advertised_dynamic_tool_names,
-                        .step_ctx = step_ctx,
-                    };
-                    const attempt_observer: ?runtime_parallel_execution.ParallelAttemptObserver = if (parallel_group.kind == .subagent)
-                        .{ .ctx = &completion_publisher, .notify = ParallelSubagentCompletionPublisher.notify }
-                    else
-                        null;
-                    // Keep parallel attempt copies on a batch-scoped arena so
-                    // large results are released when the batch scope exits
-                    // instead of lingering on the turn arena. History keeps
-                    // its own copies (prepareParallelResult dupes memory).
-                    parallel_run_arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-                    parallel_run = try runtime_parallel_execution.runParallelCalls(parallel_run_arena_state.?.allocator(), executable_calls.items, .{
-                        .exec_ctx = &parallel_exec_ctx,
-                        .execute = runtime_parallel_execution.parallelHookExecute,
-                        .format_ctx = &parallel_exec_ctx,
-                        .format_error = runtime_parallel_execution.parallelHookFormatError,
-                        .cancel_flag = config.cancel_flag,
-                        .attempt_observer = attempt_observer,
-                    });
-                }
-                defer {
-                    if (parallel_run) |*run| {
-                        run.deinit(if (parallel_run_arena_state) |*run_arena| run_arena.allocator() else arena);
-                    }
-                    if (parallel_run_arena_state) |run_arena| mem_utils.deinit_arena(run_arena);
-                }
-
-                const admitted_parallel_calls = parallel_calls;
-                const admitted_precomputed_results = precomputed_results;
-                const admitted_status_started = parallel_status_started;
-                for (
-                    admitted_parallel_calls,
-                    admitted_precomputed_results,
-                ) |parallel_call, precomputed| {
-                    const execution = precomputed orelse continue;
-                    if (parallel_call.argument_integrity != .valid) continue;
-                    // Results that failed the tool's own preflight/content
-                    // checks are tool failures, not permission rejections.
-                    switch (execution.failure_kind) {
-                        .preflight, .apply => try runtime_tool_admission.recordFailedToolCall(
-                            deps,
-                            arena,
-                            parallel_call,
-                            execution.model_output,
-                            null,
-                        ),
-                        .none, .denied => try runtime_tool_admission.recordRejectedToolCall(
-                            deps,
-                            arena,
-                            parallel_call,
-                            execution.model_output,
-                            null,
-                        ),
-                    }
-                }
-                const cancelled_call = try runtime_tool_batch.assembleParallelToolResults(
-                    arena,
-                    deps,
-                    config,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                    &step_batch,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    admitted_parallel_calls,
-                    admitted_precomputed_results,
-                    if (parallel_run) |run| run.attempts else &.{},
-                    admitted_status_started,
-                    parallel_status_terminalized,
-                    turn_id,
-                    advertised_dynamic_tool_names,
-                    step_ctx,
-                );
-                debug_trace.eventf(
-                    "tool",
-                    "parallel_tool_group_finish",
-                    step_ctx,
-                    "kind={s} count={d}",
-                    .{
-                        @tagName(parallel_group.kind),
-                        if (parallel_run) |run| run.attempts.len else 0,
-                    },
-                );
-                if (config.cancel_flag.load(.seq_cst)) {
-                    runtime_telemetry.traceCancelObserved(step_ctx, true);
-                    try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                    try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, cancelled_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                    finish_trace.finish("interrupted");
-                    return;
-                }
-
-                parallel_skip_until = tool_call_index + parallel_len;
-                continue;
-            }
-
-            var tool_display_target = if (deps.resolve_tool_action_display_target) |resolve|
-                try resolve(deps.ctx, arena, tool_call)
-            else
-                null;
-            last_tool_call_name = tool_call.name;
-            last_tool_call_id = tool_call.id;
-            debug_trace.eventf("tool", "tool_call", step_ctx, "call_id={s} name={s}", .{ tool_call.id, tool_call.name });
-            switch (prepared_tool_call) {
-                .blocked => |blocked| {
-                    if (blocked.kind == .malformed_arguments) {
-                        debug_trace.eventf(
-                            "tool",
-                            "argument_integrity_rejected",
-                            step_ctx,
-                            "call_id={s} name={s} failure={s} provenance=fx_local",
-                            .{ tool_call.id, tool_call.name, @tagName(tool_call.argument_integrity) },
-                        );
-                    } else if (blocked.kind == .route_unavailable) {
-                        debug_trace.eventf(
-                            "tool",
-                            "route_tool_unavailable",
-                            step_ctx,
-                            "call_id={s} name={s}",
-                            .{ tool_call.id, tool_call.name },
-                        );
-                    } else if (blocked.kind == .required_vision) {
-                        debug_trace.eventf(
-                            "tool",
-                            "required_vision_tool_rejected",
-                            step_ctx,
-                            "call_id={s} name={s}",
-                            .{ tool_call.id, tool_call.name },
-                        );
-                    } else {
-                        debug_trace.eventf(
-                            "tool",
-                            "pre_tool_use_blocked",
-                            step_ctx,
-                            "call_id={s} name={s} kind={s}",
-                            .{ tool_call.id, tool_call.name, @tagName(blocked.kind) },
-                        );
-                    }
-                    const execution: ToolExecutionResult = .{
-                        .status = .failure,
-                        .model_output = blocked.model_output.?,
-                    };
-                    const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, tool_call, execution, null);
-                    if (blocked.kind != .route_unavailable and
-                        blocked.kind != .required_vision)
-                    {
-                        _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                            deps,
-                            stream_ctx.alloc,
-                            arena,
-                            turn_id,
-                            tool_call,
-                            false,
-                            tool_display_target,
-                            execution,
-                            prepared.model_output,
-                            prepared.memory,
-                            null,
-                            advertised_dynamic_tool_names,
-                        );
-                    }
-                    try runtime_tool_admission.recordRejectedToolCall(
-                        deps,
-                        arena,
-                        tool_call,
-                        prepared.model_output,
-                        null,
-                    );
-                    debug_trace.eventf(
-                        "tool",
-                        "execution_result",
-                        step_ctx,
-                        "call_id={s} name={s} result_kind={s} model_output_bytes={d} argument_integrity={s}",
-                        .{
-                            tool_call.id,
-                            tool_call.name,
-                            @tagName(blocked.kind),
-                            prepared.model_output.len,
-                            @tagName(tool_call.argument_integrity),
-                        },
-                    );
-                    try runtime_tool_batch.appendToolResultContent(
-                        arena,
-                        &within_turn_suffix,
-                        &completed_tool_names,
-                        &step_batch,
-                        tool_call,
-                        prepared.model_output,
-                        prepared.memory,
-                        .{ .increment_error = true },
-                    );
-                    continue;
-                },
-                .provider_executed, .ready => {},
-            }
-            if (tool_call.argument_integrity != .valid) {
-                unreachable;
-            }
-            if (config.cancel_flag.load(.seq_cst)) {
-                runtime_telemetry.traceCancelObserved(step_ctx, true);
-                try finishPendingCancelledCalls(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    config,
-                    turn_id,
-                    effective_tool_calls[tool_call_index..],
-                    advertised_dynamic_tool_names,
-                );
-                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, tool_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                finish_trace.finish("interrupted");
-                return;
-            }
-            if (tool_call.provenance == .provider_executed) {
-                try appendProviderExecutedToolResult(
-                    deps,
-                    &stream_ctx,
-                    arena,
-                    config,
-                    turn_id,
-                    tool_call,
-                    advertised_dynamic_tool_names,
-                    step_ctx,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                    &step_batch,
-                );
-                continue;
-            }
-            if (context_deferred_calls[tool_call_index]) {
-                if (preparation_batch.preparations[tool_call_index]) |preparation| {
-                    if (preparation == .candidate) {
-                        try appendContextDeferredToolResult(
-                            deps,
-                            &stream_ctx.provisional_statuses,
-                            stream_ctx.alloc,
-                            arena,
-                            turn_id,
-                            tool_call,
-                            advertised_dynamic_tool_names,
-                            step_ctx,
-                            &within_turn_suffix,
-                            &completed_tool_names,
-                            &step_batch,
-                        );
-                        continue;
-                    }
-                }
-            }
-            if (preparation_batch.preparations[tool_call_index]) |preparation| {
-                switch (preparation) {
-                    .candidate => {},
-                    .terminal => |terminal| {
-                        const model_output = try preparedTerminalModelOutput(
-                            arena,
-                            tool_call,
-                            terminal,
-                        );
-                        const prepared_terminal = try runtime_execution_memory.prepareToolModelOutput(
-                            arena,
-                            config,
-                            tool_call,
-                            model_output,
-                        );
-                        const safe_output = prepared_terminal.model_output;
-                        switch (terminal.kind) {
-                            .idempotent_skip => {
-                                const execution: ToolExecutionResult = .{
-                                    .status = if (terminal.status == .success) .success else .failure,
-                                    .model_output = safe_output,
-                                };
-                                _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                                    deps,
-                                    stream_ctx.alloc,
-                                    arena,
-                                    turn_id,
-                                    tool_call,
-                                    false,
-                                    tool_display_target,
-                                    execution,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    null,
-                                    advertised_dynamic_tool_names,
-                                );
-                                try runtime_tool_batch.appendToolResultContent(
-                                    arena,
-                                    &within_turn_suffix,
-                                    &completed_tool_names,
-                                    &step_batch,
-                                    tool_call,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    .{
-                                        .increment_error = terminal.status == .failure or
-                                            tool_result_errors.isToolOutputError(safe_output),
-                                        .record_completion = true,
-                                    },
-                                );
-                            },
-                            .validation_failure, .availability_failure => {
-                                if (terminal.kind == .validation_failure) {
-                                    try terminal_validation_retry.observe(
-                                        arena,
-                                        tool_call,
-                                        model_output,
-                                    );
-                                }
-                                const execution: ToolExecutionResult = .{
-                                    .status = .failure,
-                                    .model_output = safe_output,
-                                };
-                                _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                                    deps,
-                                    stream_ctx.alloc,
-                                    arena,
-                                    turn_id,
-                                    tool_call,
-                                    false,
-                                    tool_display_target,
-                                    execution,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    null,
-                                    advertised_dynamic_tool_names,
-                                );
-                                try runtime_tool_admission.recordRejectedToolCall(
-                                    deps,
-                                    arena,
-                                    tool_call,
-                                    safe_output,
-                                    null,
-                                );
-                                try runtime_tool_batch.appendToolResultContent(
-                                    arena,
-                                    &within_turn_suffix,
-                                    &completed_tool_names,
-                                    &step_batch,
-                                    tool_call,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    .{ .increment_error = true },
-                                );
-                            },
-                            .file_mutation_failure => {
-                                const status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
-                                    deps,
-                                    arena,
-                                    turn_id,
-                                    stream_ctx.provisional_statuses.presentation_group_id,
-                                    tool_call,
-                                    tool_display_target,
-                                    advertised_dynamic_tool_names,
-                                );
-                                const execution: ToolExecutionResult = .{
-                                    .status = .failure,
-                                    .model_output = safe_output,
-                                    .status_detail = "preflight failed",
-                                };
-                                _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                                    deps,
-                                    stream_ctx.alloc,
-                                    arena,
-                                    turn_id,
-                                    tool_call,
-                                    status_started,
-                                    tool_display_target,
-                                    execution,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    null,
-                                    advertised_dynamic_tool_names,
-                                );
-                                try runtime_tool_batch.appendToolResultContent(
-                                    arena,
-                                    &within_turn_suffix,
-                                    &completed_tool_names,
-                                    &step_batch,
-                                    tool_call,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    .{ .increment_error = true },
-                                );
-                                try runtime_tool_admission.recordRejectedToolCall(
-                                    deps,
-                                    arena,
-                                    tool_call,
-                                    safe_output,
-                                    null,
-                                );
-                            },
-                            .unsupported => {
-                                const execution: ToolExecutionResult = .{
-                                    .status = .failure,
-                                    .model_output = safe_output,
-                                };
-                                _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                                    deps,
-                                    stream_ctx.alloc,
-                                    arena,
-                                    turn_id,
-                                    tool_call,
-                                    false,
-                                    tool_display_target,
-                                    execution,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    null,
-                                    advertised_dynamic_tool_names,
-                                );
-                                try runtime_tool_admission.recordRejectedToolCall(
-                                    deps,
-                                    arena,
-                                    tool_call,
-                                    safe_output,
-                                    null,
-                                );
-                                try runtime_tool_batch.appendToolResultContent(
-                                    arena,
-                                    &within_turn_suffix,
-                                    &completed_tool_names,
-                                    &step_batch,
-                                    tool_call,
-                                    safe_output,
-                                    prepared_terminal.memory,
-                                    .{
-                                        .increment_error = true,
-                                        .record_completion = true,
-                                        .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
-                                            .failure,
-                                            safe_output,
-                                        ),
-                                    },
-                                );
-                            },
-                        }
-                        debug_trace.eventf(
-                            "tool",
-                            "execution_result",
-                            step_ctx,
-                            "call_id={s} name={s} result_kind={s} model_output_bytes={d}",
-                            .{ tool_call.id, tool_call.name, @tagName(terminal.kind), safe_output.len },
-                        );
-                        continue;
-                    },
-                }
-            }
-            const requires_legacy_classification = if (preparation_batch.preparations[tool_call_index]) |preparation|
-                switch (preparation) {
-                    .candidate => |candidate| !preparedCandidateClassificationComplete(candidate),
-                    .terminal => false,
-                }
-            else
-                true;
-            const requires_action_validation = requires_legacy_classification;
-            if (requires_action_validation) {
-                const validation_failure: ?ToolExecutionResult = switch (try runtime_tool_admission.toolCallValidation(deps, arena, tool_call)) {
-                    .not_registered => null,
-                    .valid => valid: {
-                        break :valid null;
-                    },
-                    .failure => |reason| .{
-                        .model_output = reason,
-                        .status = .failure,
-                    },
-                };
-                if (validation_failure) |execution| {
-                    try terminal_validation_retry.observe(
-                        arena,
-                        tool_call,
-                        execution.model_output,
-                    );
-                    const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, tool_call, execution, null);
-                    const safe_tool_output = prepared.model_output;
-                    _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                        deps,
-                        stream_ctx.alloc,
-                        arena,
-                        turn_id,
-                        tool_call,
-                        false,
-                        tool_display_target,
-                        execution,
-                        safe_tool_output,
-                        prepared.memory,
-                        null,
-                        advertised_dynamic_tool_names,
-                    );
-                    try runtime_tool_admission.recordRejectedToolCall(
-                        deps,
-                        arena,
-                        tool_call,
-                        safe_tool_output,
-                        null,
-                    );
-                    debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=validation_failure model_output_bytes={d}", .{ tool_call.id, tool_call.name, safe_tool_output.len });
-                    try runtime_tool_batch.appendToolResultContent(
-                        arena,
-                        &within_turn_suffix,
-                        &completed_tool_names,
-                        &step_batch,
-                        tool_call,
-                        safe_tool_output,
-                        prepared.memory,
-                        .{ .increment_error = true },
-                    );
-                    continue;
-                }
-                if (try runtime_tool_admission.toolAvailabilityFailure(deps, arena, tool_call)) |execution| {
-                    const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, tool_call, execution, null);
-                    const safe_tool_output = prepared.model_output;
-                    _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                        deps,
-                        stream_ctx.alloc,
-                        arena,
-                        turn_id,
-                        tool_call,
-                        false,
-                        tool_display_target,
-                        execution,
-                        safe_tool_output,
-                        prepared.memory,
-                        null,
-                        advertised_dynamic_tool_names,
-                    );
-                    try runtime_tool_admission.recordRejectedToolCall(
-                        deps,
-                        arena,
-                        tool_call,
-                        safe_tool_output,
-                        null,
-                    );
-                    debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=availability_failure model_output_bytes={d}", .{ tool_call.id, tool_call.name, safe_tool_output.len });
-                    try runtime_tool_batch.appendToolResultContent(
-                        arena,
-                        &within_turn_suffix,
-                        &completed_tool_names,
-                        &step_batch,
-                        tool_call,
-                        safe_tool_output,
-                        prepared.memory,
-                        .{ .increment_error = true },
-                    );
-                    continue;
-                }
-            }
-            var skill_preparation = prepareSkillCall(deps, arena, tool_call, if (skills.catalog) |catalog| &catalog.locations else null) catch |err| {
-                if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
-                runtime_telemetry.traceCancelObserved(step_ctx, true);
-                try finishPendingCancelledCalls(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    config,
-                    turn_id,
-                    effective_tool_calls[tool_call_index..],
-                    advertised_dynamic_tool_names,
-                );
-                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, tool_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                finish_trace.finish("interrupted");
-                return;
-            };
-            defer if (skill_preparation) |prepared| skill_invocation.freeCallPreparation(arena, prepared);
-            if (skill_preparation) |*skill_prepared| {
-                switch (skill_prepared.*) {
-                    .selected => |*skill| tool_call.resolved_skill = skill,
-                    .failure => |output| {
-                        const execution = try skillPreparationFailure(arena, output);
-                        const prepared = try runtime_execution_memory.prepareToolExecutionOutput(arena, config, tool_call, execution, null);
-                        _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                            deps,
-                            stream_ctx.alloc,
-                            arena,
-                            turn_id,
-                            tool_call,
-                            false,
-                            tool_display_target,
-                            execution,
-                            prepared.model_output,
-                            prepared.memory,
-                            null,
-                            advertised_dynamic_tool_names,
-                        );
-                        try runtime_tool_admission.recordRejectedToolCall(deps, arena, tool_call, prepared.model_output, null);
-                        for (execution.context_notices) |notice| try deps.pushContextNotice(notice);
-                        try runtime_tool_batch.appendToolResultContent(
-                            arena,
-                            &within_turn_suffix,
-                            &completed_tool_names,
-                            &step_batch,
-                            tool_call,
-                            prepared.model_output,
-                            prepared.memory,
-                            .{ .increment_error = true },
-                        );
-                        continue;
-                    },
-                }
-            }
-            const is_file_mutation = file_mutation_contract.isToolName(tool_call.name);
-            var prepared_file_mutation: ?tooling_tool_admission.PreparedFileMutationCall = null;
-            defer if (prepared_file_mutation) |*prepared| prepared.deinit(arena);
-
-            const applicable_targets_fresh = if (is_file_mutation and
-                preparation_batch.preparations[tool_call_index] != null)
-            fresh: {
-                const admission = tooling_tool_admission.prepareFileMutationCall(
-                    arena,
-                    tool_call,
-                    .{
-                        .tool_registry = deps.tool_registry,
-                        .workspace_root = config.workspace_root,
-                        .access_scope = config.access_scope,
-                    },
-                ) catch |err| {
-                    return settleFailedContextGate(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        turn_id,
-                        effective_tool_calls[tool_call_index..],
-                        advertised_dynamic_tool_names,
-                        err,
-                    );
-                };
-                switch (admission) {
-                    .tool_failure => break :fresh false,
-                    // A host tool reuses a reserved mutation name; it has no
-                    // builtin mutation targets to keep fresh.
-                    .not_file_mutation => break :fresh false,
-                    .prepared => |prepared| {
-                        prepared_file_mutation = prepared;
-                        break :fresh preparedFileMutationTargetMatches(
-                            if (preparation_batch.preparations[tool_call_index]) |*preparation|
-                                preparation
-                            else
-                                null,
-                            prepared,
-                        );
-                    },
-                }
-            } else if (preparation_batch.preparations[tool_call_index]) |*preparation|
-                preparedCallApplicableTargetsFresh(
-                    arena,
-                    deps,
-                    config,
-                    tool_call,
-                    preparation,
-                ) catch |err| {
-                    return settleFailedContextGate(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        turn_id,
-                        effective_tool_calls[tool_call_index..],
-                        advertised_dynamic_tool_names,
-                        err,
-                    );
-                }
-            else
-                true;
-            if (!applicable_targets_fresh) {
-                try appendNotExecutedToolResult(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    turn_id,
-                    tool_call,
-                    advertised_dynamic_tool_names,
-                    step_ctx,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                    &step_batch,
-                    "applicable_targets_changed",
-                );
-                continue;
-            }
-            const external_file_action_identity = if (prepared_file_mutation) |prepared|
-                prepared.externalActionIdentity()
-            else
-                null;
-            const live_authority_target = if (prepared_file_mutation) |prepared|
-                try arena.dupe(u8, prepared.targetPath())
-            else
-                null;
-            var live_target_failure: ?[]const u8 = null;
-            var live_authority = if (deps.live_tool_authority != null) live: {
-                const resolved = switch (try resolveLiveToolAuthority(
-                    deps,
-                    arena,
-                    tool_call,
-                    config.workspace_root,
-                    advertised_dynamic_tool_names,
-                    live_authority_target,
-                )) {
-                    .resolved => |value| value,
-                    .tool_failure => |failure| {
-                        live_target_failure = failure;
-                        break :live null;
-                    },
-                };
-                if (liveAuthorityRejectsExecution(resolved)) {
-                    const outcome: []const u8 = if (resolved.decision == .deny)
-                        "denied"
-                    else
-                        "unavailable";
-                    debug_trace.eventf(
-                        "subagent",
-                        "live_authority_rejected",
-                        step_ctx,
-                        "call_id={s} tool_name={s} generation={d} outcome={s}",
-                        .{ tool_call.id, tool_call.name, resolved.authority.generation, outcome },
-                    );
-                    if (deps.tool_activity_recorder) |recorder| {
-                        recorder.record(tool_call.id, tool_call.name, .denied) catch |err| {
-                            debug_trace.eventf(
-                                "subagent",
-                                "tool_activity_projection_lag",
-                                step_ctx,
-                                "call_id={s} tool_name={s} phase=denied outcome={s}",
-                                .{ tool_call.id, tool_call.name, @errorName(err) },
-                            );
-                        };
-                    }
-                    try appendNotExecutedToolResult(
-                        deps,
-                        &stream_ctx.provisional_statuses,
-                        stream_ctx.alloc,
-                        arena,
-                        turn_id,
-                        tool_call,
-                        advertised_dynamic_tool_names,
-                        step_ctx,
-                        &within_turn_suffix,
-                        &completed_tool_names,
-                        &step_batch,
-                        if (resolved.decision == .deny)
-                            "live_authority_denied"
-                        else
-                            "live_authority_unavailable",
-                    );
-                    continue;
-                }
-                break :live resolved;
-            } else null;
-            const action_permission_mode = permissionModeForAction(
-                job.permission_mode,
-                root_live_permission_mode,
-                if (live_authority) |resolved| resolved.authority.permission_mode else null,
-            );
-            const action_grants: []const PermissionGrant = if (live_authority) |resolved|
-                resolved.authority.grants
-            else
-                local_grants.items;
-            var status_started = false;
-            const defer_auto_command_lifecycle = try runtime_tool_admission.deferCapturedCommandLifecycleForAutoPermissionNotice(
-                deps.tool_registry,
-                arena,
-                tool_call,
-                action_permission_mode,
-                lifecycle.scope.kind == .interactive,
-            );
-            if (!runtime_tool_admission.deferVisibleLifecycleUntilAfterPermission(tool_call.name) and
-                !defer_auto_command_lifecycle)
-            {
-                status_started = try runtime_tool_presentation.startToolVisibleLifecycle(deps, arena, turn_id, stream_ctx.provisional_statuses.presentation_group_id, tool_call, tool_display_target, advertised_dynamic_tool_names);
-            }
-
-            var file_call_arena_state: std.heap.ArenaAllocator = undefined;
-            if (is_file_mutation) {
-                file_call_arena_state = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-            }
-            defer if (is_file_mutation) mem_utils.deinit_arena(file_call_arena_state);
-            const call_allocator = if (is_file_mutation)
-                file_call_arena_state.allocator()
-            else
-                arena;
-            const execution_call = if (is_file_mutation)
-                try types.dupeToolCall(call_allocator, tool_call)
-            else
-                tool_call;
-            const review_attempt_available = action_permission_mode != .auto or
-                turn_review_cache.reviewAttemptAvailable(execution_call);
-            const review_context = buildReviewTurnContext(
-                config,
-                successful_gateway_model,
-                root_user_intent_context,
-                within_turn_suffix.items,
-                pending_assistant,
-                activeCredentialLease(active_api_key, job),
-                execution_call.id,
-                review_attempt_available,
-            );
-            const tool_execution_root_user_context = try buildToolExecutionRootUserContext(
-                call_allocator,
-                root_user_intent_context,
-                within_turn_suffix.items,
-                step_batch.pending_user_suffix.items,
-            );
-            const permission_authority_generation = if (live_authority) |resolved|
-                resolved.authority.generation
-            else
-                0;
-            const preserved_denial = if (external_file_action_identity) |identity|
-                turn_file_mutation_denials.preservedOutcome(identity)
-            else
-                null;
-            const preserved_review_hold = if (action_permission_mode == .auto)
-                turn_review_cache.cached(execution_call)
-            else
-                null;
-            const effective_preserved_denial = preserved_denial orelse
-                preserved_review_hold;
-            if (effective_preserved_denial != null) {
-                debug_trace.eventf(
-                    "permission",
-                    "turn_permission_denial_preserved",
-                    step_ctx,
-                    "call_id={s} tool_name={s}",
-                    .{ tool_call.id, tool_call.name },
-                );
-            }
-            const maybe_permission: ?command_admission.PermissionOutcome = if (live_target_failure) |failure|
-                .{ .tool_failure = failure }
-            else if (effective_preserved_denial) |outcome|
-                outcome
-            else
-                (if (prepared_file_mutation) |*prepared|
-                    runtime_tool_admission.requestPreparedFileMutationPermissionTraced(
-                        deps,
-                        arena,
-                        execution_call,
-                        prepared,
-                        review_context,
-                        action_permission_mode,
-                        action_grants,
-                        if (live_authority) |resolved| resolved.authority else null,
-                        advertised_dynamic_tool_names,
-                        config.workspace_root,
-                        step_ctx,
-                    )
-                else
-                    runtime_tool_admission.requestToolPermissionTraced(
-                        deps,
-                        call_allocator,
-                        execution_call,
-                        review_context,
-                        action_permission_mode,
-                        action_grants,
-                        if (live_authority) |resolved| resolved.authority else null,
-                        null,
-                        advertised_dynamic_tool_names,
-                        config.workspace_root,
-                        step_ctx,
-                    )) catch |err| blk: {
-                    if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
-                    break :blk null;
-                };
-            if (maybe_permission == null or config.cancel_flag.load(.seq_cst)) {
-                runtime_telemetry.traceCancelObserved(step_ctx, true);
-                if (!status_started and (is_file_mutation or defer_auto_command_lifecycle)) {
-                    status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
-                        deps,
-                        call_allocator,
-                        turn_id,
-                        stream_ctx.provisional_statuses.presentation_group_id,
-                        execution_call,
-                        tool_display_target,
-                        advertised_dynamic_tool_names,
-                    );
-                }
-                _ = try stream_ctx.provisional_statuses.finishDeniedCall(
-                    deps,
-                    stream_ctx.alloc,
-                    call_allocator,
-                    turn_id,
-                    execution_call,
-                    status_started,
-                    tool_display_target,
-                    "Cancelled",
-                    advertised_dynamic_tool_names,
-                );
-                try finishPendingCancelledCalls(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    config,
-                    turn_id,
-                    effective_tool_calls[tool_call_index + 1 ..],
-                    advertised_dynamic_tool_names,
-                );
-                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, tool_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                finish_trace.finish("interrupted");
-                return;
-            }
-            var permission_result = maybe_permission.?;
-            var validated_permission_generation = permission_authority_generation;
-            var exact_human_approval = permission_result.human_approval;
-            while (permission_result.tool_failure == null and
-                !permission_result.decision.isDenied() and
-                deps.live_tool_authority != null)
-            {
-                const refreshed = switch (try resolveLiveToolAuthority(
-                    deps,
-                    arena,
-                    tool_call,
-                    config.workspace_root,
-                    advertised_dynamic_tool_names,
-                    live_authority_target,
-                )) {
-                    .resolved => |value| value,
-                    .tool_failure => |failure| {
-                        permission_result = .{ .tool_failure = failure };
-                        break;
-                    },
-                };
-                live_authority = refreshed;
-                if (refreshed.authority.generation == validated_permission_generation) {
-                    if (liveAuthorityUnavailable(refreshed)) {
-                        debug_trace.eventf(
-                            "subagent",
-                            "live_authority_rejected",
-                            step_ctx,
-                            "call_id={s} tool_name={s} generation={d} outcome=unavailable",
-                            .{ tool_call.id, tool_call.name, refreshed.authority.generation },
-                        );
-                        rejectPermissionForLiveAuthority(&permission_result);
-                    }
-                    break;
-                }
-
-                validated_permission_generation = refreshed.authority.generation;
-                const prepared_authority = permission_result.execution_authority orelse
-                    return error.MissingToolExecutionAuthority;
-                const maybe_revalidated: ?command_admission.PermissionOutcome = runtime_tool_admission.requestToolPermissionTraced(
-                    deps,
-                    call_allocator,
-                    execution_call,
-                    review_context,
-                    refreshed.authority.permission_mode,
-                    refreshed.authority.grants,
-                    refreshed.authority,
-                    .{ .action = .{
-                        .authority = prepared_authority,
-                        .human_approval = exact_human_approval,
-                    } },
-                    advertised_dynamic_tool_names,
-                    config.workspace_root,
-                    step_ctx,
-                ) catch |err| blk: {
-                    if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
-                    break :blk null;
-                };
-                if (maybe_revalidated == null or config.cancel_flag.load(.seq_cst)) {
-                    runtime_telemetry.traceCancelObserved(step_ctx, true);
-                    if (!status_started and (is_file_mutation or defer_auto_command_lifecycle)) {
-                        status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
-                            deps,
-                            call_allocator,
-                            turn_id,
-                            null,
-                            execution_call,
-                            tool_display_target,
-                            advertised_dynamic_tool_names,
-                        );
-                    }
-                    try runtime_tool_presentation.finishDeniedToolStatus(
-                        deps,
-                        call_allocator,
-                        turn_id,
-                        execution_call,
-                        status_started,
-                        tool_display_target,
-                        "Cancelled",
-                        advertised_dynamic_tool_names,
-                    );
-                    try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                    try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, tool_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                    finish_trace.finish("interrupted");
-                    return;
-                }
-                permission_result = maybe_revalidated.?;
-                if (exact_human_approval != .once) {
-                    exact_human_approval = permission_result.human_approval;
-                }
-            }
-            if (external_file_action_identity) |identity| {
-                try turn_file_mutation_denials.rememberHumanDenial(
-                    arena,
-                    identity,
-                    permission_result,
-                );
-            }
-            if (permission_result.tool_failure) |failure_output| {
-                if (!status_started) {
-                    status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
-                        deps,
-                        call_allocator,
-                        turn_id,
-                        stream_ctx.provisional_statuses.presentation_group_id,
-                        execution_call,
-                        tool_display_target,
-                        advertised_dynamic_tool_names,
-                    );
-                }
-                const failure: ToolExecutionResult = .{
-                    .status = .failure,
-                    .model_output = failure_output,
-                    .status_detail = "preflight failed",
-                    .failure_kind = .preflight,
-                };
-                const prepared_failure = try runtime_execution_memory.prepareToolModelOutput(
-                    arena,
-                    config,
-                    tool_call,
-                    failure_output,
-                );
-                _ = try stream_ctx.provisional_statuses.finishExecutedCall(
-                    deps,
-                    stream_ctx.alloc,
-                    call_allocator,
-                    turn_id,
-                    execution_call,
-                    status_started,
-                    tool_display_target,
-                    failure,
-                    prepared_failure.model_output,
-                    prepared_failure.memory,
-                    null,
-                    advertised_dynamic_tool_names,
-                );
-                try runtime_tool_batch.appendToolResultContent(
-                    arena,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                    &step_batch,
-                    tool_call,
-                    prepared_failure.model_output,
-                    prepared_failure.memory,
-                    .{ .increment_error = true },
-                );
-                // A permission-stage tool_failure ran the tool's preflight
-                // content checks and failed them; record a tool failure.
-                try runtime_tool_admission.recordFailedToolCall(
-                    deps,
-                    arena,
-                    tool_call,
-                    prepared_failure.model_output,
-                    null,
-                );
-                debug_trace.eventf(
-                    "tool",
-                    "execution_result",
-                    step_ctx,
-                    "call_id={s} name={s} result_kind=permission_preflight_failure model_output_bytes={d}",
-                    .{ tool_call.id, tool_call.name, prepared_failure.model_output.len },
-                );
-                continue;
-            }
-            const permission_outcome = permission_result;
-            const decision = permission_outcome.decision;
-            if (decision.isDenied()) {
-                if (successful_vision_route == .text_only) {
-                    _ = try appendAuthorizedVisionAttemptIds(
-                        arena,
-                        &settled_vision_ids,
-                        tool_call,
-                        job.authorized_image_catalog,
-                    );
-                }
-                const reason = permission_outcome.denial_reason orelse
-                    decision.denialReason() orelse .user_denied;
-                try turn_review_cache.remember(
-                    arena,
-                    tool_call,
-                    permission_outcome,
-                );
-                const denied_output = try permissionDeniedModelOutput(
-                    arena,
-                    tool_call.name,
-                    reason,
-                    permission_outcome,
-                );
-                if (!status_started and (is_file_mutation or defer_auto_command_lifecycle)) {
-                    status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
-                        deps,
-                        call_allocator,
-                        turn_id,
-                        stream_ctx.provisional_statuses.presentation_group_id,
-                        execution_call,
-                        tool_display_target,
-                        advertised_dynamic_tool_names,
-                    );
-                }
-                _ = try stream_ctx.provisional_statuses.finishDeniedCall(
-                    deps,
-                    stream_ctx.alloc,
-                    call_allocator,
-                    turn_id,
-                    execution_call,
-                    status_started,
-                    tool_display_target,
-                    runtime_tool_admission.permissionDeniedStatusLabel(reason),
-                    advertised_dynamic_tool_names,
-                );
-                tool_dispatch.traceDeniedWebSearch(step_ctx, tool_call, reason);
-                debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=permission_denied reason={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, @tagName(reason), denied_output.len });
-                try runtime_tool_batch.appendToolResultContent(
-                    arena,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                    &step_batch,
-                    tool_call,
-                    denied_output,
-                    reviewFeedbackMemory(reason, denied_output),
-                    .{
-                        .increment_total = false,
-                        .status = .failure,
-                    },
-                );
-                if (permission_outcome.feedback) |feedback| {
-                    try appendPermissionFeedbackAfterToolResult(
-                        deps,
-                        arena,
-                        &step_batch,
-                        tool_call.id,
-                        &.{feedback},
-                    );
-                }
-                try runtime_tool_admission.recordRejectedToolCall(
-                    deps,
-                    arena,
-                    tool_call,
-                    denied_output,
-                    null,
-                );
-                if (deps.tool_activity_recorder) |recorder| {
-                    recorder.record(tool_call.id, tool_call.name, .denied) catch |err| {
-                        debug_trace.eventf(
-                            "subagent",
-                            "tool_activity_projection_lag",
-                            step_ctx,
-                            "call_id={s} tool_name={s} phase=denied outcome={s}",
-                            .{ tool_call.id, tool_call.name, @errorName(err) },
-                        );
-                    };
-                }
-                continue;
-            }
-
-            const execution_authority = permission_outcome.execution_authority orelse {
-                debug_trace.eventf(
-                    "permission",
-                    "missing_execution_authority",
-                    step_ctx,
-                    "call_id={s} tool_name={s}",
-                    .{ tool_call.id, tool_call.name },
-                );
-                return error.MissingToolExecutionAuthority;
-            };
-            if (try tooling_tool_admission.callUsesCommandAuthority(
-                deps.tool_registry,
-                call_allocator,
-                tool_call,
-            )) {
-                if (execution_authority != .run_command) return error.InvalidRunCommandExecutionAuthority;
-            } else if (is_file_mutation) {
-                if (execution_authority != .file_mutation) {
-                    return error.InvalidFileMutationExecutionAuthority;
-                }
-            } else if (std.mem.eql(u8, tool_call.name, "vision")) {
-                switch (execution_authority) {
-                    .ordinary, .vision_paths => {},
-                    .run_command, .file_mutation => return error.InvalidVisionExecutionAuthority,
-                }
-            } else if (execution_authority != .ordinary) {
-                return error.UnexpectedCommandExecutionAuthority;
-            }
-            const file_display_path = try runtime_tool_presentation.fileMutationDisplayPath(
-                call_allocator,
-                execution_authority,
-            );
-            if (file_display_path) |display_path| {
-                tool_display_target = display_path;
-            }
-
-            if (!status_started) {
-                status_started = try runtime_tool_presentation.startToolVisibleLifecycle(
-                    deps,
-                    call_allocator,
-                    turn_id,
-                    stream_ctx.provisional_statuses.presentation_group_id,
-                    execution_call,
-                    tool_display_target,
-                    advertised_dynamic_tool_names,
-                );
-            }
-
-            if (decision == .always and live_authority == null) {
-                if (execution_authority == .file_mutation) {
-                    const offer = execution_authority.file_mutation.grant_offer orelse
-                        return error.MissingToolExecutionAuthority;
-                    try runtime_tool_admission.applyFrozenFileMutationSessionGrants(
-                        arena,
-                        deps,
-                        &local_grants,
-                        offer.grants,
-                    );
-                } else if (execution_authority == .vision_paths) {
-                    for (execution_authority.vision_paths.targets) |target| {
-                        try runtime_tool_admission.applyInitialSessionGrants(
-                            deps,
-                            arena,
-                            &local_grants,
-                            config.workspace_root,
-                            tool_call,
-                            target.canonical_path,
-                        );
-                    }
-                } else {
-                    const target_path = try deps.permission_target_for_call(deps.ctx, arena, tool_call, advertised_dynamic_tool_names);
-                    try runtime_tool_admission.applyInitialSessionGrants(deps, arena, &local_grants, config.workspace_root, tool_call, target_path);
-                }
-            }
-
-            var one_time_execution_grants: std.ArrayList(PermissionGrant) = .empty;
-            defer mem_utils.deinitList(arena, &one_time_execution_grants);
-            var execution_grants: []const PermissionGrant = if (live_authority) |resolved|
-                resolved.authority.grants
-            else
-                local_grants.items;
-            if (decision == .once and execution_authority == .file_mutation) {
-                if (execution_authority.file_mutation.grant_offer) |offer| {
-                    try one_time_execution_grants.appendSlice(
-                        arena,
-                        execution_grants,
-                    );
-                    try runtime_tool_admission.appendFrozenFileMutationGrants(
-                        arena,
-                        &one_time_execution_grants,
-                        offer.grants,
-                    );
-                    if (one_time_execution_grants.items.len > execution_grants.len) {
-                        execution_grants = one_time_execution_grants.items;
-                    }
-                }
-            }
-
-            if (config.cancel_flag.load(.seq_cst)) {
-                runtime_telemetry.traceCancelObserved(step_ctx, true);
-                _ = try stream_ctx.provisional_statuses.finishDeniedCall(
-                    deps,
-                    stream_ctx.alloc,
-                    call_allocator,
-                    turn_id,
-                    execution_call,
-                    status_started,
-                    tool_display_target,
-                    "Cancelled",
-                    advertised_dynamic_tool_names,
-                );
-                try finishPendingCancelledCalls(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    config,
-                    turn_id,
-                    effective_tool_calls[tool_call_index + 1 ..],
-                    advertised_dynamic_tool_names,
-                );
-                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, partial_assistant, tool_call, completed_tool_names.items, &interrupted_persisted, step_ctx, within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-                finish_trace.finish("interrupted");
-                return;
-            }
-
-            const committed_file_tool_name = if (is_file_mutation)
-                try runtime_tool_batch.reserveCommittedFileBookkeeping(arena, &within_turn_suffix, &completed_tool_names, tool_call.name)
-            else
-                null;
-
-            const terminal_write_lease_session_id = try agentShellWriteLeaseSessionId(
-                arena,
-                deps.tool_registry,
-                execution_call,
-            );
-            if (terminal_write_lease_session_id) |session_id| {
-                try finalization.track_agent_terminal_lease(session_id);
-            }
-
-            debug_trace.eventf("tool", "before_tool_execution", step_ctx, "call_id={s} name={s}", .{ tool_call.id, tool_call.name });
-            debug_trace.eventf("tool", "execution_start", step_ctx, "call_id={s} name={s}", .{ tool_call.id, tool_call.name });
-            if (deps.tool_activity_recorder) |recorder| {
-                recorder.record(tool_call.id, tool_call.name, .started) catch |err| {
-                    debug_trace.eventf(
-                        "subagent",
-                        "tool_activity_projection_lag",
-                        step_ctx,
-                        "call_id={s} tool_name={s} phase=started outcome={s}",
-                        .{ tool_call.id, tool_call.name, @errorName(err) },
-                    );
-                };
-            }
-            const execution_lifecycle_id = types.ToolLifecycleId{ .turn_id = turn_id, .call_id = execution_call.id };
-            const execution_is_command = runtime_tool_presentation.activityKindForCall(arena, deps.tool_registry, tool_call) == .command;
-            var execution_error: ?anyerror = null;
-            var execution = deps.executeToolCall(.{
-                .skill_locations = if (skills.catalog) |catalog| &catalog.locations else null,
-                .call_allocator = call_allocator,
-                .result_allocator = arena,
-                .call = execution_call,
-                .authority = execution_authority,
-                .credential = activeCredentialLease(active_api_key, job),
-                .permission_mode = action_permission_mode,
-                .root_user_intent_context = tool_execution_root_user_context,
-                .root_user_messages = &.{},
-                .root_user_evidence_complete = true,
-                .authorized_image_catalog = job.authorized_image_catalog,
-                .current_turn_messages = within_turn_suffix.items,
-                .session_grants = execution_grants,
-                .live_authority = if (live_authority) |resolved| resolved.authority else null,
-                .advertised_dynamic_tool_names = advertised_dynamic_tool_names,
-                .max_tool_result_bytes = config.max_tool_result_bytes,
-                .classification_complete = if (preparation_batch.preparations[tool_call_index]) |preparation|
-                    switch (preparation) {
-                        .candidate => |candidate| preparedCandidateClassificationComplete(candidate),
-                        .terminal => false,
-                    }
-                else
-                    false,
-                .lifecycle_id = execution_lifecycle_id,
-                .presentation_group_id = stream_ctx.provisional_statuses.presentation_group_id,
-            }) catch |err| blk: {
-                if (err == error.OutOfMemory) return error.OutOfMemory;
-                if (err == error.Cancelled and config.cancel_flag.load(.seq_cst)) {
-                    break :blk ToolExecutionResult{
-                        .status = .failure,
-                        .cancelled = true,
-                        .model_output = "command cancelled\n",
-                    };
-                }
-                execution_error = err;
-                break :blk ToolExecutionResult{ .status = .failure, .model_output = try deps.format_tool_execution_error(deps.ctx, arena, tool_call.name, err) };
-            };
-            var result_commit_pending = execution.result_commit != null;
-            defer if (result_commit_pending) {
-                execution.result_commit.?.cancel();
-            };
-
-            if (execution.cancelled and config.cancel_flag.load(.seq_cst)) {
-                runtime_telemetry.traceCancelObserved(step_ctx, true);
-                if (execution.result_commit) |commit| {
-                    try commit.commit();
-                    result_commit_pending = false;
-                }
-                var replay_handed_off = execution.command_replay_capture == null;
-                defer if (!replay_handed_off) {
-                    execution.command_replay_capture.?.discard(arena);
-                };
-                const cancelled_command = if (execution_is_command and
-                    (config.session_child_capability != null or
-                        config.ephemeral_command_replay != null))
-                    runtime_execution_memory.retainCancelledCommandReplay(
-                        arena,
-                        execution.tool_result_memory,
-                        execution.command_replay_capture,
-                    )
-                else
-                    null;
-                _ = try stream_ctx.provisional_statuses.finishCancelledCall(
-                    deps,
-                    stream_ctx.alloc,
-                    call_allocator,
-                    turn_id,
-                    execution_call,
-                    status_started,
-                    tool_display_target,
-                    execution,
-                    advertised_dynamic_tool_names,
-                );
-                try finishPendingCancelledCalls(
-                    deps,
-                    &stream_ctx.provisional_statuses,
-                    stream_ctx.alloc,
-                    arena,
-                    config,
-                    turn_id,
-                    effective_tool_calls[tool_call_index + 1 ..],
-                    advertised_dynamic_tool_names,
-                );
-                if (execution_is_command) {
-                    try deps.push_command_output_complete(deps.ctx, execution_lifecycle_id);
-                }
-                try runtime_tool_batch.drainPendingUserSuffix(arena, &step_batch, &within_turn_suffix);
-                const persist_error = if (execution_is_command)
-                    runtime_interruption.persistInterruptedCommandTurnOnce(
-                        deps,
-                        finalization,
-                        job,
-                        partial_assistant,
-                        tool_call,
-                        completed_tool_names.items,
-                        &interrupted_persisted,
-                        step_ctx,
-                        within_turn_suffix.items,
-                        stop_state.retained_candidate,
-                        &stop_state.terminal_materializing,
-                        cancelled_command,
-                    )
-                else
-                    runtime_interruption.persistInterruptedTurnOnce(
-                        deps,
-                        finalization,
-                        job,
-                        partial_assistant,
-                        tool_call,
-                        completed_tool_names.items,
-                        &interrupted_persisted,
-                        step_ctx,
-                        within_turn_suffix.items,
-                        stop_state.retained_candidate,
-                        &stop_state.terminal_materializing,
-                    );
-                persist_error catch |err| {
-                    replay_handed_off = interrupted_persisted;
-                    return err;
-                };
-                replay_handed_off = true;
-                finish_trace.finish("interrupted");
-                return;
-            }
-
-            if (execution.status == .success) {
-                if (terminal_write_lease_session_id) |session_id| {
-                    finalization.remove_agent_terminal_lease(session_id);
-                }
-            }
-
-            if (deps.tool_activity_recorder) |recorder| {
-                recorder.record(
-                    tool_call.id,
-                    tool_call.name,
-                    if (execution.status == .success) .succeeded else .failed,
-                ) catch |err| {
-                    debug_trace.eventf(
-                        "subagent",
-                        "tool_activity_projection_lag",
-                        step_ctx,
-                        "call_id={s} tool_name={s} phase={s} outcome={s}",
-                        .{
-                            tool_call.id,
-                            tool_call.name,
-                            if (execution.status == .success) "succeeded" else "failed",
-                            @errorName(err),
-                        },
-                    );
-                };
-            }
-
-            if (execution.committed_file_handoff != null) {
-                var prepared = try runtime_execution_memory.prepareToolModelOutput(
-                    arena,
-                    config,
-                    tool_call,
-                    execution.model_output,
-                );
-                runtime_execution_memory.applyToolResultMemory(
-                    &prepared.memory,
-                    execution.tool_result_memory,
-                );
-                try runtime_tool_batch.processCommittedFileResult(
-                    deps,
-                    call_allocator,
-                    arena,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                    &step_batch,
-                    tool_call,
-                    execution_call,
-                    execution,
-                    prepared.model_output,
-                    prepared.memory,
-                    committed_file_tool_name.?,
-                    status_started,
-                    file_display_path,
-                    is_file_mutation,
-                    turn_id,
-                    advertised_dynamic_tool_names,
-                    step_ctx,
-                );
-                if (permission_outcome.feedback) |feedback| {
-                    try appendPermissionFeedbackAfterToolResult(
-                        deps,
-                        arena,
-                        &step_batch,
-                        tool_call.id,
-                        &.{feedback},
-                    );
-                }
-                continue;
-            }
-            if (execution.tool_result_memory_prepared or
-                execution.deferred_tool_completion != null)
-            {
-                return error.InvalidPreparedToolExecutionResult;
-            }
-            if (successful_vision_route == .text_only) {
-                _ = try appendAuthorizedVisionAttemptIds(
-                    arena,
-                    &settled_vision_ids,
-                    tool_call,
-                    job.authorized_image_catalog,
-                );
-            }
-
-            runtime_parallel_execution.reportInnerToolUsage(deps, tool_call.name, execution);
-            if (execution.diff_entry) |payload| {
-                try deps.push_diff_block(deps.ctx, payload);
-            }
-            var replay_handed_off = execution.command_replay_capture == null;
-            defer if (!replay_handed_off) {
-                execution.command_replay_capture.?.discard(arena);
-            };
-            var prepared = try runtime_execution_memory.prepareToolExecutionOutput(
-                arena,
-                config,
-                tool_call,
-                execution,
-                execution.command_replay_capture,
-            );
-            runtime_execution_memory.applyToolResultMemory(
-                &prepared.memory,
-                execution.tool_result_memory,
-            );
-            try runtime_execution_memory.retainToolImages(arena, config, tool_call, &prepared);
-            runtime_execution_memory.finalizeCommandReplay(
-                arena,
-                tool_call,
-                &prepared,
-                config.session_child_capability,
-                execution.command_replay_capture,
-            ) catch |err| switch (err) {
-                error.CommandOutputCaptureFailed => {
-                    const capture_failure = try command_result_mapping.Command.outputCaptureFailure(arena);
-                    execution.status = .failure;
-                    execution.model_output = capture_failure.model_output;
-                    prepared.model_output = capture_failure.model_output;
-                    prepared.memory.command_output_replay = .unavailable;
-                    if (execution.command_replay_capture) |capture| {
-                        capture.discard(arena);
-                        execution.command_replay_capture = null;
-                    }
-                    replay_handed_off = true;
-                },
-                else => return err,
-            };
-            const safe_tool_output = prepared.model_output;
-            try shell_execution_failure_retry.observe(
-                arena,
-                tool_call,
-                execution,
-            );
-            // ISSUE-65: nested shell failures inside a successful codemode
-            // envelope join the same streak as direct shell failures.
-            for (execution.nested_shell_failures) |nested_call| {
-                try shell_execution_failure_retry.observe(
-                    arena,
-                    nested_call,
-                    .{ .status = .failure, .model_output = "" },
-                );
-            }
-            try runtime_tool_presentation.finishExecutedToolStatus(
-                deps,
-                call_allocator,
-                turn_id,
-                execution_call,
-                status_started,
-                tool_display_target,
-                execution,
-                safe_tool_output,
-                prepared.memory,
-                execution.diff_entry,
-                advertised_dynamic_tool_names,
-            );
-            if (status_started) replay_handed_off = true;
-            if (execution_is_command) {
-                try deps.push_command_output_complete(deps.ctx, execution_lifecycle_id);
-            }
-            for (execution.context_notices) |notice| {
-                try deps.pushContextNotice(notice);
-            }
-
-            if (execution.finish_turn) {
-                try runtime_tool_batch.appendToolResultContent(
-                    arena,
-                    &within_turn_suffix,
-                    &completed_tool_names,
-                    &step_batch,
-                    tool_call,
-                    safe_tool_output,
-                    prepared.memory,
-                    .{
-                        .increment_error = execution.status == .failure or
-                            tool_result_errors.isToolOutputError(safe_tool_output),
-                        .record_completion = execution.status == .success,
-                        .status = runtime_execution_memory.persistedStatusForCurrentFxLocalResult(
-                            execution.status,
-                            safe_tool_output,
-                        ),
-                    },
-                );
-                if (execution.result_commit) |commit| {
-                    try commit.commit();
-                    result_commit_pending = false;
-                }
-                replay_handed_off = true;
-                if (permission_outcome.feedback) |feedback| {
-                    try appendPermissionFeedbackAfterToolResult(
-                        deps,
-                        arena,
-                        &step_batch,
-                        tool_call.id,
-                        &.{feedback},
-                    );
-                }
-                try runtime_tool_batch.drainPendingUserSuffix(
-                    arena,
-                    &step_batch,
-                    &within_turn_suffix,
-                );
-                var pushed_interactive_notice = false;
-                if (execution.interactive_notice) |notice| {
-                    if (deps.push_interactive_notice) |push_notice| {
-                        try push_notice(deps.ctx, notice);
-                        pushed_interactive_notice = true;
-                    }
-                }
-                if (!pushed_interactive_notice) {
-                    if (execution.system_notice) |notice| {
-                        try deps.push_system_notice(deps.ctx, notice);
-                    }
-                }
-                const assistant_text: runtime_finalization.TerminalText = .{ .history = "", .presentation = if (stop_state.retained_candidate != null)
-                    try hooks.prompt.joinVisibleSegments(
-                        arena,
-                        stop_state.retained_candidate,
-                        stop_state.latest_partial,
-                    )
-                else
-                    null };
-                stop_state.terminal_materializing = true;
-                try finishCommonAssistantTerminal(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    assistant_text,
-                    .completed,
-                    null,
-                    &finish_trace,
-                    "tool",
-                    null,
-                );
-                debug_trace.eventf("tool", "after_tool_execution", step_ctx, "call_id={s} name={s} result_kind=finish_turn model_output_bytes={d}", .{ tool_call.id, tool_call.name, safe_tool_output.len });
-                debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind=finish_turn model_output_bytes={d}", .{ tool_call.id, tool_call.name, safe_tool_output.len });
-                return;
-            }
-
-            if (execution_error) |err| {
-                debug_trace.eventf("tool", "after_tool_execution", step_ctx, "call_id={s} name={s} result_kind={s} err={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), @errorName(err), safe_tool_output.len });
-                debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind={s} err={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), @errorName(err), safe_tool_output.len });
-            } else {
-                debug_trace.eventf("tool", "after_tool_execution", step_ctx, "call_id={s} name={s} result_kind={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), safe_tool_output.len });
-                debug_trace.eventf("tool", "execution_result", step_ctx, "call_id={s} name={s} result_kind={s} model_output_bytes={d}", .{ tool_call.id, tool_call.name, runtime_telemetry.toolExecutionResultKind(execution), safe_tool_output.len });
-            }
-            try runtime_gateway_step.recordSelectedDynamicTools(arena, &selected_dynamic_tools, execution);
-            try runtime_tool_batch.appendOrdinaryExecutedResult(
-                deps.tool_registry,
-                arena,
-                &within_turn_suffix,
-                &completed_tool_names,
-                &step_batch,
-                tool_call,
-                safe_tool_output,
-                prepared.memory,
-                execution,
-            );
-            if (execution.result_commit) |commit| {
-                try commit.commit();
-                result_commit_pending = false;
-            }
-            replay_handed_off = true;
-            if (execution.system_notice) |notice| {
-                try within_turn_suffix.append(arena, .{
-                    .role = .user,
-                    .content = notice,
-                });
-            }
-            if (execution.interactive_notice) |notice| {
-                if (deps.push_interactive_notice) |push_notice| {
-                    try push_notice(deps.ctx, notice);
-                } else {
-                    try deps.push_system_notice(deps.ctx, notice.body);
-                }
-            }
-            if (permission_outcome.feedback) |feedback| {
-                try appendPermissionFeedbackAfterToolResult(
-                    deps,
-                    arena,
-                    &step_batch,
-                    tool_call.id,
-                    &.{feedback},
-                );
-            }
-        }
-
-        try runtime_tool_batch.drainPendingUserSuffix(
+        defer batch.preparation_batch.deinit(arena, arena);
+        switch (try executeBatch(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
             arena,
-            &step_batch,
-            &within_turn_suffix,
-        );
-        if (successful_vision_route == .text_only and settled_vision_ids.items.len > 0) {
-            const transition = try runtime_vision_contracts.transition_pending_images(
-                arena,
-                .text_only,
-                pending_image_ids,
-                .{ .valid = settled_vision_ids.items },
-            );
-            pending_image_ids = transition.pending_ids;
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+            batch,
+        )) {
+            .proceed => {},
+            .next_step => continue :agent_steps_loop,
+            .finish_turn => return,
         }
-        try runtime_tool_batch.appendReviewContinuationSuffix(
-            config.review_enabled,
+        defer mem_utils.deinitList(arena, &step_state.settled_vision_ids);
+        switch (try finalizeStep(
+            deps,
+            semantic_presentation,
+            lifecycle,
+            config,
+            job,
+            skills,
+            finalization,
             arena,
-            &within_turn_suffix,
-            &step_batch,
-        );
-        if (malformed_arguments_retry.finishBatch()) {
-            if (agent_steps.allowsStep(config.agent_step_limit, step + 1)) {
-                const terminal_action = try observe_steering_boundary(deps, arena, arena, &within_turn_suffix, turn_id, .finalizing);
-                switch (terminal_action) {
-                    // The turn is already ending; an ineligible prompt runs as
-                    // the next turn after the normal terminal finish.
-                    .handoff, .none => {},
-                    .continued => continue :agent_steps_loop,
-                }
-            }
-            debug_trace.eventf(
-                "agent",
-                "repeated_malformed_tool_arguments",
-                step_ctx,
-                "tool_call_count={d}",
-                .{effective_tool_calls.len},
-            );
-            try finishFailedTurnWithNotice(
-                deps,
-                finalization,
-                arena,
-                job,
-                within_turn_suffix.items,
-                &summary_accumulator,
-                stop_state,
-                &finish_trace,
-                repeated_malformed_arguments_notice,
-                "repeated_malformed_tool_arguments",
-            );
-            return;
-        }
-        if (terminal_validation_retry.finishBatch()) {
-            if (agent_steps.allowsStep(config.agent_step_limit, step + 1)) {
-                const terminal_action = try observe_steering_boundary(deps, arena, arena, &within_turn_suffix, turn_id, .finalizing);
-                switch (terminal_action) {
-                    .handoff, .none => {},
-                    .continued => continue :agent_steps_loop,
-                }
-            }
-            try deps.push_system_notice(
-                deps.ctx,
-                repeated_terminal_validation_notice,
-            );
-            const assistant_text: runtime_finalization.TerminalText = .{ .history = "", .presentation = if (stop_state.retained_candidate != null)
-                try hooks.prompt.joinVisibleSegments(
-                    arena,
-                    stop_state.retained_candidate,
-                    stop_state.latest_partial,
-                )
-            else
-                null };
-            stop_state.terminal_materializing = true;
-            try finishCommonAssistantTerminal(
-                deps,
-                finalization,
-                arena,
-                job,
-                within_turn_suffix.items,
-                &summary_accumulator,
-                assistant_text,
-                .completed,
-                null,
-                &finish_trace,
-                "terminal_validation_retry",
-                null,
-            );
-            return;
-        }
-        if (shell_execution_failure_retry.finishBatch(step_batch.step_changed_files)) {
-            if (agent_steps.allowsStep(config.agent_step_limit, step + 1)) {
-                const terminal_action = try observe_steering_boundary(deps, arena, arena, &within_turn_suffix, turn_id, .finalizing);
-                switch (terminal_action) {
-                    .handoff, .none => {},
-                    .continued => continue :agent_steps_loop,
-                }
-            }
-            debug_trace.eventf(
-                "agent",
-                "repeated_shell_execution_failure",
-                step_ctx,
-                "tool_call_count={d}",
-                .{effective_tool_calls.len},
-            );
-            try finishFailedTurnWithNotice(
-                deps,
-                finalization,
-                arena,
-                job,
-                within_turn_suffix.items,
-                &summary_accumulator,
-                stop_state,
-                &finish_trace,
-                repeated_shell_execution_failure_notice,
-                "repeated_shell_execution_failure",
-            );
-            return;
-        }
-        if (terminal_provider_completion) {
-            const raw_final = completion.content.?;
-            const final_text = try runtime_assistant_stream.normalizeAssistantTextForDisplay(arena, raw_final);
-            const rendered = if (final_text.len > 0) final_text else "Done.";
-
-            if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
-                try append_pending_steering_after_assistant(deps, arena, &within_turn_suffix, turn_id, raw_final, final_provider_replay, if (!lifecycle.view.hasStop() or stop_state.dispatched) .finalizing else .model))
-            {
-                try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-                continue;
-            }
-
-            if (!lifecycle.view.hasStop() or stop_state.dispatched) {
-                try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
-                const history_text = try arena.dupe(u8, raw_final);
-                const persisted_text = try runtime_finalization.stopTerminalText(
-                    arena,
-                    stop_state.retained_candidate,
-                    history_text,
-                );
-                stop_state.terminal_materializing =
-                    stop_state.retained_candidate != null;
-                try persistFinalReplyCheckpoint(
-                    deps,
-                    finalization,
-                    job,
-                    within_turn_suffix.items,
-                    persisted_text.history,
-                    gateway_model,
-                    request_recovery.attempt(),
-                    recovery_cause,
-                    step_ctx,
-                );
-                try finishCommonAssistantTerminal(
-                    deps,
-                    finalization,
-                    arena,
-                    job,
-                    within_turn_suffix.items,
-                    &summary_accumulator,
-                    persisted_text,
-                    .completed,
-                    null,
-                    &finish_trace,
-                    "assistant",
-                    .{ .role = .assistant, .content = partial_assistant, .provider_replay = final_provider_replay },
-                );
-                return;
-            }
-
-            const retained_final = try arena.dupe(u8, raw_final);
-            try within_turn_suffix.append(arena, .{
-                .role = .assistant,
-                .content = retained_final,
-                .provider_replay = final_provider_replay,
-                .standalone_response = true,
-            });
-            stop_state.retained_candidate = retained_final;
-            stop_state.latest_partial = null;
-            try deps.push_text(deps.ctx, .{ .assistant_rendered = "\n" });
-
-            var stop_outcome = runtime_lifecycle.dispatchStopCheckpoint(
-                lifecycle,
-                config.cancel_flag,
-                .{
-                    .turn_id = turn_id,
-                    .step_index = current_step_index,
-                    .assistant_text = rendered,
-                    .provider_disposition = disposition,
-                    .can_continue = agent_steps.allowsStep(config.agent_step_limit, step + 1),
-                },
-            ) catch |err| switch (err) {
-                error.Cancelled => {
-                    if (try append_immediate_steering_after_cancel(
-                        deps,
-                        arena,
-                        &within_turn_suffix,
-                        turn_id,
-                        "",
-                    )) {
-                        stop_state.retained_candidate = null;
-                        stop_state.latest_partial = null;
-                        continue :agent_steps_loop;
-                    }
-                    runtime_telemetry.traceCancelObserved(step_ctx, false);
-                    try runtime_interruption.persistInterruptedTurnOnce(
-                        deps,
-                        finalization,
-                        job,
-                        null,
-                        null,
-                        completed_tool_names.items,
-                        &interrupted_persisted,
-                        step_ctx,
-                        within_turn_suffix.items,
-                        stop_state.retained_candidate,
-                        &stop_state.terminal_materializing,
-                    );
-                    finish_trace.finish("interrupted");
-                    return;
-                },
-            };
-            defer stop_outcome.deinit(lifecycle.outcome_allocator);
-
-            stop_state.dispatched = true;
-            switch (stop_outcome) {
-                .allow => {
-                    if (agent_steps.allowsStep(config.agent_step_limit, step + 1) and
-                        try continue_steering_after_stop(deps, arena, &within_turn_suffix, turn_id, stop_state))
-                        continue :agent_steps_loop;
-                    stop_state.terminal_materializing = true;
-                    try finishCommonAssistantTerminal(
-                        deps,
-                        finalization,
-                        arena,
-                        job,
-                        within_turn_suffix.items,
-                        &summary_accumulator,
-                        .{ .history = "", .presentation = retained_final },
-                        .completed,
-                        null,
-                        &finish_trace,
-                        "assistant",
-                        null,
-                    );
-                    return;
-                },
-                .continue_once => |context| {
-                    const synthetic = try hooks.prompt.buildContinuationMessage(
-                        arena,
-                        context,
-                    );
-                    try within_turn_suffix.append(arena, .{
-                        .role = .user,
-                        .content = synthetic,
-                    });
-                    continue;
-                },
-            }
+            turn_id,
+            overlay_arena_state,
+            stop_state,
+            agent,
+            turn_state,
+            step_state,
+            batch,
+        )) {
+            .proceed => {},
+            .next_step => continue :agent_steps_loop,
+            .finish_turn => return,
         }
     }
-
     runtime_telemetry.traceStepLimitReached(.{
-        .ctx = last_step_ctx,
-        .step_index = current_step_index,
+        .ctx = turn_state.last_step_ctx,
+        .step_index = turn_state.current_step_index,
         .step_limit = config.agent_step_limit,
-        .gateway_message_count = last_gateway_message_count,
-        .completed_tool_names = completed_tool_names.items,
-        .last_tool_call_name = last_tool_call_name,
-        .last_tool_call_id = last_tool_call_id,
+        .gateway_message_count = turn_state.last_gateway_message_count,
+        .completed_tool_names = turn_state.completed_tool_names.items,
+        .last_tool_call_name = turn_state.last_tool_call_name,
+        .last_tool_call_id = turn_state.last_tool_call_id,
     });
     try finishFailedTurnWithNotice(
         deps,
         finalization,
         arena,
         job,
-        within_turn_suffix.items,
-        &summary_accumulator,
+        turn_state.within_turn_suffix.items,
+        &turn_state.summary_accumulator,
         stop_state,
-        &finish_trace,
+        &turn_state.finish_trace,
         config.step_limit_notice,
         "step_limit",
     );
