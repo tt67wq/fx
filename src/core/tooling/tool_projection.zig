@@ -718,6 +718,17 @@ test "effective tool projection cleans up every partial allocation failure" {
     );
 }
 
+test "subagent stays out of the model projection even when the host offers it (ISSUE-87)" {
+    // The fork removed the subagent module; no host capability or profile
+    // list may bring the tool back into the model's advertised surface.
+    var offered = try buildTestModelToolProjection(std.testing.allocator, .{
+        .subagent_available = true,
+    });
+    defer offered.deinit(std.testing.allocator);
+    try expectNotContainsName(offered.advertised_names, "subagent");
+    try expectContainsName(offered.advertised_names, "shell");
+}
+
 test "subagent and shell selection follow host capability" {
     var unavailable = try buildTestModelToolProjection(std.testing.allocator, .{});
     defer unavailable.deinit(std.testing.allocator);
