@@ -25,7 +25,7 @@ const session_child_store = @import("session_child_store.zig");
 const relationship_index_codec = @import("session_relationship_index_codec.zig");
 const result_store = @import("result_store.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
-const child_state = @import("../subagent/child_state.zig");
+const child_state = @import("session_child_legacy.zig");
 const json_decode = @import("../shared/json_decode.zig");
 const sort_utils = @import("../shared/sort_utils.zig");
 

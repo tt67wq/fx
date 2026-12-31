@@ -18,7 +18,6 @@ const session_child_store = @import("../session/session_child_store.zig");
 const command_replay_store = @import("../session/command_replay_store.zig");
 const command_runner = @import("../execution/command_runner.zig");
 const managed_execution = @import("../execution/managed_execution.zig");
-const subagent_tool_provider = @import("../subagent/tool_provider.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const web_fetch_runtime = @import("web_fetch_runtime.zig");
 const web_fetch_artifacts = @import("../session/web_fetch_artifacts.zig");
@@ -250,7 +249,6 @@ pub const DispatchContext = struct {
     command_timeout_started_ms: ?i64 = null,
     captured_command_host: command_environment.Host = .native,
     run_command_backend: ?RunCommandBackend = null,
-    subagent_provider: ?subagent_tool_provider.Provider = null,
     codemode_host: ?*tool_runtime.CodemodeHostState = null,
     vision_provider: ?VisionProvider = null,
     ask_question_ctx: ?*anyopaque = null,
@@ -375,7 +373,6 @@ pub const ApprovalPolicy = enum {
 pub const RuntimeProviderKind = enum {
     none,
     run_command,
-    subagent,
     vision,
 };
 
@@ -1442,7 +1439,6 @@ test "DispatchContext command runner fields default to inactive values" {
     try std.testing.expect(ctx.command_artifact_dir == null);
     try std.testing.expect(ctx.command_timeout_ms == null);
     try std.testing.expect(ctx.run_command_backend == null);
-    try std.testing.expect(ctx.subagent_provider == null);
     try std.testing.expect(ctx.codemode_host == null);
     try std.testing.expect(ctx.ask_question_ctx == null);
     try std.testing.expect(ctx.ask_question_batch == null);

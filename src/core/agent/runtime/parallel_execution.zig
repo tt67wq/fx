@@ -38,19 +38,7 @@ pub fn parallelReadOnlyPrefixLen(registry: tool_dispatch.Registry, calls: []cons
     return len;
 }
 
-fn isSubagentCall(registry: tool_dispatch.Registry, call: ToolCall) bool {
-    if (call.provider_result != null) return false;
-    const tool = registry.lookup(call.name) orelse return false;
-    return tool.executor_kind == .subagent and tool.activity_kind == .subagent;
-}
-
-fn parallelSubagentPrefixLen(registry: tool_dispatch.Registry, calls: []const ToolCall) usize {
-    var len: usize = 0;
-    while (len < calls.len and isSubagentCall(registry, calls[len])) : (len += 1) {}
-    return len;
-}
-
-pub const GroupKind = enum { none, read_only, subagent };
+pub const GroupKind = enum { none, read_only };
 
 pub const LeadingGroup = struct {
     kind: GroupKind = .none,
@@ -63,8 +51,6 @@ pub fn leadingParallelGroup(
 ) LeadingGroup {
     const read_only_len = parallelReadOnlyPrefixLen(registry, calls);
     if (read_only_len > 0) return .{ .kind = .read_only, .len = read_only_len };
-    const subagent_len = parallelSubagentPrefixLen(registry, calls);
-    if (subagent_len > 0) return .{ .kind = .subagent, .len = subagent_len };
     return .{};
 }
 
@@ -368,9 +354,6 @@ fn duplicateParallelToolResult(alloc: Allocator, call: ToolCall, execution: Tool
         alloc,
         execution.tool_result_memory,
     );
-    if (execution.subagent_completion) |status| {
-        duplicated_execution.subagent_completion = try duplicateSubagentStatus(alloc, status);
-    }
 
     return .{
         .call_id = call_id,
@@ -385,25 +368,6 @@ fn duplicateToolResultMemory(
 ) Allocator.Error!?types.ToolResultMemory {
     const memory = source orelse return null;
     return try types.dupeToolResultMemory(alloc, memory);
-}
-
-fn duplicateSubagentStatus(
-    alloc: Allocator,
-    status: types.SubagentStatus,
-) Allocator.Error!types.SubagentStatus {
-    const model = try alloc.dupe(u8, status.model);
-    errdefer alloc.free(model);
-    const session_title = if (status.session_title) |title|
-        try alloc.dupe(u8, title)
-    else
-        null;
-    return .{
-        .session_title = session_title,
-        .model = model,
-        .effort = status.effort,
-        .input_tokens = status.input_tokens,
-        .context_window = status.context_window,
-    };
 }
 
 pub fn reportInnerToolUsage(hooks: *const AgentRuntimeDeps, tool_name: []const u8, execution: ToolExecutionResult) void {
@@ -433,10 +397,6 @@ fn freeOwnedToolExecutionResult(alloc: Allocator, result: ToolExecutionResult) v
     freeContextNotices(alloc, result.context_notices);
     if (result.command_result_json) |value| alloc.free(value);
     if (result.tool_result_memory) |memory| types.freeToolResultMemory(alloc, memory);
-    if (result.subagent_completion) |status| {
-        alloc.free(status.model);
-        if (status.session_title) |title| alloc.free(title);
-    }
 }
 
 fn duplicateContextNotices(alloc: Allocator, notices: []const []const u8) Allocator.Error![]const []const u8 {
@@ -599,10 +559,10 @@ test "parallel classifier keeps only a leading safe read-only group" {
     try std.testing.expect(!isReadOnlyCall(registry, calls[2]));
 }
 
-test "parallel classifier keeps one leading registered subagent group" {
+test "parallel classifier refuses a removed subagent executor group" {
     const builtin_tools = @import("../../../builtins/tools.zig");
-    // The builtin subagent spec is gone (ISSUE-87); this exercises the
-    // classifier's executor-kind route with a locally registered tool.
+    // ISSUE-87: the subagent executor is gone, so a call that still names it
+    // forms no parallel group.
     var subagent_tool = builtin_tools.read_file;
     subagent_tool.name = "subagent";
     subagent_tool.executor_kind = .subagent;
@@ -619,8 +579,8 @@ test "parallel classifier keeps one leading registered subagent group" {
     };
 
     const group = leadingParallelGroup(registry, &calls);
-    try std.testing.expectEqual(GroupKind.subagent, group.kind);
-    try std.testing.expectEqual(@as(usize, 2), group.len);
+    try std.testing.expectEqual(GroupKind.none, group.kind);
+    try std.testing.expectEqual(@as(usize, 0), group.len);
 }
 
 test "parallel classifier admits approval-bearing web fetch read groups" {
@@ -894,13 +854,6 @@ fn checkParallelResultDuplicationAllocationFailures(alloc: Allocator) !void {
         },
         .context_notices = &.{ "first context notice", "second context notice" },
         .command_result_json = "{}",
-        .subagent_completion = .{
-            .session_title = "Reviewer",
-            .model = "openai/gpt-5.5",
-            .effort = types.ReasoningEffort.literal("high"),
-            .input_tokens = 12_000,
-            .context_window = 100_000,
-        },
         .tool_result_memory = .{
             .tool_images = &.{.{ .data = @constCast("cG5n"), .mime_type = @constCast("image/png") }},
             .tool_image_handle = "image-result-handle",
@@ -931,12 +884,6 @@ fn checkParallelResultDuplicationAllocationFailures(alloc: Allocator) !void {
     try std.testing.expectEqual(@as(usize, 2), duplicated.execution.context_notices.len);
     try std.testing.expectEqualStrings("first context notice", duplicated.execution.context_notices[0]);
     try std.testing.expectEqualStrings("second context notice", duplicated.execution.context_notices[1]);
-    const subagent = duplicated.execution.subagent_completion.?;
-    try std.testing.expectEqualStrings("Reviewer", subagent.session_title.?);
-    try std.testing.expectEqualStrings("openai/gpt-5.5", subagent.model);
-    try std.testing.expectEqual(types.ReasoningEffort.literal("high"), subagent.effort);
-    try std.testing.expectEqual(@as(u64, 12_000), subagent.input_tokens);
-    try std.testing.expectEqual(@as(?u32, 100_000), subagent.context_window);
 }
 
 test "parallel result duplication cleans up every allocation failure" {

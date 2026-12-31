@@ -7,8 +7,6 @@ const builtin = @import("builtin");
 pub const Agent = @import("agent.zig").Agent;
 pub const Role = @import("agent.zig").Role;
 pub const max_history_turns = @import("agent.zig").max_history_turns;
-pub const ChildRun = @import("child_run.zig").ChildRun;
-pub const ChildRunCompletion = @import("child_run.zig").Completion;
 
 /// True when `Host` keeps its conversation state in a `main_agent` field that
 /// has `name`. Hosts that carry no agent state answer false. Inline, so the
@@ -77,7 +75,6 @@ pub fn screenAgentOf(app: anytype) @TypeOf(&app.main_agent) {
 
 test {
     _ = @import("agent.zig");
-    _ = @import("child_run.zig");
 }
 
 test "an agent's totals are stored, loaded, and added to saturating" {

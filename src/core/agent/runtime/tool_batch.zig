@@ -231,7 +231,7 @@ pub fn assembleParallelToolResults(
                     .failed;
                 recorder.record(original_call.id, original_call.name, phase) catch |err| {
                     debug_trace.eventf(
-                        "subagent",
+                        "tool",
                         "tool_activity_projection_lag",
                         step_ctx,
                         "call_id={s} tool_name={s} phase={s} outcome={s}",

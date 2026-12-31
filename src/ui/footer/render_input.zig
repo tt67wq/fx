@@ -164,14 +164,10 @@ pub fn effortMenuProjection(menu: *const effort_menu.State) EffortMenuProjection
     };
 }
 
-/// One row of the agent list: an open instance or one of its subagents, and
-/// how it is doing.
+/// One row of the agent list: an open instance and how it is doing.
 pub const AgentsMenuRow = struct {
     /// An instance's place among the open instances, from 1, as in "fx 3".
-    /// Unused for a subagent.
     number: usize,
-    /// A subagent's name, such as "reviewer"; empty for an instance.
-    subagent_name: []const u8 = "",
     /// Its session's title, or empty before it has one.
     title: []const u8,
     /// The agent profile it runs in.

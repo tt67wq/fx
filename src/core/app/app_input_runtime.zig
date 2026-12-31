@@ -2925,12 +2925,6 @@ const FakeApprovalPacer = struct {
     }
 };
 
-const FakeInactiveSubagents = struct {
-    fn isViewActive(_: *const FakeInactiveSubagents) bool {
-        return false;
-    }
-};
-
 const FakeApprovalShell = struct {
     render_requests: render_request.RenderRequestState = .{},
     layout: types.Layout = .{
@@ -2969,7 +2963,6 @@ const routing_test_slash_registry = command_specs.SlashRegistry{ .commands = rou
 const FakeApprovalCancelApp = struct {
     alloc: std.mem.Allocator,
     approval_screen: interaction_state.ApprovalScreenState = .{},
-    subagents: FakeInactiveSubagents = .{},
     input_runtime: core_input_runtime.Runtime = .{},
     terminal_input_runtime: test_ui_input.Runtime = .{},
     main_agent: struct {
@@ -3070,63 +3063,6 @@ const FakeApprovalCancelApp = struct {
 
     pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
         return &self.main_agent;
-    }
-};
-
-const RoutingSubagents = struct {
-    active: bool = false,
-    main_approval_presented: bool = false,
-    handled_keys: usize = 0,
-    toggle_view_calls: usize = 0,
-    manager_paste: core_input_runtime.Runtime = .{},
-
-    fn deinit(self: *RoutingSubagents, alloc: std.mem.Allocator) void {
-        self.manager_paste.deinit(alloc);
-    }
-
-    pub fn isViewActive(self: *const RoutingSubagents) bool {
-        return self.active;
-    }
-
-    pub fn mainApprovalPresented(self: *const RoutingSubagents) bool {
-        return self.main_approval_presented;
-    }
-
-    pub fn count(_: *const RoutingSubagents) usize {
-        return 0;
-    }
-
-    pub fn panelText(_: *RoutingSubagents, alloc: std.mem.Allocator, _: u16, _: u16, _: transcript_runtime.Styles) ![]u8 {
-        return alloc.dupe(u8, "");
-    }
-
-    pub fn managerPasteActive(self: *const RoutingSubagents) bool {
-        return self.active and self.manager_paste.paste.active();
-    }
-
-    pub fn beginManagerPaste(self: *RoutingSubagents) void {
-        self.manager_paste.paste.begin(.decision_prompt, std.math.maxInt(usize));
-    }
-
-    pub fn consumeManagerPasteByte(
-        self: *RoutingSubagents,
-        alloc: std.mem.Allocator,
-        byte: u8,
-    ) !bool {
-        if (!self.managerPasteActive()) return false;
-        try self.manager_paste.paste.consumeByte(alloc, byte);
-        return true;
-    }
-
-    pub fn settleManagerPasteDeliveryEpoch(
-        self: *RoutingSubagents,
-        _: std.mem.Allocator,
-    ) bool {
-        switch (self.manager_paste.paste.settleDeliveryEpoch()) {
-            .none => return false,
-            .finish => self.manager_paste.paste.resetWithTrace(.decision_prompt_active),
-        }
-        return true;
     }
 };
 
@@ -3348,7 +3284,6 @@ const RoutingFakeApp = struct {
     terminal_input_runtime: test_ui_input.Runtime = .{},
     shell: transcript_runtime.TranscriptRuntime = .{},
     terminal: shell_runtime.TerminalState = .{},
-    subagents: RoutingSubagents = .{},
     permission_engine: permissions.PermissionEngine = .{},
     upgrader: RoutingUpgradeStatus = .{},
     main_agent: struct {
@@ -3460,7 +3395,6 @@ const RoutingFakeApp = struct {
         self.agent().question_prompt.deinit(self.alloc);
         self.input_runtime.deinit(self.alloc);
         self.terminal_input_runtime.deinit(self.alloc);
-        self.subagents.deinit(self.alloc);
         self.shell.deinit(self.alloc);
         self.agent().pending_images.deinit(self.alloc);
         self.selected_model.deinit(self.alloc);
@@ -3732,10 +3666,6 @@ const RoutingFakeApp = struct {
         const depth = self.shell.transcriptPresentationDepth().transition(event);
         _ = try self.shell.setTranscriptPresentationDepth(self.alloc, depth);
         return depth;
-    }
-
-    pub fn writeSubagentSnapshot(self: *RoutingFakeApp) !void {
-        self.subagents.toggle_view_calls += 1;
     }
 
     pub fn admitPendingApprovalResize(self: *RoutingFakeApp) bool {
@@ -7550,7 +7480,6 @@ test "app_input_runtime Ctrl-X is inert after bare Escape" {
 
     try feedRoutingBytes(&app, "\x1b\x18");
 
-    try std.testing.expectEqual(@as(usize, 0), app.subagents.toggle_view_calls);
     try std.testing.expectEqual(@as(usize, 0), app.input_runtime.edit_state.input.items.len);
     try std.testing.expectEqual(@as(u8, 0), app.terminal_input_runtime.terminal_action_decoder.stage);
 }
@@ -9090,8 +9019,6 @@ test "app_input_runtime skills catalog ignores ctrl-x" {
     try Runtime(RoutingFakeApp).handleByte(&app, 24, 4096, 100);
 
     try std.testing.expect(app.skills.menu.active);
-    try std.testing.expect(!app.subagents.isViewActive());
-    try std.testing.expectEqual(@as(usize, 0), app.subagents.toggle_view_calls);
 }
 
 test "app_input_runtime skills catalog owns the all-sessions shortcut" {
@@ -9132,8 +9059,6 @@ test "app_input_runtime full transcript retains ownership while ctrl-x is inert"
     try feedRoutingBytes(&app, "\x1b[120;5u");
     try std.testing.expectEqualStrings("ab", app.input_runtime.edit_state.input.items);
     try std.testing.expectEqual(@as(usize, 2), app.input_runtime.edit_state.cursor);
-    try std.testing.expectEqual(@as(usize, 0), app.subagents.toggle_view_calls);
-    try std.testing.expect(!app.subagents.isViewActive());
     try std.testing.expect(app.terminal.fullTranscriptScreenActive());
 }
 
@@ -9842,39 +9767,6 @@ fn installReadyRoutingFileApproval(app: *RoutingFakeApp) !void {
         .document_scrollable = true,
     });
 }
-
-const ApprovalOwnershipBinding = struct {
-    child_id: []const u8,
-};
-
-const ApprovalOwnershipSubagents = struct {
-    view_active: bool = true,
-    child_id: []const u8 = "selected-child",
-    presented_binding: ?ApprovalOwnershipBinding = null,
-    card_binding: ?ApprovalOwnershipBinding = null,
-
-    pub fn isViewActive(self: *const ApprovalOwnershipSubagents) bool {
-        return self.view_active;
-    }
-
-    pub fn childRouteId(self: *const ApprovalOwnershipSubagents) ?[]const u8 {
-        return self.child_id;
-    }
-
-    pub fn mainApprovalBinding(
-        self: *const ApprovalOwnershipSubagents,
-        _: u64,
-    ) ?ApprovalOwnershipBinding {
-        return self.presented_binding;
-    }
-
-    pub fn mainApprovalCardBinding(
-        self: *const ApprovalOwnershipSubagents,
-        _: u64,
-    ) ?ApprovalOwnershipBinding {
-        return self.card_binding;
-    }
-};
 
 test "primary composer pointer press places the caret without starting a drag selection" {
     const alloc = std.testing.allocator;

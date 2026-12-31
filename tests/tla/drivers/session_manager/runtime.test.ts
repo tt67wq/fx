@@ -162,28 +162,3 @@ test("TLC accepts real owned-process crash followed by interrupted recovery and 
     } finally { await run.finish(gateway); }
   }
 }, Math.max(120_000, repetitions * 120_000));
-
-test("TLC accepts actual parent/child work and retains every expected child log", async () => {
-  for (let iteration = 0; iteration < repetitions; iteration++) {
-    const run = fixture("child-work");
-    const gateway = startDynamicFakeGateway((body: string) => {
-      if (!body.includes('"name":"subagent"')) return fakeGatewayFinalText("TLC_CHILD_ANSWER");
-      if (body.includes("TLC_CHILD_ANSWER")) return fakeGatewayFinalText("TLC_PARENT_DONE");
-      return fakeGatewayToolCall("tlc-delegate", "subagent", { request: { action: "run", task: "Report the child marker." } });
-    }, { classifierDecision: "clear" });
-    try {
-      const result = await run.ask(gateway, ["Delegate the TLC marker report."]);
-      expect(result.json.output).toBe("TLC_PARENT_DONE");
-      const parent = result.json.session_id;
-      const childEvents = run.lines(parent).filter(line => line.kind === "child_spawned" || line.kind === "child_finished");
-      expect(childEvents.map(line => [line.kind, line.outcome ?? null])).toEqual([["child_spawned", null], ["child_finished", "ok"]]);
-      const child = childEvents[0].child;
-      expect(childEvents[1].child).toBe(child); expect(childEvents[1].work_id).toBe(childEvents[0].work_id);
-      expect(run.lines(child)[0].parent).toBe(parent); expect(JSON.stringify(run.lines(child))).toContain("TLC_CHILD_ANSWER");
-      const resultProof = await inspectRuntime(run.evidence([parent, child], ["turns", "children", "wiring"]), join(run.root, "proof"));
-      requireAccepted(resultProof);
-      expect(resultProof.checks.filter(check => check.kind === "children")).toHaveLength(1);
-      expect((await inspectRuntime(run.evidence([parent], ["turns", "children"]), join(run.root, "omitted-child"))).verdict).toBe("INCONCLUSIVE");
-    } finally { await run.finish(gateway); }
-  }
-}, Math.max(120_000, repetitions * 120_000));

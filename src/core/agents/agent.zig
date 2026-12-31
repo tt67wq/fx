@@ -13,16 +13,15 @@ const submission_state = @import("../app/submission_state.zig");
 const session_runtime = @import("../session/session.zig");
 const session_persistence = @import("../app/session_persistence.zig");
 const worker_runtime = @import("../agent/worker_runtime.zig");
-const child_run_mod = @import("child_run.zig");
 const profiles = @import("../profiles/profiles.zig");
 const tool_set = @import("../tooling/tool_set.zig");
 
 /// How many history turns an agent's session keeps in memory.
 pub const max_history_turns: usize = 8;
 
-/// What an agent is to its host: a top-level fx instance, or a subagent an
-/// instance or another subagent started.
-pub const Role = enum { instance, subagent };
+/// What an agent is to its host. Every hosted agent is a top-level fx
+/// instance (ISSUE-87 removed subagents).
+pub const Role = enum { instance };
 
 pub const Agent = struct {
     /// The app that owns this agent, opaque because this folder never
@@ -36,20 +35,13 @@ pub const Agent = struct {
     stream: types.StreamState = .{},
     approval_prompt: approval_prompt.ApprovalPrompt = .{},
     question_prompt: question_prompt.QuestionPrompt = .{},
-    /// The work id the next prompt queued for this agent carries: main's
-    /// message to a subagent, so its saved turn can be found. Set only
-    /// while that prompt is queued. Borrowed.
-    prompt_work_id: ?[]const u8 = null,
-    /// This agent's own permission mode. An instance's is always set: at
-    /// startup or launch, then from its screen. A subagent's is null
-    /// until chosen on its screen. Written under the app's permission
-    /// authority lock, which its readers on other threads take.
+    /// This agent's own permission mode, always set: at startup or launch,
+    /// then from its screen. Written under the app's permission authority
+    /// lock, which its readers on other threads take.
     permission_mode: ?types.PermissionMode = null,
     /// An instance's session approvals: what "always" allowed in its current
-    /// session. A subagent records none; its go to the instance at the
-    /// top of its tree (`root_instance`). Each entry owns its strings,
-    /// allocated with the app's allocator. Guarded by the app's permission
-    /// authority lock.
+    /// session. Each entry owns its strings, allocated with the app's
+    /// allocator. Guarded by the app's permission authority lock.
     session_grants: std.ArrayList(types.PermissionGrant) = .empty,
     submission: submission_state.State = .{},
     pending_images: std.ArrayList(types.ImageAttachment) = .empty,
@@ -66,7 +58,7 @@ pub const Agent = struct {
     total_input_tokens: u64 = 0,
     total_output_tokens: u64 = 0,
     total_web_search_requests: u64 = 0,
-    /// A top-level instance, every one alike, or a subagent.
+    /// A top-level instance, every one alike.
     role: Role = .instance,
     /// Whether one of its turns was going when the host last looked, so the
     /// host can tell when one ends. Main loop only.
@@ -74,17 +66,6 @@ pub const Agent = struct {
     /// One of its turns ended while it wasn't on screen, and it hasn't been
     /// shown since. Main loop only.
     finished_unseen: bool = false,
-    /// For a subagent, the instance at the top of its tree, whose provider,
-    /// approvals, and authority its tree starts from. Set once on the main
-    /// loop, under the app's permission authority lock, before the
-    /// subagent's first turn runs, and never changed. Null for an instance,
-    /// and for a subagent not yet bound to the host that started it, which
-    /// falls back to the first instance. Borrowed: an instance outlives
-    /// every subagent in its tree.
-    root_instance: ?*Agent = null,
-    /// A subagent's current run, which sets its turns' model, effort, and
-    /// authority. Null for an instance. Owned.
-    child_run: ?child_run_mod.ChildRun = null,
     /// The profile this agent runs in, `main` until one is loaded.
     profile: profiles.Held = .{},
     /// fx's tools narrowed to `profile`, in its arena, or null for all of them.

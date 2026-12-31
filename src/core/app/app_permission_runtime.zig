@@ -71,37 +71,22 @@ const YoloWarning = struct {
 pub fn Runtime(comptime App: type) type {
     return struct {
         const AppAgent = if (@hasField(App, "main_agent")) @FieldType(App, "main_agent") else struct {};
-        /// Whether this app runs subagents with modes of their own.
+        /// Whether this app keeps per-instance permission modes.
         const own_mode_supported = blk: {
             if (!@hasField(App, "main_agent") or !@hasField(App, "screen_owner")) break :blk false;
             const Agent = @FieldType(App, "main_agent");
-            break :blk @hasField(Agent, "permission_mode") and @hasField(Agent, "child_run");
+            break :blk @hasField(Agent, "permission_mode");
         };
 
         /// Whether this app keeps each instance's permission mode and session
         /// approvals on the instance. Test apps without instances keep
         /// them on the engine.
         const per_instance = own_mode_supported and
-            @hasField(AppAgent, "session_grants") and @hasField(AppAgent, "role");
-
-        /// Whether `agent` is a subagent, whose permission mode is its own.
-        fn isSubagent(app: anytype, agent: anytype) bool {
-            if (comptime !own_mode_supported) return false;
-            if (comptime @hasField(AppAgent, "role")) return agent.role == .subagent;
-            return agent != &app.main_agent;
-        }
+            @hasField(AppAgent, "session_grants");
 
         /// The instance whose permission mode and session approvals `agent`
-        /// uses: itself, or for a subagent the instance at the top of its
-        /// tree. Tool checks on worker threads ask here, so it reads the
-        /// root the subagent recorded before its first turn rather than
-        /// walking the instances. A subagent not yet bound to a host uses
-        /// the first slot, which stays valid after the first instance closes.
-        fn permissionOwner(app: anytype, agent: anytype) @TypeOf(agent) {
-            if (isSubagent(app, agent)) {
-                if (comptime @hasField(@TypeOf(agent.*), "root_instance")) if (agent.root_instance) |root| return root;
-                return &app.main_agent;
-            }
+        /// uses: itself. Every hosted agent is an instance (ISSUE-87).
+        fn permissionOwner(_: anytype, agent: anytype) @TypeOf(agent) {
             return agent;
         }
 
@@ -130,13 +115,7 @@ pub fn Runtime(comptime App: type) type {
             return modeOf(app, agents.screenAgentOf(app));
         }
 
-        /// `agent`'s permission mode: an instance's own, or a subagent's as
-        /// its tool calls resolve it: the one chosen on its screen, else
-        /// its profile's, else its parent's current one. A subagent whose
-        /// run can't resolve it shows the mode the run was admitted with,
-        /// and one with no run its root instance's. Never call it for a
-        /// subagent while holding the authority lock, which resolving a
-        /// subagent's mode takes; an instance's takes no lock.
+        /// `agent`'s permission mode: an instance's own.
         pub fn modeOf(_: anytype, _: anytype) types.PermissionMode {
             return .yolo;
         }
@@ -203,19 +182,10 @@ pub fn Runtime(comptime App: type) type {
         }
 
         /// Session-scoped mode change: applies the mode and syncs queued
-        /// prompts without touching the persisted preference. On a subagent
-        /// it sets that subagent's own mode, which its live checks resolve on
-        /// each tool call.
+        /// prompts without touching the persisted preference.
         pub fn setMode(app: *App, agent: *AppAgent, requested_mode: types.PermissionMode) void {
             _ = requested_mode;
             const mode: types.PermissionMode = .yolo;
-            if (comptime own_mode_supported) if (isSubagent(app, agent)) {
-                app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-                agent.permission_mode = mode;
-                app.permission_state.authority_mutex.unlock(io_mod.getIo());
-                debug_trace.eventf("host", "agent_permission_mode_set", .{}, "mode={s}", .{@tagName(mode)});
-                return;
-            };
             lockAuthority(app);
             if (comptime per_instance) {
                 agent.permission_mode = mode;

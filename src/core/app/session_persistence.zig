@@ -16,8 +16,6 @@ const session_adapter = @import("../session/session_adapter.zig");
 const session_store = @import("../session/session_store.zig");
 const session_catalog_cache = @import("../session/session_catalog_cache.zig");
 const session_summary_codec = @import("../session/session_summary_codec.zig");
-const subagent_tool_host = @import("../subagent/tool_host.zig");
-const subagent_child_state = @import("../subagent/child_state.zig");
 const types = @import("../shared/types.zig");
 
 const Allocator = std.mem.Allocator;
@@ -757,9 +755,6 @@ pub const Persistence = struct {
     // its checkpoint mutex first, so callers must not checkpoint while held.
     // UI compaction publication takes worker_mutex before this mutex.
     write_mutex: std.Io.Mutex = .init,
-    subagent_host: ?*subagent_tool_host.Runtime = null,
-    /// The v2 session's children (D22), borrowed by `subagent_host`.
-    v2_children: ?*subagent_child_state.V2Children = null,
     workspace_preferences: ?session_codec.DurableSessionPreferences = null,
     session_preferences: ?session_codec.DurableSessionPreferences = null,
     process_provider_override: ?model_provider.ProviderId = null,
@@ -795,14 +790,12 @@ pub const Persistence = struct {
     /// in a static release-binary template.
     pub fn initInto(storage: *Persistence) void {
         comptime {
-            if (@typeInfo(Persistence).@"struct".field_names.len != 25) {
+            if (@typeInfo(Persistence).@"struct".field_names.len != 23) {
                 @compileError("update Persistence.initInto for the changed field set");
             }
         }
         storage.* = undefined;
         storage.write_mutex = .init;
-        storage.subagent_host = null;
-        storage.v2_children = null;
         storage.workspace_preferences = null;
         storage.session_preferences = null;
         storage.process_provider_override = null;
@@ -853,11 +846,6 @@ pub const Persistence = struct {
             image_attachments.cleanupSnapshotDir(path);
             alloc.free(path);
         }
-        if (self.subagent_host) |host| host.deinit();
-        if (self.v2_children) |children| {
-            children.deinit();
-            alloc.destroy(children);
-        }
         if (self.v2) |v2| v2.close();
         if (self.workspace_preferences) |*preferences| preferences.deinit(alloc);
         if (self.session_preferences) |*preferences| preferences.deinit(alloc);
@@ -897,7 +885,6 @@ test "persistence in-place initialization preserves empty ownership" {
 
     try std.testing.expect(persistence.v2_store == null);
     try std.testing.expect(persistence.v2 == null);
-    try std.testing.expect(persistence.subagent_host == null);
     try std.testing.expect(!persistence.session_picker.active);
     try std.testing.expect(persistence.session_picker_load.task == null);
     try std.testing.expect(!persistence.session_picker_cache.ready);

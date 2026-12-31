@@ -828,25 +828,11 @@ pub fn Runtime(comptime App: type) type {
             defer snapshot.deinit(app.alloc);
 
             const was_approval_active = agent.approval_prompt.isActive();
-            // Every agent's approval comes from its own worker, a subagent's
-            // as main's. A subagent's is labeled with its name, on its
-            // own screen and when main's screen shows it.
-            const in_child = isSubagent(app, agent);
-            var pending_request: ?permission_request.PermissionRequest = if (snapshot.pending_permission_request) |*request|
+            // Every agent's approval comes from its own worker.
+            const pending_request: ?permission_request.PermissionRequest = if (snapshot.pending_permission_request) |*request|
                 request.view()
             else
                 null;
-            if (comptime @hasDecl(App, "subagentDisplayName")) {
-                if (in_child) if (pending_request) |*view| {
-                    view.origin = .{ .subagent = app.subagentDisplayName(subagentIdOf(app, agent).?) };
-                };
-            }
-            // An approval lent between main and a subagent stays as it is
-            // until main gets its own or the subagent stops waiting on it.
-            const keep_lent = if (comptime @hasDecl(App, "keepLentApproval"))
-                app.keepLentApproval(agent, pending_request)
-            else
-                false;
             const management_active = if (comptime @hasField(
                 @TypeOf(agent.approval_prompt),
                 "rule_management",
@@ -854,12 +840,11 @@ pub fn Runtime(comptime App: type) type {
                 agent.approval_prompt.rule_management != null
             else
                 false;
-            const approval_changed = if (keep_lent or (management_active and pending_request == null))
+            const approval_changed = if (management_active and pending_request == null)
                 false
             else
                 agent.approval_prompt.syncRequest(app.alloc, pending_request) catch false;
             const review_changed = if (comptime @hasDecl(@TypeOf(agent.approval_prompt), "syncReview")) blk: {
-                if (keep_lent) break :blk false;
                 const review = if (comptime @hasField(@TypeOf(snapshot), "pending_permission_review"))
                     if (snapshot.pending_permission_review) |pending|
                         if (pending_request) |request|
@@ -872,10 +857,6 @@ pub fn Runtime(comptime App: type) type {
                     null;
                 break :blk agent.approval_prompt.syncReview(review);
             } else false;
-            if (approval_changed and in_child and agent.approval_prompt.isActive()) {
-                debug_trace.eventf("host", "approval_requested", .{}, "agent={s}", .{subagentIdOf(app, agent).?});
-                if (comptime @hasDecl(App, "notePromptAsked")) app.notePromptAsked(agent, .approval);
-            }
             // The approval screen shows the agent on screen, so a hidden
             // agent's change leaves it be.
             if (comptime @hasField(App, "approval_screen")) {
@@ -894,13 +875,7 @@ pub fn Runtime(comptime App: type) type {
                 }
             }
 
-            // A subagent's question lent to main's prompt is its worker's, not
-            // main's; the agents runtime ends it when that worker stops asking.
-            const lent_question = if (comptime @hasDecl(App, "questionLentToMain"))
-                app.questionLentToMain() and !isSubagent(app, agent)
-            else
-                false;
-            if (agent.question_prompt.isActive() and !lent_question) {
+            if (agent.question_prompt.isActive()) {
                 if (agent.worker.snapshotPendingQuestionBatch(app.alloc) catch return) |question_snapshot| {
                     question_snapshot.deinit(app.alloc);
                 } else {
@@ -948,18 +923,6 @@ pub fn Runtime(comptime App: type) type {
             }
         }
 
-        /// The session id of subagent `agent`, or null for main.
-        fn subagentIdOf(app: *App, agent: *AppAgent) ?[]const u8 {
-            if (comptime !@hasDecl(App, "subagentIdOf")) return null;
-            return app.subagentIdOf(agent);
-        }
-
-        /// True when `agent` is a subagent's, on screen or not.
-        fn isSubagent(_: *const App, agent: *const AppAgent) bool {
-            if (comptime !@hasField(App, "screen_owner")) return false;
-            return agent.role == .subagent;
-        }
-
         /// True when `agent` is not the one on screen. What fx shows app-wide,
         /// such as the terminal's program status, follows the agent on screen.
         fn offScreen(app: *const App, agent: *const AppAgent) bool {
@@ -1002,7 +965,7 @@ pub fn Runtime(comptime App: type) type {
 
         /// A turn began with `author`'s prompt.
         fn noteTurnStarted(app: *App, agent: *AppAgent, author: types.MessageAuthor) void {
-            if (comptime @hasDecl(App, "noteChildTurnBegun")) App.noteChildTurnBegun(app, agent, author);
+            _ = author;
             if (offScreen(app, agent)) return;
             if (comptime @hasField(App, "program_status")) app.program_status.noteTurnStarted();
         }
@@ -1287,7 +1250,7 @@ pub fn Runtime(comptime App: type) type {
                             drain_owns_current = false;
                             break :events;
                         }
-                        // A subagent's message draws as its card.
+                        // A framed agent message draws as its card.
                         const author: types.MessageAuthor = if (event == .append_agent_message) .child else .user;
                         try handlers.write_user_prompt(handlers.ctx, .{ .text = text, .author = author });
                         if (agent.stream.active and agent.stream.phase != .thinking) {
@@ -1361,9 +1324,6 @@ pub fn Runtime(comptime App: type) type {
                         };
                         if (pending_question) |question_snapshot| {
                             defer question_snapshot.deinit(app.alloc);
-                            if (comptime @hasDecl(App, "returnLentQuestion")) {
-                                if (!isSubagent(app, agent)) app.returnLentQuestion();
-                            }
                             const was_active = agent.question_prompt.isActive();
                             agent.question_prompt.syncFrom(app.alloc, question_snapshot.entries) catch |err| {
                                 try retainClaimedEventAndSuffix(agent, &batch, "assistant_text_drain_blocked");
@@ -1371,9 +1331,6 @@ pub fn Runtime(comptime App: type) type {
                                 return err;
                             };
                             if (!was_active and agent.question_prompt.isActive()) {
-                                if (comptime @hasDecl(App, "notePromptAsked")) {
-                                    if (isSubagent(app, agent)) app.notePromptAsked(agent, .question);
-                                }
                                 app.shell.render_requests.request(.modal);
                                 if (comptime @hasDecl(App, "dispatchAttentionRequired")) {
                                     app.dispatchAttentionRequired(
@@ -1435,7 +1392,6 @@ pub fn Runtime(comptime App: type) type {
                         }
                         app.shell.render_requests.request(.footer);
                         try recordRouteRecoveryNotice(app, status);
-                        if (comptime agents.hasAgentField(App, "child_run")) app_agents_runtime.Runtime(App).noteChildFailure(app, agent, status);
                     },
                     .clear_route_recovery_status => {
                         if (app.shell.worker_status_state().clear_route_recovery()) {
@@ -1640,9 +1596,6 @@ pub fn Runtime(comptime App: type) type {
             if (comptime @hasField(App, "program_status")) {
                 if (lifecycle == .turn_finished and !offScreen(app, agent)) app.program_status.noteTurnFinished(lifecycle.turn_finished.outcome);
             }
-            if (comptime agents.hasAgentField(App, "child_run")) {
-                if (lifecycle == .turn_finished) app_agents_runtime.Runtime(App).noteChildTurnFinished(app, agent, lifecycle.turn_finished);
-            }
             if (transition.applied_activity_kind) |kind| {
                 applyToolActivity(&agent.stream, kind);
             }
@@ -1689,7 +1642,7 @@ pub fn Runtime(comptime App: type) type {
                 .edit => stream.edit_count += 1,
                 .open => stream.open_count += 1,
                 .command => stream.command_count += 1,
-                .subagent => stream.subagent_count += 1,
+                .subagent => {},
                 .ask => {},
             }
         }
@@ -2189,17 +2142,6 @@ const FakePacer = struct {
     }
 };
 
-const FakeSubagents = struct {
-    view_active: bool = false,
-    child_busy: bool = false,
-    child_shell: FakeShell = .{},
-    child_render_requests: render_request.RenderRequestState = .{},
-
-    fn deinit(self: *FakeSubagents, alloc: std.mem.Allocator) void {
-        self.child_shell.deinit(alloc);
-    }
-};
-
 const FakeApp = struct {
     alloc: std.mem.Allocator,
     main_agent: struct {
@@ -2213,7 +2155,6 @@ const FakeApp = struct {
     input_runtime: InputRuntime = .{},
     shell: FakeShell = .{},
     pacer: FakePacer = .{},
-    subagents: FakeSubagents = .{},
     should_exit: bool = false,
     frame_commits: usize = 0,
     transcript: std.ArrayList(u8) = .empty,
@@ -2244,7 +2185,6 @@ const FakeApp = struct {
         self.agent().approval_prompt.deinit(self.alloc);
         self.input_runtime.deinit(self.alloc);
         self.shell.deinit(self.alloc);
-        self.subagents.deinit(self.alloc);
         self.transcript.deinit(self.alloc);
     }
 

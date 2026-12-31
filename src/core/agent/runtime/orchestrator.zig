@@ -38,8 +38,7 @@ const context_contract = @import("../../workspace/context_contract.zig");
 const tool_preparation = @import("../tool_preparation.zig");
 const command_admission = @import("../../permissions/command_admission.zig");
 const auto_classifier_context = @import("../../shared/root_user_context.zig");
-const subagent_model_contract = @import("../../subagent/model_contract.zig");
-const subagent_reports = @import("../../subagent/reports.zig");
+const agent_mail = @import("../../shared/agent_mail.zig");
 
 const runtime_config = @import("config.zig");
 const cache_warming = @import("cache_warming.zig");
@@ -260,7 +259,7 @@ fn append_steering_guidance(
             .role = .user,
             .content = try framedMessage(arena, message.author, message.text),
         });
-        if (message.author == .child) subagent_reports.traceTaken(arena, .{}, message.text);
+        if (message.author == .child) agent_mail.traceTaken(arena, .{}, message.text);
     }
 }
 
@@ -354,7 +353,7 @@ fn reset_recovery_after_immediate_steering(
     tool_evidence.* = .none;
 }
 
-/// shell, subagent, and read_tool_result are advertised with top-level
+/// shell and read_tool_result are advertised with top-level
 /// arguments. Every step except a required vision call, which offers no other
 /// tool, unwraps an exact {"request":{...}} a model sends out of habit and
 /// replays stored wrapped calls with top-level arguments.
@@ -3811,44 +3810,6 @@ fn filterMaterializedProviderCalls(
     return .{ .calls = filtered, .removed = calls.len - keep_count };
 }
 
-const ParallelSubagentCompletionPublisher = struct {
-    deps: *const AgentRuntimeDeps,
-    turn_id: u64,
-    advertised_dynamic_tool_names: []const []const u8,
-    step_ctx: debug_trace.TraceContext,
-
-    fn notify(
-        raw: *anyopaque,
-        arena: Allocator,
-        call: ToolCall,
-        attempt: runtime_parallel_execution.ParallelToolAttempt,
-        _: usize,
-    ) void {
-        const self: *ParallelSubagentCompletionPublisher = @ptrCast(@alignCast(raw));
-        switch (attempt) {
-            .completed => |result| {
-                _ = runtime_tool_presentation.publishSubagentCompletionPreview(
-                    self.deps,
-                    arena,
-                    self.turn_id,
-                    call,
-                    result.execution,
-                    self.advertised_dynamic_tool_names,
-                ) catch |err| {
-                    debug_trace.eventf(
-                        "subagent",
-                        "parallel_completion_preview_failed",
-                        self.step_ctx,
-                        "call_id={s} error={s}",
-                        .{ call.id, @errorName(err) },
-                    );
-                };
-            },
-            .cancelled => {},
-        }
-    }
-};
-
 fn finishPendingParallelCancelled(
     deps: *const AgentRuntimeDeps,
     provisional_statuses: *runtime_tool_presentation.ProvisionalToolStatuses,
@@ -6000,13 +5961,7 @@ pub fn processAgentPrompt(
     if (effective_config.origin == .subagent and effective_config.subagent_id == 0) {
         effective_config.subagent_id = debug_trace.nextSubagentId();
     }
-    var effective_lifecycle = lifecycle;
-    if (effective_config.origin == .subagent and
-        effective_lifecycle.scope.kind == .subagent and
-        effective_lifecycle.scope.subagent_id == null)
-    {
-        effective_lifecycle.scope.subagent_id = effective_config.subagent_id;
-    }
+    const effective_lifecycle = lifecycle;
     agent.startTurn();
     var finalization = TurnFinalizationGuard.init(
         deps,
@@ -6392,7 +6347,7 @@ fn processQueuedPromptInner(
     var interrupted_persisted = false;
 
     debug_trace.eventf("agent", "prompt_start", finish_trace.ctx, "prompt_bytes={d} model={s}", .{ job.prompt.len, job.model });
-    if (job.author == .child) subagent_reports.traceTaken(arena, finish_trace.ctx, job.prompt);
+    if (job.author == .child) agent_mail.traceTaken(arena, finish_trace.ctx, job.prompt);
 
     const vision_fallback_available = config.provider_capabilities.vision_fallback and
         deps.tool_registry.lookup("vision") != null;
@@ -10722,8 +10677,6 @@ fn executeCallPreparation(
         .none => false,
         .read_only => root_action_permission_mode == .auto or
             root_action_permission_mode == .yolo,
-        // Each call is reviewed before the group starts.
-        .subagent => true,
     };
     const parallel_candidate_len = if (parallel_permission_eligible)
         parallel_group.len
@@ -11110,16 +11063,6 @@ fn executeCallPreparation(
                 .classification_complete = executable_classification_complete.items,
                 .presentation_group_id = step_state.stream_ctx.provisional_statuses.presentation_group_id,
             };
-            var completion_publisher = ParallelSubagentCompletionPublisher{
-                .deps = deps,
-                .turn_id = turn_id,
-                .advertised_dynamic_tool_names = step_state.advertised_dynamic_tool_names,
-                .step_ctx = step_state.step_ctx,
-            };
-            const attempt_observer: ?runtime_parallel_execution.ParallelAttemptObserver = if (parallel_group.kind == .subagent)
-                .{ .ctx = &completion_publisher, .notify = ParallelSubagentCompletionPublisher.notify }
-            else
-                null;
             // Keep parallel attempt copies on a batch-scoped arena so
             // large results are released when the batch scope exits
             // instead of lingering on the turn arena. History keeps
@@ -11131,7 +11074,6 @@ fn executeCallPreparation(
                 .format_ctx = &parallel_exec_ctx,
                 .format_error = runtime_parallel_execution.parallelHookFormatError,
                 .cancel_flag = config.cancel_flag,
-                .attempt_observer = attempt_observer,
             });
         }
         defer {

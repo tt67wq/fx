@@ -1816,21 +1816,9 @@ fn approvalTitle(
     origin: permission_request.RequestOrigin,
     active_title: []const u8,
 ) !ApprovalTitle {
+    _ = alloc;
     return switch (origin) {
         .active_session => .{ .text = active_title },
-        .subagent => |child_name| blk: {
-            var encoded = try text_utils.encodeTerminalSafe(
-                alloc,
-                child_name,
-                diff_mod.max_request_projection_bytes,
-            );
-            defer encoded.deinit(alloc);
-            const owned = try alloc.print(
-                "Subagent {s} needs permission",
-                .{encoded.bytes},
-            );
-            break :blk .{ .text = owned, .owned = owned };
-        },
     };
 }
 
@@ -1840,7 +1828,6 @@ fn approvalKind(label: []const u8) []const u8 {
     if (commandLabelPrefix(label) != null) return "Command";
     if (std.mem.startsWith(u8, label, "write_file ")) return "Write file";
     if (std.mem.startsWith(u8, label, "edit_file ")) return "Edit file";
-    if (std.mem.startsWith(u8, label, "task ")) return "Subagent";
     if (std.mem.startsWith(u8, label, "skill ")) return "Skill";
     return "Tool";
 }
@@ -1858,7 +1845,6 @@ fn approvalQuestion(label: []const u8) []const u8 {
     if (commandLabelPrefix(label) != null) return "Would you like to run the following command?";
     if (std.mem.startsWith(u8, label, "write_file ")) return "Would you like to create or update this file?";
     if (std.mem.startsWith(u8, label, "edit_file ")) return "Would you like to edit this file?";
-    if (std.mem.startsWith(u8, label, "task ")) return "Would you like to start this subagent task?";
     if (std.mem.startsWith(u8, label, "skill ")) return "Would you like to run this skill?";
     return "Would you like to allow this action?";
 }
@@ -2762,45 +2748,6 @@ test "generic approval uses compact permission header and pointer marker" {
     try std.testing.expect(std.mem.find(u8, choice.items, "›") == null);
 }
 
-test "subagent approval header identifies requester and preserves command kind" {
-    const alloc = std.testing.allocator;
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run touch child-marker",
-        .origin = .{ .subagent = "approval-child" },
-    }));
-
-    var header = try composeApprovalPanelRow(
-        alloc,
-        testProjection(&prompt),
-        120,
-        0,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer header.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        header.items,
-        "Subagent approval-child needs permission",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, header.items, "Command") != null);
-
-    var target = try composeApprovalPanelRow(
-        alloc,
-        testProjection(&prompt),
-        120,
-        4,
-        interaction_state.approval_panel_rows_spacious,
-    );
-    defer target.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        target.items,
-        "$ touch child-marker",
-    ) != null);
-}
-
 test "file approval uses compact review header path question and pointer marker" {
     const alloc = std.testing.allocator;
     const preview = diff_mod.FileChangePreview{
@@ -2840,27 +2787,6 @@ test "file approval uses compact review header path question and pointer marker"
     try std.testing.expect(std.mem.find(u8, header.text.items, "Edit") != null);
     try std.testing.expect(std.mem.find(u8, header.text.items, "+1") != null);
     try std.testing.expect(std.mem.find(u8, header.text.items, "-1") != null);
-
-    var child_header = try composeFileApprovalScreenRow(
-        alloc,
-        request,
-        .{ .subagent = "approval-child" },
-        0,
-        96,
-        .header,
-        true,
-        true,
-        null,
-    );
-    defer child_header.text.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        child_header.text.items,
-        "Subagent approval-child needs permission",
-    ) != null);
-    try std.testing.expect(
-        std.mem.find(u8, child_header.text.items, "Edit") != null,
-    );
 
     var question = try composeFileApprovalScreenRow(
         alloc,

@@ -782,10 +782,9 @@ const FileReviewSource = union(enum) {
 
 fn fileReviewSource(approval: approval_prompt.Projection) !FileReviewSource {
     if (approval.currentReview()) |review| return .{ .full = review };
-    const file_request = approval.request.file orelse return error.MissingFileApprovalRequest;
+    _ = approval.request.file orelse return error.MissingFileApprovalRequest;
     return switch (approval.request.origin) {
         .active_session => return error.MissingFileReview,
-        .subagent => .{ .preview = file_request.preview },
     };
 }
 
@@ -1769,47 +1768,6 @@ test "command and file approval screen routing preserves short inline and file r
         testLayout(24, 80),
         0,
     ));
-}
-
-test "subagent file approval renders its bounded preview without a live review" {
-    const alloc = std.testing.allocator;
-    var active_screen = interaction_state.ApprovalScreenState{};
-    var screen_state = interaction_state.ApprovalScreenState{};
-    var active = approval_prompt.ApprovalPrompt{};
-    defer active.deinit(alloc);
-    try std.testing.expect(try active.syncRequest(alloc, testFileRequest()));
-    try std.testing.expectError(
-        error.MissingFileReview,
-        paintTest(alloc, testProjection(&active), &active_screen, &.{}, .{}, testLayout(24, 96), true),
-    );
-
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-    var request = testFileRequest();
-    request.origin = .{ .subagent = "approval-child" };
-    try std.testing.expect(try approval.syncRequest(alloc, request));
-    try std.testing.expect(approval.currentReview() == null);
-
-    var rendered = try paintTest(
-        alloc,
-        testProjection(&approval),
-        &screen_state,
-        &.{},
-        .{},
-        testLayout(24, 96),
-        true,
-    );
-    defer rendered.deinit(alloc);
-    try std.testing.expect(std.mem.find(
-        u8,
-        rendered.bytes,
-        "Subagent approval-child needs permission",
-    ) != null);
-    try std.testing.expect(std.mem.find(u8, rendered.bytes, "note.txt") != null);
-    try std.testing.expect(std.mem.find(u8, rendered.bytes, "changed") != null);
-    try std.testing.expect(rendered.file_identity_visible);
-    try std.testing.expect(rendered.changed_or_notice_visible);
-    try std.testing.expect(rendered.all_decision_controls_visible);
 }
 
 test "spaced file approval separates the header, question, and choices" {

@@ -49,11 +49,8 @@ const session_adapter = @import("../session/session_adapter.zig");
 const session_store = @import("../session/session_store.zig");
 const session_catalog_cache = @import("../session/session_catalog_cache.zig");
 const session_summary_codec = @import("../session/session_summary_codec.zig");
-const subagent_tool_host = @import("../subagent/tool_host.zig");
-const subagent_child_state = @import("../subagent/child_state.zig");
-const subagent_reports = @import("../subagent/reports.zig");
+const agent_mail = @import("../shared/agent_mail.zig");
 const agent_frame = @import("../shared/agent_frame.zig");
-const subagent_authority = @import("../subagent/authority.zig");
 const tool_set_contract = @import("../tooling/tool_set.zig");
 const builtin_tools = @import("../../builtins/tools.zig");
 const types = @import("../shared/types.zig");
@@ -602,7 +599,6 @@ pub fn Runtime(comptime App: type) type {
                     agent.session.clearWebFetchArtifacts();
                 }
             }
-            enableSubagentHostV2(app, agent, v2);
         }
 
         pub fn beginFreshPersistedSession(app: *App, agent: *AppAgent) !void {
@@ -954,12 +950,6 @@ pub fn Runtime(comptime App: type) type {
             clearCachedSessionTitle(app, agent);
             agent.worker.discardEvents(std.heap.c_allocator);
 
-            if (comptime @hasField(App, "subagents") and
-                @hasDecl(@TypeOf(app.subagents), "clearProjection"))
-            {
-                app.subagents.clearProjection(app.alloc);
-            }
-
             closeWritableSession(app, agent);
             app.stopStream(agent);
             app.shell.clearTranscript(app.alloc);
@@ -1254,7 +1244,7 @@ pub fn Runtime(comptime App: type) type {
             };
         }
 
-        /// `attachChildSession` for a v2 subagent session.
+        /// `attachChildSession` for a hosted instance's v2 session.
         pub fn attachChildV2Session(app: *App, agent: *AppAgent, v2: *session_adapter.Session) !void {
             var v2_owned = true;
             errdefer if (v2_owned) v2.close();
@@ -1275,11 +1265,10 @@ pub fn Runtime(comptime App: type) type {
                     agent.session.clearWebFetchArtifacts();
                 }
             }
-            // Its own subagents' state lives in its own log, as main's does.
-            enableSubagentHostV2(app, agent, v2);
         }
 
-        /// The session-state half of `hydrateResumedSession`, for a subagent.
+        /// The session-state half of `hydrateResumedSession`, for a hosted
+        /// instance.
         fn restoreChildState(app: *App, agent: *AppAgent, state: session_codec.DurableSessionState) !void {
             if (comptime agents.hasAgentField(App, "next_image_id")) {
                 agent.next_image_id = try nextImageIdForResume(app.alloc, state.history);
@@ -1733,9 +1722,6 @@ pub fn Runtime(comptime App: type) type {
                 .finished_prompt,
                 finished.snapshot_file_ownership,
             );
-            if (comptime agents.hasAgentField(App, "child_run")) {
-                @import("app_agents_runtime.zig").Runtime(App).commitChildTurn(app, agent, finished);
-            }
             // The reply is in the session only now, so this is where a
             // completed turn of the agent on screen can suggest the next
             // prompt. Only the interactive app runs this path.
@@ -2042,10 +2028,7 @@ pub fn Runtime(comptime App: type) type {
                     settings_attempt = undefined;
                 },
             }
-            // A subagent keeps no workspace seed for new sessions: its
-            // preferences live in its own session alone.
-            const subagent = if (comptime @hasField(App, "screen_owner")) agent.role == .subagent else false;
-            if (result.settings_error == null and !subagent) {
+            if (result.settings_error == null) {
                 applyPreferencePatch(
                     app.alloc,
                     &agent.session_persistence.workspace_preferences,
@@ -2409,40 +2392,11 @@ pub fn Runtime(comptime App: type) type {
             return v2.childCapability();
         }
 
-        pub fn subagentHost(app: *App) ?*subagent_tool_host.Runtime {
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return null;
-            return app.main_agent.session_persistence.subagent_host;
-        }
-
-        /// The host of the agent in context: main's for main, a subagent's
-        /// own for a subagent, where its `subagent` calls go.
-        pub fn ownSubagentHost(agent: *AppAgent) ?*subagent_tool_host.Runtime {
-            if (comptime !agents.hasAgentField(App, "session_persistence")) return null;
-            return agent.session_persistence.subagent_host;
-        }
-
         /// Points what holds `agent` back at the app after `App.init` copies
-        /// it: the store's notice and the subagent host.
+        /// it: the store's notice.
         pub fn rebindAfterMove(app: *App, agent: *AppAgent) void {
             if (agent.session_persistence.v2_store) |store| {
                 if (store.notice != null) store.notice = .{ .context = app, .emit = conversionNotice };
-            }
-            const host = agent.session_persistence.subagent_host orelse return;
-            host.rebindHost(app, subagentAuthorityResolver(app));
-        }
-
-        /// Stops the subagent host, joining its child threads, before the
-        /// session they append to can close (`tests/tla/session_manager/Wiring.tla`
-        /// ParentOutlivesChildren).
-        pub fn disableSubagentHost(app: *App, agent: *AppAgent) void {
-            if (agent.session_persistence.subagent_host) |host| {
-                host.deinit();
-                agent.session_persistence.subagent_host = null;
-            }
-            if (agent.session_persistence.v2_children) |children| {
-                children.deinit();
-                app.alloc.destroy(children);
-                agent.session_persistence.v2_children = null;
             }
         }
 
@@ -2823,7 +2777,7 @@ pub fn Runtime(comptime App: type) type {
 
                 fn appendUserTurn(self: *Self, user: types.UserTurn, _: bool) !void {
                     // A report's turn comes back as its card, as it showed live.
-                    if (try subagent_reports.card(self.projection.alloc, user)) |shown| {
+                    if (try agent_mail.card(self.projection.alloc, user)) |shown| {
                         defer shown.deinit(self.projection.alloc);
                         for (shown.notices()) |notice| _ = try self.projection.appendNotice(notice);
                         return;
@@ -3244,7 +3198,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         /// Builds the notebook of the agent in context from `history`, as
-        /// resume builds main's: for a subagent's agent the first time this
+        /// resume builds main's: for a hosted instance's agent the first time this
         /// process shows its conversation. The projection is installed
         /// into a scratch transcript and only its slot is moved in, so the
         /// screen, which shows another agent, is untouched.
@@ -3551,7 +3505,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         /// A saved steering entry as the message it was: the user's update,
-        /// or a subagent's report a boundary took, which draws as its card.
+        /// or a framed report a boundary took, which draws as its card.
         fn savedSteeringTurn(text: []u8) types.UserTurn {
             return .{ .text = text, .author = if (agent_frame.isFrame(text)) .child else .user };
         }
@@ -3687,8 +3641,6 @@ pub fn Runtime(comptime App: type) type {
                     decision.label,
                     &.{},
                 )
-            else if (try tooling_presentation.subagentStatusLine(action_arena.allocator(), call, result.output)) |line|
-                line
             else if (result.status == .success) success: {
                 var skill_name_buffer: [skill_contract.max_name_bytes]u8 = undefined;
                 const registry = app.toolAdvertisementSet(agent).registry;
@@ -3716,7 +3668,7 @@ pub fn Runtime(comptime App: type) type {
                 action_arena.allocator(),
                 call,
                 action_target,
-                try tooling_presentation.subagentFailureLabel(action_arena.allocator(), call, result.output),
+                "Failed",
                 &.{},
             );
             const formatted_action = if (outcome_decision) |decision|
@@ -4260,212 +4212,9 @@ pub fn Runtime(comptime App: type) type {
             if (comptime @hasDecl(@TypeOf(agent.session), "clearWebFetchArtifacts")) {
                 agent.session.clearWebFetchArtifacts();
             }
-            disableSubagentHost(app, agent);
             v2.close();
             agent.session_persistence.v2 = null;
             return handoff;
-        }
-
-        /// Subagents on v2 keep their state in the session's log (D22). A
-        /// host that cannot start leaves them off and says why, as on v1.
-        fn enableSubagentHostV2(app: *App, agent: *AppAgent, v2: *session_adapter.Session) void {
-            disableSubagentHost(app, agent);
-            const children = app.alloc.create(subagent_child_state.V2Children) catch |err| {
-                debug_trace.logf("session", "interactive subagent host unavailable session={s} err={s}", .{ v2.id(), @errorName(err) });
-                return;
-            };
-            children.* = subagent_child_state.V2Children.init(app.alloc, v2, app.workspace_root);
-            agent.session_persistence.subagent_host = subagent_tool_host.Runtime.create(
-                app.alloc,
-                children,
-                subagentAuthorityResolver(app),
-                if (comptime @hasDecl(App, "runSubagentChild"))
-                    .{ .context = app, .bind_fn = App.bindSubagentWorker, .run_fn = App.runSubagentChild }
-                else
-                    .{},
-            ) catch |err| {
-                debug_trace.logf("session", "interactive subagent host unavailable session={s} err={s}", .{ v2.id(), @errorName(err) });
-                children.deinit();
-                app.alloc.destroy(children);
-                return;
-            };
-            agent.session_persistence.v2_children = children;
-            // Its children report to this agent, through the main loop.
-            if (comptime @hasDecl(App, "postSubagentReport")) {
-                const host = agent.session_persistence.subagent_host.?;
-                host.report_sink = .{ .context = app, .post_fn = App.postSubagentReport };
-                // A subagent's own host can message the subagent's parent.
-                host.owner_has_parent = agent.role == .subagent;
-                // What a restart left owed reaches this agent now.
-                host.resumeReports(v2);
-            }
-        }
-
-        fn subagentAuthorityResolver(app: *App) subagent_authority.HostResolver {
-            return .{
-                .context = app,
-                .resolve_fn = resolveSubagentAuthority,
-                .child_permission_mode_fn = subagentOwnPermissionMode,
-                .parent_permission_mode_fn = subagentParentPermissionMode,
-                .base_fn = resolveSubagentBase,
-            };
-        }
-
-        /// The permission mode agent `parent_id` works in now, which its
-        /// subagents follow unless their own screen or profile sets one: an
-        /// instance's own, or a subagent's as the host that started it
-        /// resolves it. A subagent parent whose mode can't be resolved gives
-        /// ask, so no child runs looser than its parent. Null for an id that
-        /// is neither, whose children's authority doesn't resolve anyway.
-        fn subagentParentPermissionMode(raw: ?*anyopaque, alloc: Allocator, parent_id: []const u8) ?types.PermissionMode {
-            const app: *App = @ptrCast(@alignCast(raw.?));
-            if (parentResolverOf(app, parent_id)) |parent| return parent.currentMode(alloc, parent_id) catch |err| {
-                debug_trace.logf("subagent", "parent permission mode unavailable parent={s} err={s}; using ask", .{ parent_id, @errorName(err) });
-                return .ask;
-            };
-            if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
-                app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-            }
-            defer if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
-                app.permission_state.authority_mutex.unlock(io_mod.getIo());
-            };
-            const instance = instanceWithSession(app, parent_id) orelse return null;
-            return app_permission_runtime.Runtime(App).modeOf(app, instance);
-        }
-
-        /// fx's own tools, before any profile, for a subagent whose profile
-        /// decides them. Configured denies still remove tools here, as they
-        /// do for every agent.
-        fn resolveSubagentBase(
-            raw: ?*anyopaque,
-            alloc: Allocator,
-            _: []const u8,
-        ) subagent_authority.HostResolveError!subagent_authority.HostAuthority {
-            const app: *App = @ptrCast(@alignCast(raw.?));
-            if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
-                app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-            }
-            defer if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
-                app.permission_state.authority_mutex.unlock(io_mod.getIo());
-            };
-            const rules: types.PermissionRuleSet = if (comptime @hasField(App, "permission_engine")) app.permission_engine.rules else .{};
-            return subagent_tool_host.captureHostAuthority(
-                alloc,
-                .{
-                    .tool_set = if (comptime @hasDecl(App, "baseToolSet")) app.baseToolSet() else app.toolAdvertisementSet(&app.main_agent),
-                    .mode = .full,
-                },
-                &.{},
-                rules,
-                &.{},
-                .{},
-            );
-        }
-
-        /// The permission mode the user chose on subagent `child_id`'s own
-        /// screen, if any. Main's authority lock guards it and the list
-        /// of subagents, for the slot and worker threads that resolve here.
-        fn subagentOwnPermissionMode(raw: ?*anyopaque, child_id: []const u8) ?types.PermissionMode {
-            if (comptime !@hasField(App, "child_agents")) return null;
-            const app: *App = @ptrCast(@alignCast(raw.?));
-            app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-            defer app.permission_state.authority_mutex.unlock(io_mod.getIo());
-            for (app.child_agents.items) |child| {
-                if (child.agent.role != .subagent) continue;
-                if (std.mem.eql(u8, child.id, child_id)) return child.agent.permission_mode;
-            }
-            return null;
-        }
-
-        /// The resolver of the host that started subagent `root_id`, when
-        /// `root_id` is a subagent rather than an instance.
-        fn parentResolverOf(app: *App, root_id: []const u8) ?*subagent_authority.Resolver {
-            if (comptime !@hasField(App, "child_agents")) return null;
-            app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-            defer app.permission_state.authority_mutex.unlock(io_mod.getIo());
-            for (app.child_agents.items) |child| {
-                if (!std.mem.eql(u8, child.id, root_id)) continue;
-                const host = child.parent_host orelse return null;
-                return host.authorityResolver();
-            }
-            return null;
-        }
-
-        /// The instance whose own session is `root_id`, the first or a launched
-        /// one, or null. Call under the authority lock, which guards the list
-        /// of hosted agents.
-        fn instanceWithSession(app: *App, root_id: []const u8) ?*AppAgent {
-            if (app.main_agent.session_persistence.v2) |v2| if (std.mem.eql(u8, v2.id(), root_id)) return &app.main_agent;
-            if (comptime @hasField(App, "child_agents")) {
-                for (app.child_agents.items) |child| {
-                    if (child.agent.role != .instance) continue;
-                    const v2 = child.agent.session_persistence.v2 orelse continue;
-                    if (std.mem.eql(u8, v2.id(), root_id)) return &child.agent;
-                }
-            }
-            return null;
-        }
-
-        /// A subagent's authority as the parent of its own subagents:
-        /// its own, as the host that started it resolves it, so a nested
-        /// subagent never holds what its parent lacks. The mode is not part of
-        /// it: each of its subagents reads the parent's current mode through
-        /// `subagentParentPermissionMode`.
-        fn subagentRootAuthority(
-            alloc: Allocator,
-            parent: *subagent_authority.Resolver,
-            root_id: []const u8,
-        ) subagent_authority.HostResolveError!subagent_authority.HostAuthority {
-            var snapshot = parent.resolveForUser(alloc, root_id, .ask) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.HostAuthorityUnavailable,
-            };
-            defer snapshot.deinit(alloc);
-            return try subagent_authority.HostAuthority.captureWithPermissionState(
-                alloc,
-                snapshot.tools,
-                snapshot.integrations,
-                snapshot.rules,
-                snapshot.grants,
-                snapshot.permission_state,
-            );
-        }
-
-        fn resolveSubagentAuthority(
-            raw: ?*anyopaque,
-            alloc: Allocator,
-            root_id: []const u8,
-        ) subagent_authority.HostResolveError!subagent_authority.HostAuthority {
-            const app: *App = @ptrCast(@alignCast(raw.?));
-            if (parentResolverOf(app, root_id)) |parent| return subagentRootAuthority(alloc, parent, root_id);
-            // The root is an instance, the first or a launched one, and its
-            // tree starts from its authority, whichever thread resolves it: a
-            // slot thread capturing an admission, or a child's worker checking
-            // a tool call. The instance's own profile narrows its tools here too.
-            if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
-                app.permission_state.authority_mutex.lockUncancelable(io_mod.getIo());
-            }
-            defer if (comptime @hasField(@TypeOf(app.permission_state), "authority_mutex")) {
-                app.permission_state.authority_mutex.unlock(io_mod.getIo());
-            };
-            const instance = instanceWithSession(app, root_id) orelse return error.HostAuthorityUnavailable;
-            var permission_state = instance.session.snapshotPermissionState(alloc) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => return error.HostAuthorityUnavailable,
-            };
-            defer permission_state.deinit(alloc);
-            const authority = try subagent_tool_host.captureHostAuthority(
-                alloc,
-                .{
-                    .tool_set = app.toolAdvertisementSet(instance),
-                    .mode = .full,
-                },
-                &.{},
-                if (comptime @hasField(App, "permission_engine")) app.permission_engine.rules else .{},
-                if (comptime @hasField(App, "permission_engine")) app_permission_runtime.Runtime(App).grantsOf(app, instance) else &.{},
-                permission_state,
-            );
-            return authority;
         }
 
         pub fn commitContextCompaction(
@@ -5481,22 +5230,7 @@ test "beginFreshPersistedSession and enableSessionStores create per-session stor
     try std.testing.expect(app.agent().session_persistence.v2 != null);
 
     Runtime(TestApp).enableSessionStores(&app, (&app).agent());
-    try std.testing.expect(app.agent().session_persistence.subagent_host != null);
-    const host = app.agent().session_persistence.subagent_host.?;
-    var host_authority = try host.host_authority.resolve_fn(
-        host.host_authority.context,
-        alloc,
-        app.agent().session_persistence.v2.?.id(),
-    );
-    defer host_authority.deinit(alloc);
-    // ISSUE-87 removed the subagent tool from the builtin registry; the
-    // host authority now mirrors that surface, so probe a tool that stays.
-    var found_shell = false;
-    for (host_authority.tools) |tool_name| {
-        if (std.mem.eql(u8, tool_name, "shell")) found_shell = true;
-        try std.testing.expect(!std.mem.eql(u8, tool_name, "subagent"));
-    }
-    try std.testing.expect(found_shell);
+    try std.testing.expect(app.agent().session_persistence.v2 != null);
 }
 
 test "resume handoff suppresses a missing session and one with no saved turn" {
@@ -5597,99 +5331,6 @@ test "resume handoff suppresses session id allocation failure" {
 
     try std.testing.expect(failing.has_induced_failure);
     try std.testing.expect(handoff == null);
-}
-
-test "enableSessionStores replaces existing subagent host without leaking" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-
-    var app = try TestApp.init(alloc, paths.workspace);
-    defer app.deinit();
-
-    try configureTestPreferences(&app);
-    try Runtime(TestApp).initializePersistence(&app, (&app).agent(), true);
-    try Runtime(TestApp).beginFreshPersistedSession(&app, (&app).agent());
-
-    Runtime(TestApp).enableSessionStores(&app, (&app).agent());
-    try std.testing.expect(app.agent().session_persistence.subagent_host != null);
-
-    Runtime(TestApp).enableSessionStores(&app, (&app).agent());
-    try std.testing.expect(app.agent().session_persistence.subagent_host != null);
-}
-
-test "interactive subagent host resolves current tools rules grants and integrations" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TestApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try configureTestPreferences(&app);
-    try Runtime(TestApp).initializePersistence(&app, (&app).agent(), true);
-    try Runtime(TestApp).beginFreshPersistedSession(&app, (&app).agent());
-    Runtime(TestApp).enableSessionStores(&app, (&app).agent());
-    const host = app.agent().session_persistence.subagent_host.?;
-    const root_id = app.agent().session_persistence.v2.?.id();
-
-    var initial = try host.host_authority.resolve_fn(
-        host.host_authority.context,
-        alloc,
-        root_id,
-    );
-    defer initial.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), initial.integrations.len);
-
-    try app.permission_engine.allow(alloc, "run_command", "zig build test");
-    var changed = try host.host_authority.resolve_fn(
-        host.host_authority.context,
-        alloc,
-        root_id,
-    );
-    defer changed.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), changed.integrations.len);
-    try std.testing.expectEqualStrings("zig build test", changed.grants[0].target_path);
-    try std.testing.expect(initial.generation != changed.generation);
-
-    app.permission_engine.clear(alloc);
-    var denied_rules = [_]types.PermissionRule{.{
-        .permission = @constCast("read"),
-        .pattern = @constCast("*"),
-        .action = .deny,
-    }};
-    app.permission_engine.replaceRules(
-        alloc,
-        try types.dupePermissionRuleSet(alloc, .{ .rules = &denied_rules }),
-    );
-    var revoked = try host.host_authority.resolve_fn(
-        host.host_authority.context,
-        alloc,
-        root_id,
-    );
-    defer revoked.deinit(alloc);
-    try std.testing.expectEqual(@as(usize, 0), revoked.integrations.len);
-    try std.testing.expectEqual(@as(usize, 0), revoked.grants.len);
-    var found_read_file = false;
-    for (revoked.tools) |tool_name| {
-        if (std.mem.eql(u8, tool_name, "read_file")) found_read_file = true;
-    }
-    try std.testing.expect(!found_read_file);
-    try std.testing.expect(changed.generation != revoked.generation);
 }
 
 test "execution replay keeps an inline command preview when its stored output is unavailable" {
@@ -7100,7 +6741,6 @@ test "upgrade resume restores active session with the installed version notice" 
     try std.testing.expectEqual(@as(usize, 3), app.startup_resume_anchor_history_len);
     try std.testing.expectEqual(@as(usize, 1), app.startup_resume_anchor_notice_count);
     try std.testing.expectEqualStrings(session_id, app.agent().session_persistence.v2.?.id());
-    try std.testing.expect(app.agent().session_persistence.subagent_host != null);
     try std.testing.expectEqual(@as(usize, 3), app.agent().session.historyLen());
     const context = try app.agent().session.snapshotContextHistory(alloc);
     defer session_runtime.freeHistoryTurnSlice(alloc, context);
@@ -7289,59 +6929,6 @@ test "canceling a startup session picker starts a writable fresh session" {
     try std.testing.expect(app.agent().session_persistence.v2 != null);
 }
 
-test "a resumed session's subagent host finds abandoned child work interrupted" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const paths = try testPaths(alloc, &tmp);
-    defer {
-        alloc.free(paths.home);
-        alloc.free(paths.workspace);
-    }
-    const home = try TestHome.install(alloc, paths.home);
-    defer home.deinit();
-    var app = try TestApp.init(alloc, paths.workspace);
-    defer app.deinit();
-    try configureTestPreferences(&app);
-    try Runtime(TestApp).initializePersistence(&app, (&app).agent(), true);
-    try Runtime(TestApp).beginFreshPersistedSession(&app, (&app).agent());
-    const v2 = app.agent().session_persistence.v2.?;
-    // Child lines need the parent on disk.
-    try v2.commitTurn(.{ .assistant = .{
-        .user = .{ .text = @constCast("delegate") },
-        .assistant = @constCast("ok"),
-    } }, session_runtime.ConversationLanguage.literal("en"));
-    const parent_id = v2.id();
-    var registry = try subagent_child_state.Registry.init(alloc, parent_id);
-    defer registry.deinit(alloc);
-    var active = subagent_child_state.ActiveWork{
-        .id = try alloc.dupe(u8, "abandoned-work"),
-        .message = try alloc.dupe(u8, "review this"),
-        .created_at_ms = 1,
-    };
-    defer active.deinit(alloc);
-    try registry.appendOneOff(alloc, "child", active);
-    {
-        // An earlier process started the work and exited before it finished.
-        var earlier = subagent_child_state.V2Children.init(alloc, v2, paths.workspace);
-        defer earlier.deinit();
-        try (subagent_child_state.Store{ .children = &earlier, .parent_id = parent_id }).save(alloc, registry);
-    }
-    const session_id = try alloc.dupe(u8, parent_id);
-    defer alloc.free(session_id);
-    Runtime(TestApp).closeWritableSession(&app, (&app).agent());
-
-    // The reopen repair finishes the open work (D33) before the host loads it.
-    app.requested_resume = .{ .id = try alloc.dupe(u8, session_id) };
-    try Runtime(TestApp).resumeRequestedSession(&app, (&app).agent());
-    try std.testing.expect(app.agent().session_persistence.subagent_host != null);
-    const state_store = subagent_child_state.Store{ .children = app.agent().session_persistence.v2_children.?, .parent_id = session_id };
-    var recovered = try state_store.load(alloc);
-    defer recovered.deinit(alloc);
-    try std.testing.expectEqual(subagent_child_state.Phase.interrupted, recovered.children[0].phase);
-    try std.testing.expect(recovered.children[0].active == null);
-}
-
 test "interactive session resume uses the live transition and shared restore path" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -7382,8 +6969,6 @@ test "interactive session resume uses the live transition and shared restore pat
     try std.testing.expectEqual(@as(usize, 1), app.notices.items.len);
     try std.testing.expectEqualStrings("* session resumed: saved prompt", app.notices.items[0]);
     try std.testing.expect(!app.agent().session_persistence.session_picker.active);
-
-    try std.testing.expect(app.agent().session_persistence.subagent_host != null);
 }
 
 test "interactive session resume preserves the current writer when the target is unavailable" {
@@ -9272,7 +8857,7 @@ fn waitForSessionPickerPrewarm(app: *TestApp) !void {
     return error.TestExpectedEqual;
 }
 
-test "new session releases the old writer and replaces the subagent host" {
+test "new session releases the old writer" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -9305,8 +8890,6 @@ test "new session releases the old writer and replaces the subagent host" {
         old_id,
         app.agent().session_persistence.v2.?.id(),
     ));
-
-    try std.testing.expect(app.agent().session_persistence.subagent_host != null);
 }
 
 test "validateSessionTitle accepts printable text and rejects malformed input" {

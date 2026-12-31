@@ -10,7 +10,6 @@ pub const max_external_scope_tail_bytes =
     file_mutation_contract.max_external_scope_tail_bytes;
 pub const max_tool_arguments_preview_bytes = diff_mod.max_encoded_label_bytes;
 const max_explanation_bytes: usize = 256;
-const max_subagent_origin_bytes: usize = 128;
 pub const FileApprovalIntent = file_mutation_contract.FileApprovalIntent;
 pub const FileApprovalScope = file_mutation_contract.FileApprovalScope;
 
@@ -23,7 +22,6 @@ pub const FileApprovalRequest = struct {
 
 pub const RequestOrigin = union(enum) {
     active_session,
-    subagent: []const u8,
 };
 
 pub const PermissionRequest = struct {
@@ -99,27 +97,6 @@ test "owned permission request carries an independent tool arguments preview" {
     try std.testing.expect(PermissionRequest.eql(request, view));
 }
 
-test "owned permission request carries an independent subagent origin" {
-    const request: PermissionRequest = .{
-        .label = "shell.run touch marker.txt",
-        .origin = .{ .subagent = "approval-child" },
-    };
-    var owned = try OwnedPermissionRequest.dupe(std.testing.allocator, request);
-    defer owned.deinit(std.testing.allocator);
-
-    const view = owned.view();
-    switch (view.origin) {
-        .active_session => return error.TestExpectedSubagentOrigin,
-        .subagent => |child_name| {
-            try std.testing.expectEqualStrings("approval-child", child_name);
-            try std.testing.expect(
-                child_name.ptr != request.origin.subagent.ptr,
-            );
-        },
-    }
-    try std.testing.expect(PermissionRequest.eql(request, view));
-}
-
 test "permission request bounds the optional explanation" {
     const explanation = try std.testing.allocator.alloc(u8, max_explanation_bytes + 1);
     defer std.testing.allocator.free(explanation);
@@ -151,20 +128,6 @@ test "permission request bounds the optional tool arguments preview" {
     );
 }
 
-test "permission request bounds the subagent origin" {
-    const child_name = try std.testing.allocator.alloc(u8, 129);
-    defer std.testing.allocator.free(child_name);
-    @memset(child_name, 'x');
-
-    try std.testing.expectError(
-        error.SubagentOriginTooLong,
-        OwnedPermissionRequest.dupe(std.testing.allocator, .{
-            .label = "shell.run touch marker.txt",
-            .origin = .{ .subagent = child_name },
-        }),
-    );
-}
-
 pub const PreviewCloneError = diff_mod.PreviewValidationError || error{
     OutOfMemory,
     RequestProjectionTooLarge,
@@ -174,7 +137,6 @@ pub const RequestCloneError = PreviewCloneError || error{
     ExplanationTooLong,
     LabelTooLong,
     ScopeProjectionTooLarge,
-    SubagentOriginTooLong,
     ToolArgumentsPreviewTooLong,
     RequestIdExhausted,
 };
@@ -257,10 +219,6 @@ pub const OwnedPermissionRequest = struct {
 fn requestOriginEql(a: RequestOrigin, b: RequestOrigin) bool {
     return switch (a) {
         .active_session => b == .active_session,
-        .subagent => |a_name| switch (b) {
-            .active_session => false,
-            .subagent => |b_name| std.mem.eql(u8, a_name, b_name),
-        },
     };
 }
 
@@ -268,18 +226,16 @@ fn dupeRequestOrigin(
     alloc: Allocator,
     origin: RequestOrigin,
 ) error{OutOfMemory}!RequestOrigin {
+    _ = alloc;
     return switch (origin) {
         .active_session => .active_session,
-        .subagent => |child_name| .{
-            .subagent = try alloc.dupe(u8, child_name),
-        },
     };
 }
 
 fn deinitRequestOrigin(alloc: Allocator, origin: RequestOrigin) void {
+    _ = alloc;
     switch (origin) {
         .active_session => {},
-        .subagent => |child_name| alloc.free(@constCast(child_name)),
     }
 }
 
@@ -322,20 +278,17 @@ pub const max_file_request_footprint_bytes = checkedConstAdd(
             checkedConstAdd(
                 checkedConstAdd(
                     checkedConstAdd(
-                        checkedConstAdd(
-                            checkedConstAdd(
-                                @sizeOf(OwnedPermissionRequest),
-                                diff_mod.max_encoded_label_bytes,
-                            ),
-                            max_subagent_origin_bytes,
-                        ),
-                        max_explanation_bytes,
+                        @sizeOf(OwnedPermissionRequest),
+                        diff_mod.max_encoded_label_bytes,
                     ),
-                    max_tool_arguments_preview_bytes,
+                    max_explanation_bytes,
                 ),
-                diff_mod.max_encoded_path_bytes,
+                max_tool_arguments_preview_bytes,
             ),
-            max_external_scope_tail_bytes,
+            checkedConstAdd(
+                diff_mod.max_encoded_path_bytes,
+                max_external_scope_tail_bytes,
+            ),
         ),
         checkedConstMul(
             diff_mod.max_preview_lines,
@@ -357,7 +310,6 @@ pub fn fileRequestFootprint(
 
     var footprint: usize = @sizeOf(OwnedPermissionRequest);
     footprint = try checkedAddFootprint(footprint, request.label.len);
-    footprint = try checkedAddFootprint(footprint, try requestOriginLen(request.origin));
     footprint = try checkedAddFootprint(footprint, try explanationLen(request));
     footprint = try checkedAddFootprint(
         footprint,
@@ -413,18 +365,6 @@ fn toolArgumentsPreviewLen(request: PermissionRequest) RequestCloneError!usize {
         return error.ToolArgumentsPreviewTooLong;
     }
     return preview.len;
-}
-
-fn requestOriginLen(origin: RequestOrigin) RequestCloneError!usize {
-    return switch (origin) {
-        .active_session => 0,
-        .subagent => |child_name| blk: {
-            if (child_name.len > max_subagent_origin_bytes) {
-                return error.SubagentOriginTooLong;
-            }
-            break :blk child_name.len;
-        },
-    };
 }
 
 pub fn dupeFileApprovalRequest(
@@ -515,10 +455,6 @@ fn preflightRequest(request: PermissionRequest) RequestCloneError!void {
         return;
     }
     var footprint = request.label.len;
-    footprint = try checkedAddFootprint(
-        footprint,
-        try requestOriginLen(request.origin),
-    );
     footprint = try checkedAddFootprint(footprint, try explanationLen(request));
     footprint = try checkedAddFootprint(
         footprint,
@@ -681,9 +617,6 @@ test "file request accepts exact component and aggregate capacity" {
     );
     defer alloc.free(tool_arguments_preview);
     @memset(tool_arguments_preview, 'a');
-    const origin = try alloc.alloc(u8, max_subagent_origin_bytes);
-    defer alloc.free(origin);
-    @memset(origin, 'o');
     const path = try alloc.alloc(u8, diff_mod.max_encoded_path_bytes);
     defer alloc.free(path);
     @memset(path, 'p');
@@ -704,7 +637,6 @@ test "file request accepts exact component and aggregate capacity" {
     };
     const request: PermissionRequest = .{
         .label = label,
-        .origin = .{ .subagent = origin },
         .explanation = explanation,
         .tool_arguments_preview = tool_arguments_preview,
         .file = .{

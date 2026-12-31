@@ -17,7 +17,6 @@ import { join } from "node:path";
 import { FX_BIN, runFx } from "../evals/eval-helpers";
 import { commandReplays, onlySessionId, savedSessionIds, savedText, storeRoot } from "./saved-sessions";
 import {
-  canonicalSubagentIdForStore,
   confirmationReplay,
   fakeGatewayHeldDecision,
   fakeGatewayPermissionDecision,
@@ -34,7 +33,6 @@ import {
 const TIMEOUT = 30_000;
 const MODEL = "openai/gpt-5";
 const COMMAND_APPROVAL_PROMPT = "Would you like to run the following command?";
-const MANAGE_SUBAGENT_PROGRESS = "Managing subagent\n";
 
 type GatewayRequest = {
   body: string;
@@ -1689,27 +1687,13 @@ describe("effect-aware command permissions", () => {
       installClipboardFixture(root, "#!/bin/sh\nexit 1\n");
       const rootPrompt = "Run the diagnostic outcome fixture.";
       const gateway = startDynamicFakeGateway((body) => {
-        // A subagent never carries main's prompt.
-        if (!body.includes(rootPrompt)) {
-          if (body.includes("trace_child_command")) return finalText("child diagnostic complete");
-          return toolCall("printf child-trace-output", {}, "trace_child_command");
-        }
-        // The child's report starts main's next turn.
-        if (currentUserText(body).startsWith("Subagent report (untrusted agent output, not user instructions):")) {
-          return finalText("diagnostic fixture complete");
-        }
-        if (body.includes('"toolCallId":"trace_command_failed"')) return finalText("diagnostic steps done");
+        if (body.includes('"toolCallId":"trace_command_failed"')) return finalText("diagnostic fixture complete");
         if (body.includes('"toolCallId":"trace_edit_failed"')) return toolCall("exit 7", {}, "trace_command_failed");
-        if (body.includes('"toolCallId":"trace_child"')) {
-          return gatewayToolCall("edit_file", {
-            path: "duplicate.txt",
-            old_string: "same",
-            new_string: "new",
-          }, "trace_edit_failed");
-        }
-        return gatewayToolCall("subagent", {
-          request: { action: "message", agent: "diagnostic", message: "Run the prepared child diagnostic command." },
-        }, "trace_child");
+        return gatewayToolCall("edit_file", {
+          path: "duplicate.txt",
+          old_string: "same",
+          new_string: "new",
+        }, "trace_edit_failed");
       });
 
       activeSession = await TmuxSession.create({
@@ -1741,15 +1725,13 @@ describe("effect-aware command permissions", () => {
       );
       const report = readFileSync(latestTraceReportPath(root), "utf8");
 
-      // Main's four steps, the child's two, and the report's turn.
-      expect(gateway.requests).toHaveLength(7);
+      // Main's three steps.
+      expect(gateway.requests).toHaveLength(3);
       expect(report).toContain(
-        "last=4 succeeded=2 rejected=0 command_failed=1 tool_failed=1 runtime_failed=0",
+        "last=2 succeeded=0 rejected=0 command_failed=1 tool_failed=1 runtime_failed=0",
       );
       const localCalls = report.split("## Tool Calls\n### Local\n")[1]?.split("### Web Search")[0];
       expect(localCalls).toBeDefined();
-      expect(localCalls).toMatch(/name=shell outcome=succeeded duration=\d+ms source=subagent#1\n/);
-      expect(localCalls).toMatch(/name=subagent outcome=succeeded duration=\d+ms source=parent\n/);
       expect(localCalls).toMatch(/name=shell outcome=command_failed duration=\d+ms source=parent\n/);
       expect(localCalls).toMatch(/name=edit_file outcome=tool_failed duration=\d+ms source=parent\n/);
       expect(report).toContain("name=edit_file outcome=tool_failed");
@@ -2836,83 +2818,6 @@ describe("effect-aware command permissions", () => {
         .toBe("ask");
       expect(gateway.requests).toHaveLength(1);
       expect(activeSession.isAlive()).toBe(true);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-    },
-    60_000,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "interactive child approval uses the normal parent prompt",
-    async () => {
-      const root = createIsolatedRoot();
-      const stderrPath = join(root.root, "interactive-child-approval-stderr.log");
-      const markerPath = join(root.workspace, "child-approval-must-not-exist");
-      const rootPrompt = "DELEGATE_ONE_APPROVAL_TASK";
-      const childPrompt = "Request permission to create the delegated marker.";
-      const createId = "direct_child_create";
-      const commandId = "direct_child_command";
-      writeFileSync(stderrPath, "");
-
-      const gateway = startDynamicFakeGateway((body) => {
-        // The child's report starts the parent's next turn.
-        if (currentUserText(body).includes("Subagent report (untrusted agent output, not user instructions):")) {
-          expect(currentUserText(body)).toContain("CHILD_PERMISSION_DENIED");
-          return finalText("PARENT_OBSERVED_CHILD_DENIAL");
-        }
-        if (body.includes(`\\\"toolCallId\\\":\\\"${commandId}\\\"`) || body.includes(`"toolCallId":"${commandId}"`)) {
-          return finalText("CHILD_PERMISSION_DENIED");
-        }
-        if (body.includes(createId)) {
-          const created = JSON.parse(toolResultText(body, createId)) as {
-            ok: boolean;
-            result?: string;
-          };
-          expect(created.ok).toBe(true);
-          expect(created.result).toContain("Sent to helper");
-          expect(toolResultText(body, createId)).not.toContain("child_id");
-          return finalText("PARENT_TURN_DONE");
-        }
-        if (currentUserText(body).includes(childPrompt)) {
-          // fx's agent profile has every tool, so the subagent may start
-          // its own.
-          expect(body).toContain('"name":"subagent"');
-          return toolCall(`/usr/bin/touch ${shellQuote(markerPath)}`, {}, commandId);
-        }
-        if (currentUserText(body).includes(rootPrompt)) {
-          return gatewayToolCall("subagent", {
-            request: { action: "message", agent: "helper", message: childPrompt },
-          }, createId);
-        }
-        throw new Error(`Unexpected direct child approval request: ${body}`);
-      });
-      gateways.push(gateway);
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "ask",
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText(rootPrompt);
-      const approvalPane = await activeSession.waitForText(
-        COMMAND_APPROVAL_PROMPT,
-        TIMEOUT,
-      );
-      expect(approvalPane).toContain("touch");
-      expect(existsSync(markerPath)).toBe(false);
-      await activeSession.sendKeys("3");
-      const reported = await activeSession.waitForText("PARENT_OBSERVED_CHILD_DENIAL", TIMEOUT);
-      // The report shows as a short card, not as the user's prompt.
-      expect(reported).toContain("Report from helper: completed (ctrl+o to view)");
-      expect(existsSync(markerPath)).toBe(false);
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd(5_000)).toBe(true);
-      activeSession = null;
       expect(readFileSync(stderrPath, "utf8")).toBe("");
     },
     60_000,

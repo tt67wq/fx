@@ -69,7 +69,7 @@ Removed in this fork:
 * The fast and ultrafast service tiers, the rtk output filter, and the QuickJS codemode engine (Lua is the only engine).
 * `ask`, `pr`, and `issue` are hidden from top-level help; `fx ask` still runs.
 
-Everything else carries over: the agent loop, sessions, skills, the workspace indexer, subagents, and compaction.
+Everything else carries over: the agent loop, sessions, skills, the workspace indexer, and compaction.
 
 ## Build
 

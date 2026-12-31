@@ -231,14 +231,13 @@ fn buildThinkingLabelFull(buf: []u8, stream: StreamState) []const u8 {
     return out.buffered();
 }
 
-fn activityParts(stream: StreamState) [7]ActivityPart {
+fn activityParts(stream: StreamState) [6]ActivityPart {
     return .{
         .{ .count = stream.read_count, .singular = "file", .plural = "files", .verb = "read" },
         .{ .count = stream.list_count, .singular = "directory", .plural = "directories", .verb = "listed" },
         .{ .count = stream.write_count, .singular = "file", .plural = "files", .verb = "wrote" },
         .{ .count = stream.edit_count, .singular = "file", .plural = "files", .verb = "edited" },
         .{ .count = stream.command_count, .singular = "command", .plural = "commands", .verb = "started" },
-        .{ .count = stream.subagent_count, .singular = "subagent", .plural = "subagents", .verb = "created" },
         .{ .count = stream.open_count, .singular = "file", .plural = "files", .verb = "opened" },
     };
 }
@@ -348,7 +347,7 @@ test "compaction terminal feedback is static scoped and publication honest" {
     try std.testing.expect(compactionProjection(&buf, state.snapshot, .{}, 11_500) == .none);
 }
 
-test "subagent wait label preserves turn time and token accounting" {
+test "legacy wait phase label preserves turn time and token accounting" {
     var buf: [128]u8 = undefined;
     const stream: StreamState = .{
         .active = true,
@@ -528,12 +527,11 @@ test "buildThinkingLabelFull renders ordered activity counts" {
         .write_count = 4,
         .edit_count = 5,
         .command_count = 6,
-        .subagent_count = 7,
         .open_count = 8,
     });
 
     try std.testing.expectEqualStrings(
-        "listing | 2 files read, 3 directories listed, 4 files wrote, 5 files edited, 6 commands started, 7 subagents created, 8 files opened",
+        "listing | 2 files read, 3 directories listed, 4 files wrote, 5 files edited, 6 commands started, 8 files opened",
         label,
     );
 }
@@ -582,7 +580,6 @@ test "buildProgressLabel keeps worst case activity and token suffix within buffe
         .write_count = 9,
         .edit_count = 9,
         .command_count = 9,
-        .subagent_count = 9,
         .open_count = 9,
         .token_progress = .{ .input_tokens = 999_999, .output_tokens = 999_999 },
     });

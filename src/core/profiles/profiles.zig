@@ -1,6 +1,6 @@
 //! Agent profiles: named, saved settings for what an agent may do. Main runs
 //! in one profile, `main` unless `fx --profile` names another, and each
-//! subagent starts in the profile main names for it, `agent` by default.
+//! hosted instance starts in its own profile, `agent` by default.
 //!
 //! A profile is a folder, `<name>/profile.json` with an optional
 //! `<name>/prompt.md`. A name resolves from the user's `~/.fx/agents/` first,
@@ -31,12 +31,11 @@ pub const codemode_only_name = "codemode-only";
 
 const codemode_only_prompt = "You drive every action through the codemode tool. Read files with the script's tools.call (read_file, grep_files, glob_files) and run shell commands with run_command inside the script. Compose several steps into one script instead of many tool calls. Tools outside the script are unavailable to you.";
 
-const subagent_tool = "subagent";
 const wildcard = "*";
 
 pub const Source = enum { home, project, builtin };
-/// Whether an agent is main or a subagent.
-pub const Role = enum { main, subagent };
+/// Whether an agent is the launch agent or a hosted instance.
+pub const Role = enum { main };
 pub const PromptMode = enum { append, replace };
 
 pub const IgnoredReason = enum {
@@ -246,9 +245,9 @@ pub fn parse(
     return profile;
 }
 
-/// Whether `profile` lets an agent use `tool`. `*` covers every tool,
-/// `subagent` included, for main and subagents alike. A profile that sets
-/// no tools allows every one, leaving its parent's in place.
+/// Whether `profile` lets an agent use `tool`. `*` covers every tool.
+/// A profile that sets no tools allows every one, leaving its parent's in
+/// place.
 pub fn allowsTool(profile: *const Profile, tool: []const u8) bool {
     const tools = profile.tools orelse return true;
     return listAllows(tools, tool, false);
@@ -640,16 +639,14 @@ test "a profile without a description, with bad JSON, or with a bad value is ref
 test "fx's main and agent profiles decide nothing, so an agent in either copies its parent" {
     const main = builtin(main_name).?;
     const agent = builtin(agent_name).?;
-    try testing.expect(allowsTool(&main, "subagent"));
     try testing.expect(allowsTool(&main, "write_file"));
-    try testing.expect(allowsTool(&agent, "subagent"));
     try testing.expect(allowsTool(&agent, "write_file"));
     try testing.expect(!setsTools(&main) and !setsTools(&agent));
     try testing.expect(main.permission_mode == null and agent.permission_mode == null);
     try testing.expect(builtin("reviewer") == null);
 }
 
-test "a profile's * covers every tool, subagent included, and only !subagent leaves it out" {
+test "a profile's * covers every tool and an exclusion leaves that tool out" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const all = try testParse(arena_state.allocator(), .home,
@@ -657,11 +654,10 @@ test "a profile's * covers every tool, subagent included, and only !subagent lea
     , "");
     try testing.expect(allowsTool(&all, "read_file"));
     try testing.expect(!allowsTool(&all, "shell"));
-    try testing.expect(allowsTool(&all, "subagent"));
     const leaf = try testParse(arena_state.allocator(), .home,
-        \\{"description": "Leaf", "tools": ["*", "!subagent"]}
+        \\{"description": "Leaf", "tools": ["*", "!shell"]}
     , "");
-    try testing.expect(!allowsTool(&leaf, "subagent"));
+    try testing.expect(!allowsTool(&leaf, "shell"));
     try testing.expect(allowsTool(&leaf, "read_file"));
     const none = try testParse(arena_state.allocator(), .home,
         \\{"description": "None", "tools": []}

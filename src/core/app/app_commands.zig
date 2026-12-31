@@ -1939,7 +1939,7 @@ fn writeCurrentStateSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem
     }
     try writeDebugEnvSummary(writer, alloc);
     if (comptime agents.hasAgentField(App, "stream")) {
-        try writer.print("stream: active={s} chunks={d} reads={d} lists={d} writes={d} edits={d} commands={d} subagents={d}", .{
+        try writer.print("stream: active={s} chunks={d} reads={d} lists={d} writes={d} edits={d} commands={d}", .{
             boolLabel(agents.screenAgentOf(app).stream.active),
             agents.screenAgentOf(app).stream.chunks,
             agents.screenAgentOf(app).stream.read_count,
@@ -1947,7 +1947,6 @@ fn writeCurrentStateSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem
             agents.screenAgentOf(app).stream.write_count,
             agents.screenAgentOf(app).stream.edit_count,
             agents.screenAgentOf(app).stream.command_count,
-            agents.screenAgentOf(app).stream.subagent_count,
         });
         if (agents.screenAgentOf(app).stream.last_activity_kind) |kind| try writer.print(" last_activity={s}", .{@tagName(kind)});
         try writer.writeByte('\n');

@@ -288,7 +288,6 @@ pub const StreamState = struct {
     edit_count: usize = 0,
     open_count: usize = 0,
     command_count: usize = 0,
-    subagent_count: usize = 0,
     token_progress: TurnTokenProgress = .{},
     last_activity_kind: ?ToolActivityKind = null,
     /// When the turn started; 0 hides the elapsed counter and activity blink.
@@ -991,23 +990,6 @@ pub const WebFetchCompletion = struct {
 
     pub fn url(self: *const WebFetchCompletion) []const u8 {
         return self.url_buf[0..self.url_len];
-    }
-};
-
-pub const SubagentStatus = struct {
-    session_title: ?[]const u8 = null,
-    model: []const u8,
-    effort: ReasoningEffort,
-    input_tokens: u64,
-    context_window: ?u32,
-};
-
-pub const SubagentStatusRenderer = struct {
-    ctx: *anyopaque,
-    render_fn: *const fn (*anyopaque, buf: []u8, SubagentStatus) []const u8,
-
-    pub fn render(self: SubagentStatusRenderer, buf: []u8, status: SubagentStatus) []const u8 {
-        return self.render_fn(self.ctx, buf, status);
     }
 };
 

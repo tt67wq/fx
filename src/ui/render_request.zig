@@ -8,7 +8,6 @@ pub const Reason = enum {
     transcript,
     footer,
     modal,
-    subagent_panel,
     animation,
     notification,
     resize,
@@ -362,7 +361,7 @@ pub const RenderRequestState = struct {
 
 /// Pending work that can change what a file approval shows. Every change to an
 /// approval's request, review, choice, or scroll position requests `.modal`, so
-/// footer, transcript, and subagent panel frames only repaint around the
+/// footer and transcript frames only repaint around the
 /// approval and must not hold back the user's answer.
 fn reasonsAffectApproval(reasons: ReasonSet) bool {
     return reasons.contains(.modal) or reasons.contains(.resize) or
@@ -626,9 +625,9 @@ test "approval settlement ignores animation and notification presentation work" 
     try std.testing.expect(!state.settledForApproval());
 }
 
-test "approval settlement ignores footer, transcript, and subagent panel work" {
+test "approval settlement ignores footer and transcript work" {
     var state = RenderRequestState{};
-    for ([_]Reason{ .footer, .transcript, .subagent_panel }) |reason| {
+    for ([_]Reason{ .footer, .transcript }) |reason| {
         state.request(reason);
         try std.testing.expect(state.settledForApproval());
         state.clearReason(reason);

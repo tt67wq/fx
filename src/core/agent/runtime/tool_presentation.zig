@@ -1149,53 +1149,6 @@ fn isShellWaitCall(arena: Allocator, call: ToolCall) Allocator.Error!bool {
     return std.mem.eql(u8, action, "wait");
 }
 
-pub fn publishSubagentCompletionPreview(
-    hooks: *const AgentRuntimeDeps,
-    arena: Allocator,
-    turn_id: u64,
-    call: ToolCall,
-    result: ToolExecutionResult,
-    advertised_dynamic_tool_names: []const []const u8,
-) !bool {
-    if (!std.mem.eql(u8, call.name, "subagent")) return false;
-    const base_line = if (try tooling_presentation.subagentStatusLine(
-        arena,
-        call,
-        result.model_output,
-    )) |line|
-        try arena.print("● {s}", .{line})
-    else switch (result.status) {
-        .success => try hooks.describe_tool_action_completed(
-            hooks.ctx,
-            arena,
-            call,
-            null,
-            advertised_dynamic_tool_names,
-        ),
-        .failure => try hooks.describe_tool_action_denied(
-            hooks.ctx,
-            arena,
-            call,
-            null,
-            try tooling_presentation.subagentFailureLabel(
-                arena,
-                call,
-                result.model_output,
-            ),
-            advertised_dynamic_tool_names,
-        ),
-    };
-    const line = if (result.subagent_completion) |status|
-        renderedSubagentSummary(hooks, arena, base_line, status)
-    else
-        base_line;
-    try hooks.push_tool_lifecycle(hooks.ctx, .{ .progress = .{
-        .id = .{ .turn_id = turn_id, .call_id = call.id },
-        .text = line,
-    } });
-    return true;
-}
-
 pub fn finishExecutedToolStatus(
     hooks: *const AgentRuntimeDeps,
     arena: Allocator,
@@ -1220,9 +1173,7 @@ pub fn finishExecutedToolStatus(
     else
         null;
     const outcome_decision = command_decision orelse terminal_action_decision;
-    const base_line = if (try tooling_presentation.subagentStatusLine(arena, call, result.model_output)) |line|
-        line
-    else if (outcome_decision) |decision| blk: {
+    const base_line = if (outcome_decision) |decision| blk: {
         const base = try hooks.describe_tool_action_denied(
             hooks.ctx,
             arena,
@@ -1252,7 +1203,7 @@ pub fn finishExecutedToolStatus(
                 arena,
                 call,
                 display_target,
-                try tooling_presentation.subagentFailureLabel(arena, call, safe_result),
+                "Failed",
                 advertised_dynamic_tool_names,
             );
             if (std.mem.eql(u8, call.name, "shell")) {
@@ -1287,8 +1238,6 @@ pub fn finishExecutedToolStatus(
         try formatWebFetchCompletion(arena, base_line, completion)
     else if (result.web_search_completion) |completion|
         try formatWebSearchCompletion(arena, base_line, completion)
-    else if (result.subagent_completion) |status|
-        renderedSubagentSummary(hooks, arena, base_line, status)
     else
         base_line;
     const line = if (diff_entry) |payload| blk: {
@@ -1552,19 +1501,6 @@ pub fn finishCommittedFileStatus(
             },
         },
     });
-}
-
-fn renderedSubagentSummary(
-    hooks: *const AgentRuntimeDeps,
-    arena: Allocator,
-    base: []const u8,
-    status: types.SubagentStatus,
-) []const u8 {
-    const renderer = hooks.subagent_status_renderer orelse return base;
-    var buf: [256]u8 = undefined;
-    const status_line = renderer.render(&buf, status);
-    if (status_line.len == 0) return base;
-    return arena.print("{s}\n  {s}", .{ base, status_line }) catch base;
 }
 
 fn formatWebSearchCompletion(arena: Allocator, base: []const u8, completion: types.WebSearchCompletion) ![]const u8 {
@@ -2541,105 +2477,6 @@ test "provider search completion keeps terminal result detail" {
             try std.testing.expect(terminal.result != null);
             try std.testing.expect(std.mem.find(u8, terminal.result.?, "https://example.test/source") != null);
         },
-        else => return error.TestExpectedEqual,
-    }
-}
-
-test "subagent completion preview updates progress without publishing a terminal" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var capture = ProvisionalStatusTestCapture{ .alloc = alloc };
-    defer capture.deinit();
-    const hooks = capture.hooks();
-    const call = ToolCall{
-        .id = "child",
-        .name = "subagent",
-        .arguments_json = "{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"inspect auth\"}",
-    };
-
-    try std.testing.expect(try publishSubagentCompletionPreview(
-        &hooks,
-        arena,
-        3,
-        call,
-        .{ .model_output = "{\"ok\":true,\"pending\":true}" },
-        &.{},
-    ));
-
-    try std.testing.expectEqual(@as(usize, 1), capture.events.items.len);
-    switch (capture.events.items[0]) {
-        .progress => |progress| {
-            try std.testing.expectEqual(@as(u64, 3), progress.id.turn_id);
-            try std.testing.expectEqualStrings("child", progress.id.call_id);
-            try std.testing.expectEqualStrings("● reviewer still running · inspect auth", progress.text);
-        },
-        else => return error.TestExpectedEqual,
-    }
-}
-
-test "subagent terminal summary preserves request row before child status" {
-    const alloc = std.testing.allocator;
-    var arena_state = std.heap.ArenaAllocator.init(alloc);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var capture = ProvisionalStatusTestCapture{ .alloc = alloc };
-    defer capture.deinit();
-    var hooks = capture.hooks();
-    var renderer_context: u8 = 0;
-    hooks.subagent_status_renderer = .{
-        .ctx = &renderer_context,
-        .render_fn = struct {
-            fn render(_: *anyopaque, buf: []u8, status: types.SubagentStatus) []const u8 {
-                return std.mem.print(buf, "{s} · {s} · {d}k", .{ status.model, status.effort.displayLabel(), status.input_tokens / 1000 }) catch "";
-            }
-        }.render,
-    };
-
-    try finishExecutedToolStatus(
-        &hooks,
-        arena,
-        3,
-        .{ .id = "child", .name = "subagent", .arguments_json = "{\"action\":\"run\",\"task\":\"inspect auth\"}" },
-        true,
-        null,
-        .{
-            .model_output = "{\"ok\":true,\"result\":\"done\"}",
-            .subagent_completion = .{
-                .model = "openai/gpt-5.5",
-                .effort = types.ReasoningEffort.literal("high"),
-                .input_tokens = 12_000,
-                .context_window = 100_000,
-            },
-        },
-        "{\"ok\":true,\"result\":\"done\"}",
-        .{},
-        null,
-        &.{},
-    );
-
-    try std.testing.expectEqual(@as(usize, 1), capture.events.items.len);
-    switch (capture.events.items[0]) {
-        .terminal => |terminal| try std.testing.expectEqualStrings("started subagent\n  openai/gpt-5.5 · high · 12k", terminal.outcome.summary),
-        else => return error.TestExpectedEqual,
-    }
-
-    try finishExecutedToolStatus(
-        &hooks,
-        arena,
-        3,
-        .{ .id = "child-fallback", .name = "subagent", .arguments_json = "{\"action\":\"run\",\"task\":\"inspect auth\"}" },
-        true,
-        null,
-        .{ .model_output = "{\"ok\":true,\"result\":\"done\"}" },
-        "{\"ok\":true,\"result\":\"done\"}",
-        .{},
-        null,
-        &.{},
-    );
-    switch (capture.events.items[1]) {
-        .terminal => |terminal| try std.testing.expectEqualStrings("started subagent", terminal.outcome.summary),
         else => return error.TestExpectedEqual,
     }
 }

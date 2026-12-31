@@ -107,11 +107,8 @@ const skill_runtime = @import("core/skills/skill_runtime.zig");
 const cli_surface = @import("core/cli/cli_surface.zig");
 const hooks = @import("core/hooks/hooks.zig");
 const github_publish = @import("core/github/github_publish.zig");
-const subagent_domain = @import("core/subagent/domain.zig");
-const subagent_execution = @import("core/subagent/execution.zig");
-const subagent_reports = @import("core/subagent/reports.zig");
+const agent_mail = @import("core/shared/agent_mail.zig");
 const agent_frame = @import("core/shared/agent_frame.zig");
-const subagent_tool_host = @import("core/subagent/tool_host.zig");
 const types = @import("core/shared/types.zig");
 const image_attachments = @import("core/images/image_attachments.zig");
 const permissions = @import("core/permissions/permissions.zig");
@@ -559,35 +556,21 @@ const App = struct {
     /// The main conversation's own state.
     main_agent: agents.Agent = .{},
     /// The agent the main loop is working for. Null means main, so `App` can
-    /// move by value before the loop starts; a visit to main while a
-    /// subagent is on screen points it at `main_agent`. Read only through
+    /// move by value before the loop starts; a visit to main while an
+    /// instance is on screen points it at `main_agent`. Read only through
     /// `screenAgent`.
     screen_owner: ?*agents.Agent = null,
-    /// Every agent the app runs besides the first instance: the other
-    /// instances, in launch order, and the subagents, in the order they
-    /// started, each marked by its role. Owned by
-    /// `app_agents_runtime`.
+    /// Every instance the app runs besides the first, in launch order.
+    /// Owned by `app_agents_runtime`.
     child_agents: std.ArrayList(*app_agents_runtime.ChildAgent) = .empty,
     /// What every instance starts from, and how many startup opens. Owned
     /// by `app_instances_runtime`.
     instances: app_instances_runtime.State = .{},
-    /// The subagent on screen, or null while main is. Owned by
+    /// The hosted instance on screen, or null while main is. Owned by
     /// `app_agents_runtime.zig`, which moves screens between agents.
     agent_on_screen: ?*app_agents_runtime.ChildAgent = null,
-    /// Main's transcript, paced text, and draft while a subagent is on screen.
+    /// Main's transcript, paced text, and draft while an instance is on screen.
     main_screen: app_agents_runtime.ScreenSlot = .{},
-    /// The subagent whose question main's prompt holds, while main is on
-    /// screen. Owned by `app_agents_runtime.zig`.
-    question_lender: ?*app_agents_runtime.ChildAgent = null,
-    /// The subagent whose approval main's prompt holds, while main is on
-    /// screen. Owned by `app_agents_runtime.zig`.
-    approval_lender: ?*app_agents_runtime.ChildAgent = null,
-    /// How many subagent prompts have been asked, which orders them for the
-    /// instance's screen. Owned by `app_agents_runtime.zig`.
-    prompt_order: u64 = 0,
-    /// Runs the subagent host hands to child agents. Owned by
-    /// `app_agents_runtime`.
-    child_handoffs: app_agents_runtime.Handoffs = .{},
     /// When the main loop last looked at watched shell sessions. Owned by
     /// `app_agents_runtime`.
     watch_last_poll_ms: i64 = 0,
@@ -884,9 +867,9 @@ const App = struct {
     /// The caller must end the process without further teardown; the returned
     /// handoff is owned by the caller.
     pub fn shutdownForProcessExit(self: *App) app_session_runtime.ShutdownOutcome {
-        // Shutdown is main's own; its subagents stop in stopChildren and
+        // Shutdown is main's own; other instances stop in stopChildren and
         // shutdownChildren. Main is named here, not found as the agent on
-        // screen, so quitting from a subagent's screen stops main.
+        // screen, so quitting from an instance's screen stops main.
         const main_agent = &self.main_agent;
         var shutdown_trace = app_lifecycle.ShutdownStageTrace.init();
         // Failed startups (no TTY, too small) never earn a shutdown report.
@@ -907,11 +890,10 @@ const App = struct {
         main_agent.managed_executions.terminateForProcessExit();
         shutdown_trace.mark("background_stops_requested");
         // Terminals belong to this process and end with it, with no prompt.
-        // Subagents share this client, so theirs end here too. Ending them
+        // Instances share this client, so theirs end here too. Ending them
         // also releases a worker waiting on one.
         self.terminal_client.closeOwnedTerminals();
         shutdown_trace.mark("terminals_ended");
-        // Main's worker can be waiting on a subagent call.
         AgentsAppRuntime.stopChildren(self, .force);
 
         // The worker mutates session state, so it stops before persistence.
@@ -925,7 +907,7 @@ const App = struct {
         self.credits_lookup.deinit();
         InputSubmitRuntime.clearPendingSubmission(self, main_agent, "shutdown");
         InputSubmitRuntime.discardLaunchPrompt(self, "shutdown");
-        // Quitting from a subagent's screen resumes its instance.
+        // Quitting from an unsaved instance's screen resumes a saved one.
         AgentsAppRuntime.liftResumeIntent(self);
         // Children close first: they borrow main's session store.
         AgentsAppRuntime.shutdownChildren(self);
@@ -969,9 +951,9 @@ const App = struct {
     /// the cooperative host. Native interactive exit uses
     /// `shutdownForProcessExit`.
     pub fn deinit(self: *App) void {
-        // Shutdown is main's own; its subagents stop in stopChildren and
+        // Shutdown is main's own; other instances stop in stopChildren and
         // shutdownChildren. Main is named here, not found as the agent on
-        // screen, so quitting from a subagent's screen stops main.
+        // screen, so quitting from an instance's screen stops main.
         const main_agent = &self.main_agent;
         var shutdown_trace = app_lifecycle.ShutdownStageTrace.init();
         // Only real interactive sessions earn a shutdown report; failed
@@ -994,7 +976,6 @@ const App = struct {
         shutdown_trace.mark("background_stops_requested");
 
         self.releaseTerminal();
-        // Main's worker can be waiting on a subagent call.
         AgentsAppRuntime.stopChildren(self, .cooperative);
         if (main_agent.worker_thread) |thread| thread.join();
         shutdown_trace.mark("worker_thread_joined");
@@ -1407,9 +1388,9 @@ const App = struct {
         has_prior_turns: bool,
         skill_tokens: []const registered_entities.SkillTokenSpan,
     ) !void {
-        // A turn a subagent's report or message started is not the user's
+        // A turn a framed report or message started is not the user's
         // words, so it shows as a short card rather than as a prompt.
-        if (try subagent_reports.card(self.alloc, user)) |shown| {
+        if (try agent_mail.card(self.alloc, user)) |shown| {
             defer shown.deinit(self.alloc);
             for (shown.notices()) |notice| try self.writeDomainNotice(notice, true);
             return;
@@ -1618,12 +1599,9 @@ const App = struct {
         turn_id: u64,
         user_prompt_already_presented: bool,
     ) !worker_runtime.QueuedPrompt {
-        // A subagent's turn runs under its run's admission: its model,
-        // provider, permissions, and credential, never main's. It never names
-        // a session. An instance's turn uses its own model and provider: the
-        // app's selection for the first, a launched one's own session choice.
-        const child_run = agent.child_run;
-        if (recovery_checkpoint == null and child_run == null) {
+        // An instance's turn uses its own model and provider: the app's
+        // selection for the first, a launched one's own session choice.
+        if (recovery_checkpoint == null) {
             SessionAppRuntime.maybeStartSessionTitleGeneration(self, agent, prompt);
         }
         const source_images = if (recovery_checkpoint) |checkpoint|
@@ -1636,20 +1614,10 @@ const App = struct {
         const prompt_copy = try std.heap.c_allocator.dupe(u8, prompt);
         errdefer std.heap.c_allocator.free(prompt_copy);
 
-        const model_copy = try std.heap.c_allocator.dupe(u8, if (child_run) |active_run|
-            active_run.admission.model
-        else
-            provider_runtime.modelOf(self, agent));
+        const model_copy = try std.heap.c_allocator.dupe(u8, provider_runtime.modelOf(self, agent));
         errdefer std.heap.c_allocator.free(model_copy);
 
-        const gateway_credential: auth_runtime.GatewayCredential = if (child_run) |active_run| routed: {
-            const credential = active_run.credential orelse break :routed self.auth.queuedPromptCredential() orelse return error.MissingApiKey;
-            break :routed .{
-                .api_key = credential.token,
-                .gateway_team = credential.gatewayTeam(),
-                .source = credential.source,
-            };
-        } else self.auth.queuedPromptCredential() orelse return error.MissingApiKey;
+        const gateway_credential: auth_runtime.GatewayCredential = self.auth.queuedPromptCredential() orelse return error.MissingApiKey;
         const api_key_copy = if (gateway_credential.api_key) |api_key|
             try std.heap.c_allocator.dupe(u8, api_key)
         else
@@ -1661,10 +1629,7 @@ const App = struct {
         else
             null;
         errdefer if (gateway_team_copy) |team| std.heap.c_allocator.free(team);
-        const account_id_value = if (child_run) |active_run|
-            if (active_run.credential) |credential| credential.accountId() else self.auth.accountId()
-        else
-            self.auth.accountId();
+        const account_id_value = self.auth.accountId();
         const account_id_copy = if (account_id_value) |account_id|
             try std.heap.c_allocator.dupe(u8, account_id)
         else
@@ -1684,14 +1649,11 @@ const App = struct {
 
         const history_copy = try agent.session.snapshotHistory(std.heap.c_allocator);
         errdefer types.freeHistoryTurnSlice(std.heap.c_allocator, history_copy);
-        const root_user_intent_context = if (child_run) |active_run|
-            try std.heap.c_allocator.dupe(u8, active_run.root_user_intent_context)
-        else
-            try auto_classifier_context.buildCanonicalRootUserContext(
-                std.heap.c_allocator,
-                prompt_copy,
-                agent.session.agent.history.items,
-            );
+        const root_user_intent_context = try auto_classifier_context.buildCanonicalRootUserContext(
+            std.heap.c_allocator,
+            prompt_copy,
+            agent.session.agent.history.items,
+        );
         errdefer std.heap.c_allocator.free(root_user_intent_context);
 
         const images_copy = try types.dupeImageAttachmentSlice(
@@ -1707,10 +1669,7 @@ const App = struct {
         errdefer if (recovery_checkpoint_copy) |*checkpoint|
             checkpoint.deinit(std.heap.c_allocator);
 
-        const grants_copy = try types.dupePermissionGrantSlice(std.heap.c_allocator, if (child_run) |active_run|
-            active_run.admission.grants
-        else
-            app_permission_runtime.Runtime(App).grantsOf(self, agent));
+        const grants_copy = try types.dupePermissionGrantSlice(std.heap.c_allocator, app_permission_runtime.Runtime(App).grantsOf(self, agent));
         errdefer types.freePermissionGrantSlice(std.heap.c_allocator, grants_copy);
 
         var context_snapshot_copy = if (self.context_enabled)
@@ -1725,22 +1684,18 @@ const App = struct {
         const skill_display_spans = try dupeSkillDisplaySpansFromTokens(std.heap.c_allocator, skill_tokens);
         errdefer worker_runtime.freeSkillDisplaySpans(std.heap.c_allocator, skill_display_spans);
 
-        const work_id_copy: ?[]u8 = if (agent.prompt_work_id) |id| try std.heap.c_allocator.dupe(u8, id) else null;
-        errdefer if (work_id_copy) |id| std.heap.c_allocator.free(id);
-
         return .{
             .turn_id = if (recovery_checkpoint) |checkpoint| checkpoint.turn_id else turn_id,
-            .work_id = work_id_copy,
             .prompt = prompt_copy,
             .images = images_copy,
             .authorized_image_catalog = authorized_image_catalog,
             .model = model_copy,
-            .provider = if (child_run) |active_run| active_run.admission.provider else provider_runtime.providerOf(self, agent),
+            .provider = provider_runtime.providerOf(self, agent),
             .api_key = api_key_copy,
             .gateway_team = gateway_team_copy,
             .credential_source = gateway_credential.source,
             .account_id = account_id_copy,
-            .permission_mode = if (child_run) |active_run| active_run.admission.permission_mode else app_permission_runtime.Runtime(App).viewOf(self, agent).mode,
+            .permission_mode = app_permission_runtime.Runtime(App).viewOf(self, agent).mode,
             .history = history_copy,
             .unversioned_history_count = agent.session.unversionedHistoryEnd(),
             .root_user_intent_context = root_user_intent_context,
@@ -1938,21 +1893,6 @@ const App = struct {
         );
     }
 
-    pub fn snapshotSubagentModelToolProjection(
-        self: *App,
-        agent: *agents.Agent,
-        alloc: Allocator,
-        permission_mode: types.PermissionMode,
-        permission_rules: types.PermissionRuleSet,
-    ) !tool_projection.EffectiveToolProjection {
-        return self.snapshotModelToolProjectionForRules(
-            agent,
-            alloc,
-            permission_mode,
-            permission_rules,
-        );
-    }
-
     fn snapshotModelToolProjectionForRules(
         self: *App,
         agent: *agents.Agent,
@@ -1966,62 +1906,8 @@ const App = struct {
         });
     }
 
-    pub fn subagentToolContextForAdmission(
-        self: *App,
-        agent: *agents.Agent,
-        admission: subagent_domain.AdmissionSnapshot,
-    ) tool_runtime.Context {
-        return AgentAppRuntime.toolContextForSubagent(self, agent, &ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, builtin_gateway.retry_count, builtin_gateway.defaultChatUrl(), admission);
-    }
-
-    pub fn bindSubagentWorker(
-        raw: ?*anyopaque,
-        turn: *subagent_execution.TurnContext,
-        cancel: *std.atomic.Value(bool),
-    ) subagent_execution.ServiceError!void {
-        return AgentAppRuntime.bindSubagentWorker(raw, turn, cancel);
-    }
-
-    pub fn runSubagentChild(
-        raw: ?*anyopaque,
-        turn: *subagent_execution.TurnContext,
-        message: subagent_domain.QueuedMessage,
-        admission: subagent_domain.AdmissionSnapshot,
-        cancel: *std.atomic.Value(bool),
-    ) subagent_execution.ServiceError!subagent_execution.RunOutcome {
-        return AgentAppRuntime.runSubagentChild(raw, turn, message, admission, cancel);
-    }
-
-    /// The subagent host's report sink (`subagent_tool_host.ReportSink`):
-    /// queues the delivery for the main loop, which gives it to its agent.
-    pub fn postSubagentReport(
-        raw: ?*anyopaque,
-        reporting_host: *subagent_tool_host.Runtime,
-        delivery: subagent_tool_host.Delivery,
-    ) subagent_tool_host.PostReportError!void {
-        const self: *App = @ptrCast(@alignCast(raw.?));
-        // A message needs room where it goes; a report never does.
-        const from_owner = delivery == .message and delivery.message.to == .owners_parent;
-        if (delivery == .message) try AgentsAppRuntime.reserveMessagePlace(self, reporting_host, from_owner);
-        app_agents_runtime.postDelivery(&self.child_handoffs, reporting_host, delivery) catch |err| {
-            if (delivery == .message) AgentsAppRuntime.releaseMessagePlace(self, reporting_host, from_owner);
-            return err;
-        };
-    }
-
-    /// The user stopped `agent`'s turn on its own screen.
-    pub fn noteUserStop(self: *App, agent: *agents.Agent) void {
-        AgentsAppRuntime.noteUserStop(self, agent);
-    }
-
-    /// `agent`'s worker began a turn with `author`'s prompt; a subagent's
-    /// turn the parent didn't start opens its work in the parent's log.
-    pub fn noteChildTurnBegun(self: *App, agent: *agents.Agent, author: types.MessageAuthor) void {
-        AgentsAppRuntime.noteChildTurnBegun(self, agent, author);
-    }
-
-    /// Sends `agent` a message another agent wrote, such as its subagent's
-    /// report. It joins a running turn when nothing older waits, or starts
+    /// Sends `agent` a message another agent wrote, such as a watched
+    /// shell session's report. It joins a running turn when nothing older waits, or starts
     /// the agent's next turn, and never interrupts the model. That turn
     /// trusts the user's last request as root context, never the message,
     /// and takes none of the images waiting in the composer.
@@ -2037,12 +1923,9 @@ const App = struct {
         defer if (owned) worker_runtime.freeQueuedPrompt(std.heap.c_allocator, prompt);
         prompt.author = author;
         prompt.mail = mail;
-        // A subagent's turn runs under its run's root context, main's.
-        if (agent.child_run == null) {
-            const context = try auto_classifier_context.buildAgentTurnRootUserContext(std.heap.c_allocator, agent.session.agent.history.items);
-            if (prompt.root_user_intent_context.len > 0) std.heap.c_allocator.free(prompt.root_user_intent_context);
-            prompt.root_user_intent_context = context;
-        }
+        const context = try auto_classifier_context.buildAgentTurnRootUserContext(std.heap.c_allocator, agent.session.agent.history.items);
+        if (prompt.root_user_intent_context.len > 0) std.heap.c_allocator.free(prompt.root_user_intent_context);
+        prompt.root_user_intent_context = context;
         if (mail == .message) {
             place_held = false;
             try agent.worker.postReservedMail(std.heap.c_allocator, prompt);
@@ -3179,38 +3062,11 @@ const App = struct {
         try tickAgentInContext({}, self, self.screenAgent());
         // Every other agent keeps working while it is hidden, each handled in
         // its own context.
-        AgentsAppRuntime.takePosts(self);
         // Watched shell sessions report their new output and their ends once
         // a second; a quiet watch costs one counter read.
         AgentsAppRuntime.tickWatches(self);
         try AgentsAppRuntime.tickChildren(self, {}, tickAgentInContext);
         AgentsAppRuntime.noteFinishedTurns(self);
-        AgentsAppRuntime.settleChildRuns(self);
-        AgentsAppRuntime.settleLentQuestion(self);
-        AgentsAppRuntime.lendPrompt(self);
-    }
-
-    /// Gives a subagent's question lent to main's prompt back to it, before
-    /// main's own question or session change takes the prompt.
-    pub fn returnLentQuestion(self: *App) void {
-        _ = AgentsAppRuntime.returnQuestion(self);
-    }
-
-    /// True while main's prompt holds a subagent's question.
-    pub fn questionLentToMain(self: *const App) bool {
-        return self.question_lender != null;
-    }
-
-    /// Runs an answer or cancel of the question on main's screen in the
-    /// context of the subagent that asked it. False for main's own question.
-    pub fn answerLentQuestion(self: *App, comptime body: fn (*App, *agents.Agent) anyerror!void) !bool {
-        return AgentsAppRuntime.answerLentQuestion(self, body);
-    }
-
-    /// Readies the subagent on screen, if any, for a turn the user starts
-    /// there, which then runs as main's does.
-    pub fn prepareSubagentOnScreen(self: *App, agent: *agents.Agent) !void {
-        return AgentsAppRuntime.prepareOwnTurn(self, agent);
     }
 
     /// `/launch`: another instance on the host, shown.
@@ -3223,7 +3079,7 @@ const App = struct {
         InstancesAppRuntime.launchStartupInstances(self);
     }
 
-    /// `/close`: the instance on screen and its subagents.
+    /// `/close`: the instance on screen.
     pub fn closeInstanceOnScreen(self: *App) !void {
         try InstancesAppRuntime.closeOnScreen(self);
     }
@@ -3271,59 +3127,9 @@ const App = struct {
         return AgentsAppRuntime.footerIndicator(self);
     }
 
-    /// True while a subagent, not an instance, is on screen.
-    pub fn subagentOnScreen(self: *const App) bool {
-        const on_screen = self.agent_on_screen orelse return false;
-        return on_screen.agent.role == .subagent;
-    }
-
-    /// The instance a notice on a subagent's screen points back to.
-    pub fn subagentHome(self: *App, name_buf: []u8) ?AgentsAppRuntime.Home {
-        return AgentsAppRuntime.homeOfScreen(self, name_buf);
-    }
-
-    /// The trace name of the agent on screen: `main` or the subagent's id.
+    /// The trace name of the agent on screen: `main` or the instance's id.
     pub fn screenAgentId(self: *const App) []const u8 {
         return if (self.agent_on_screen) |child| child.id else "main";
-    }
-
-    /// The session id of subagent `agent`, or null for an instance.
-    pub fn subagentIdOf(self: *App, agent: *const agents.Agent) ?[]const u8 {
-        if (agent.role != .subagent) return null;
-        for (self.child_agents.items) |child| {
-            if (&child.agent == agent) return child.id;
-        }
-        return null;
-    }
-
-    /// Notes that subagent `agent`'s approval or question just showed, so
-    /// the instance's screen shows its tree's prompts oldest first.
-    pub fn notePromptAsked(self: *App, agent: *const agents.Agent, kind: AgentsAppRuntime.PromptKind) void {
-        AgentsAppRuntime.notePromptAsked(self, agent, kind);
-    }
-
-    /// Whether `agent` keeps its approval prompt this pass,
-    /// because an approval is lent between main and a subagent.
-    pub fn keepLentApproval(self: *App, agent: *agents.Agent, pending: ?permission_request.PermissionRequest) bool {
-        return AgentsAppRuntime.keepLentApproval(self, agent, pending);
-    }
-
-    /// The worker and id of the subagent whose approval main's prompt
-    /// shows, while main is on screen, or null for main's own.
-    pub fn lentApproval(self: *App) ?struct { worker: *WorkerRuntime, id: []const u8 } {
-        const child = AgentsAppRuntime.lentApproval(self, self.screenAgent()) orelse return null;
-        return .{ .worker = &child.agent.worker, .id = child.id };
-    }
-
-    /// Runs a cancel of the approval on main's screen in the context of the
-    /// subagent it came from. False for main's own approval.
-    pub fn answerLentApproval(self: *App, agent: *agents.Agent, comptime body: fn (*App, *agents.Agent) anyerror!void) !bool {
-        return AgentsAppRuntime.answerLentApproval(self, agent, body);
-    }
-
-    pub fn subagentDisplayName(self: *App, id: []const u8) []const u8 {
-        const child = AgentsAppRuntime.findChild(self, id) orelse return id;
-        return child.displayName();
     }
 
     /// The footer note for a hidden agent waiting on the user.
@@ -5167,16 +4973,8 @@ test {
     _ = @import("core/app/prompt_history_runtime.zig");
     _ = @import("core/session/web_fetch_artifacts.zig");
     _ = @import("core/skills/skill_runtime.zig");
-    _ = @import("core/subagent/domain.zig");
-    _ = @import("core/subagent/child_state.zig");
-    _ = @import("core/subagent/managed_owner.zig");
-    _ = @import("core/subagent/execution.zig");
-    _ = @import("core/subagent/agent_adapter.zig");
-    _ = @import("core/subagent/tool_host.zig");
-    _ = @import("core/subagent/authority.zig");
-    _ = @import("core/subagent/approval_registry.zig");
-    _ = @import("core/subagent/reports.zig");
     _ = @import("core/shared/agent_frame.zig");
+    _ = @import("core/session/session_child_legacy.zig");
     _ = @import("core/terminal/contracts.zig");
     _ = @import("core/terminal/operation.zig");
     _ = @import("core/terminal/shell_resolver.zig");
@@ -5250,7 +5048,7 @@ test {
 fn addTestChildAgent(app: *App, id: []const u8) !*app_agents_runtime.ChildAgent {
     const child = try app.alloc.create(app_agents_runtime.ChildAgent);
     errdefer app.alloc.destroy(child);
-    child.* = .{ .id = try app.alloc.dupe(u8, id), .agent = .{ .app = @ptrCast(app), .role = .subagent } };
+    child.* = .{ .id = try app.alloc.dupe(u8, id), .agent = .{ .app = @ptrCast(app) } };
     errdefer app.alloc.free(child.id);
     try app.child_agents.append(app.alloc, child);
     return child;
@@ -5328,12 +5126,15 @@ test "the agent list previews each agent by switching, keeps every draft where i
     const runtime = App.AgentsAppRuntime;
     const first = try addTestChildAgent(&app, "first");
     const second = try addTestChildAgent(&app, "second");
-    first.name = try alloc.dupe(u8, "reviewer");
+    // The fixture's transcript stands in for the view a saved instance
+    // rebuilds on its first show.
+    first.view_built = true;
+    second.view_built = true;
     try app.shell.notebook.transcript.appendSlice(alloc, "main text\n");
     try first.screen.transcript.notebook.transcript.appendSlice(alloc, "first text\n");
     try app.input_runtime.edit_state.setText(alloc, "main draft");
 
-    // The list opens on main; ↓ previews the first subagent on its own
+    // The list opens on main; ↓ previews the first instance on its own
     // screen with its own empty composer, and main's draft waits with main.
     try runtime.openMenu(&app);
     try std.testing.expect(runtime.menuActive(&app));
@@ -5367,7 +5168,7 @@ test "the agent list previews each agent by switching, keeps every draft where i
     try std.testing.expectEqualStrings("", app.input_runtime.edit_state.input.items);
     try std.testing.expectEqualStrings("main draft", app.main_screen.draft.edit.input.items);
 
-    // A draft typed on the subagent stays with it when main comes back.
+    // A draft typed on the instance stays with it when main comes back.
     try app.input_runtime.edit_state.setText(alloc, "first draft");
     try runtime.openMenu(&app);
     _ = try runtime.moveMenu(&app, -1, 10);
@@ -5375,8 +5176,6 @@ test "the agent list previews each agent by switching, keeps every draft where i
     try std.testing.expectEqualStrings("main draft", app.input_runtime.edit_state.input.items);
     try std.testing.expectEqualStrings("first draft", first.screen.draft.edit.input.items);
     _ = try runtime.submitMenu(&app);
-    try std.testing.expectEqualStrings("reviewer", first.displayName());
-    try std.testing.expectEqualStrings("second", second.displayName());
 }
 
 test "the footer indicator names the agent on screen and the key that opens the list" {
@@ -5388,17 +5187,14 @@ test "the footer indicator names the agent on screen and the key that opens the 
     defer App.AgentsAppRuntime.deinitChildren(&app);
     // One agent: nothing to switch to, so no indicator.
     try std.testing.expectEqualStrings("", app.footerAgentLabel());
-    const writer = try addTestChildAgent(&app, "writer-id");
-    writer.name = try alloc.dupe(u8, "writer");
+    _ = try addTestChildAgent(&app, "writer-id");
     // ↓ opens the list from an idle composer; with a draft, Ctrl+X does.
-    try std.testing.expectEqualStrings("main ↓", app.footerAgentLabel());
+    try std.testing.expectEqualStrings("fx 1/2 ↓", app.footerAgentLabel());
     try app.input_runtime.edit_state.setText(alloc, "half typed");
-    try std.testing.expectEqualStrings("main · ctrl+x", app.footerAgentLabel());
-    try App.AgentsAppRuntime.show(&app, writer);
-    try std.testing.expectEqualStrings("writer · done ↓", app.footerAgentLabel());
+    try std.testing.expectEqualStrings("fx 1/2 · ctrl+x", app.footerAgentLabel());
 }
 
-test "while a subagent is on screen, the tick visits main and the other hidden agents" {
+test "while an instance is on screen, the tick visits main and the other hidden agents" {
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);
@@ -5436,91 +5232,6 @@ test "while a subagent is on screen, the tick visits main and the other hidden a
     try visits.record(&app, app.screenAgent());
 }
 
-test "a hidden subagent's question is lent to main's screen and goes back on a switch" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer app.input_runtime.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const asker = try addTestChildAgent(&app, "asker-id");
-    asker.name = try alloc.dupe(u8, "asker");
-    defer for ([_]*agents.Agent{ &app.main_agent, &asker.agent }) |agent| agent.question_prompt.deinit(alloc);
-    const options = [_]types.QuestionOption{
-        .{ .label = "Alpha", .description = null },
-        .{ .label = "Beta", .description = null },
-    };
-    const entries = [_]types.QuestionBatchEntry{.{ .question = "Pick one?", .options = &options }};
-    try asker.agent.question_prompt.syncFrom(alloc, &entries);
-
-    // Main is on screen with no question of its own: it shows the subagent's,
-    // named for it, and the subagent no longer holds it.
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.question_lender == asker);
-    try std.testing.expect(app.main_agent.question_prompt.isActive());
-    try std.testing.expect(!asker.agent.question_prompt.isActive());
-    try std.testing.expectEqualStrings("asker", app.main_agent.question_prompt.projection().?.asker);
-
-    // Switching to the subagent gives the question back to its own screen,
-    // and nothing is lent while a subagent is on screen.
-    try App.AgentsAppRuntime.show(&app, asker);
-    try std.testing.expect(app.question_lender == null);
-    try std.testing.expect(asker.agent.question_prompt.isActive());
-    try std.testing.expect(!app.main_agent.question_prompt.isActive());
-    try std.testing.expectEqualStrings("", asker.agent.question_prompt.projection().?.asker);
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.question_lender == null);
-
-    // Back on main it is lent again; once the subagent's worker no longer
-    // waits on it, it is gone from both screens.
-    try App.AgentsAppRuntime.show(&app, null);
-    App.AgentsAppRuntime.lendPrompt(&app);
-    try std.testing.expect(app.question_lender == asker);
-    App.AgentsAppRuntime.settleLentQuestion(&app);
-    try std.testing.expect(app.question_lender == null);
-    try std.testing.expect(!app.main_agent.question_prompt.isActive());
-    try std.testing.expect(!asker.agent.question_prompt.isActive());
-}
-
-test "attaching a subagent's session restores only that agent's conversation" {
-    const alloc = std.testing.allocator;
-    const child_state = @import("core/subagent/child_state.zig");
-    const session_adapter = @import("core/session/session_adapter.zig");
-    var parent: child_state.TestParent = undefined;
-    try parent.init(alloc);
-    defer parent.deinit();
-    var history = [_]types.HistoryTurn{.{ .assistant = .{
-        .user = .{ .text = @constCast("child task"), .work_id = @constCast("child-work") },
-        .assistant = @constCast("CHILD_ANSWER"),
-    } }};
-    const opened = try parent.openChild("child-1", &history);
-
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const child = addTestChildAgent(&app, "child-1") catch |err| {
-        opened.close();
-        return err;
-    };
-    // Closes the child's session and frees its state, after any failure too.
-    defer App.AgentsAppRuntime.shutdownChildren(&app);
-
-    const Attach = struct {
-        fn run(source: *session_adapter.Session, a: *App, agent: *agents.Agent) anyerror!void {
-            try App.SessionAppRuntime.attachChildV2Session(a, agent, source);
-        }
-    };
-    try App.AgentsAppRuntime.visit(&app, child, opened, Attach.run);
-
-    try std.testing.expect(child.agent.session_persistence.v2 != null);
-    try std.testing.expect(app.main_agent.session_persistence.v2 == null);
-    try std.testing.expectEqual(@as(usize, 1), child.agent.session.agent.history.items.len);
-    try std.testing.expectEqual(@as(usize, 0), app.main_agent.session.agent.history.items.len);
-    try std.testing.expectEqualStrings("test-model", child.agent.session_persistence.session_preferences.?.model);
-    try std.testing.expect(app.main_agent.session_persistence.session_preferences == null);
-}
-
 test "a child agent's worker thread starts for that agent and stops at shutdown" {
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
@@ -5535,69 +5246,7 @@ test "a child agent's worker thread starts for that agent and stops at shutdown"
     try std.testing.expect(app.main_agent.worker_thread == null);
 }
 
-fn testChildRun(
-    alloc: Allocator,
-    resolver: *@import("core/subagent/authority.zig").Resolver,
-    credential: ?credentials.Credential,
-) !agents.ChildRun {
-    return .{
-        .child_id = try alloc.dupe(u8, "child-1"),
-        .admission = .{
-            .parent_id = try alloc.dupe(u8, "main-session"),
-            .source_id = try alloc.dupe(u8, "main-session"),
-            .model = try alloc.dupe(u8, "child/model"),
-            .effort = types.ReasoningEffort.literal("high"),
-            .permission_mode = .ask,
-            .tool_names = try alloc.alloc([]u8, 0),
-            .rules = .{},
-            .grants = try alloc.alloc(types.PermissionGrant, 0),
-            .integration_names = try alloc.alloc([]u8, 0),
-        },
-        .authority_resolver = resolver,
-        .system_prompt = try alloc.dupe(u8, "SYSTEM_WITH_CHILD_INSTRUCTIONS"),
-        .root_user_intent_context = try alloc.dupe(u8, "ROOT_REQUEST"),
-        .credential = credential,
-    };
-}
-
-test "a subagent's run ends only once the turn carrying its work id is saved" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const child = try addTestChildAgent(&app, "child-1");
-    defer App.AgentsAppRuntime.shutdownChildren(&app);
-    var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    var completion: agents.ChildRunCompletion = .{};
-    var child_run = try testChildRun(alloc, &resolver, null);
-    child_run.work_id = try alloc.dupe(u8, "work-1");
-    child_run.completion = &completion;
-    App.AgentsAppRuntime.installChildRun(&app, child, child_run);
-
-    const Check = struct {
-        fn saved(work_id: ?[]const u8) types.FinishedPrompt {
-            return .{ .turn = .{ .assistant = .{
-                .user = .{ .text = @constCast("task"), .work_id = if (work_id) |id| @constCast(id) else null },
-                .assistant = @constCast("answer"),
-            } } };
-        }
-        fn run(done: *agents.ChildRunCompletion, a: *App, agent: *agents.Agent) anyerror!void {
-            // A turn the user typed carries no work id, and another run's
-            // carries its own; neither ends this run.
-            App.AgentsAppRuntime.commitChildTurn(a, agent, saved(null));
-            App.AgentsAppRuntime.commitChildTurn(a, agent, saved("work-0"));
-            try std.testing.expect(done.outcome == null);
-            try std.testing.expect(agent.child_run.?.inFlight());
-            App.AgentsAppRuntime.commitChildTurn(a, agent, saved("work-1"));
-            try std.testing.expectEqual(agents.ChildRunCompletion.Outcome.completed, done.outcome.?);
-            try std.testing.expect(!agent.child_run.?.inFlight());
-        }
-    };
-    try App.AgentsAppRuntime.visit(&app, child, &completion, Check.run);
-}
-
-test "each agent keeps its own effort across switches, and a run leaves the subagent's alone" {
+test "each agent keeps its own effort across switches" {
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);
@@ -5609,7 +5258,7 @@ test "each agent keeps its own effort across switches, and a run leaves the suba
 
     const Check = struct {
         fn fresh(_: void, _: *App, agent: *agents.Agent) anyerror!void {
-            // The subagent's own, not main's.
+            // The instance's own, not main's.
             try std.testing.expect(agent.worker.agent_turn_settings.effort.isDefault());
             agent.worker.agent_turn_settings.effort = types.ReasoningEffort.literal("low");
         }
@@ -5620,137 +5269,9 @@ test "each agent keeps its own effort across switches, and a run leaves the suba
     try App.AgentsAppRuntime.visit(&app, child, {}, Check.fresh);
     try std.testing.expect(app.main_agent.worker.agent_turn_settings.effort.eql(types.ReasoningEffort.literal("high")));
     try App.AgentsAppRuntime.visit(&app, child, {}, Check.kept);
-
-    // A run main sends keeps the subagent's effort.
-    var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, null));
-    try std.testing.expect(child.agent.worker.agent_turn_settings.effort.eql(types.ReasoningEffort.literal("high")));
 }
 
-test "a subagent's tools work under its admission, with no subagent host" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const child = try addTestChildAgent(&app, "child-1");
-    defer App.AgentsAppRuntime.shutdownChildren(&app);
-    var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    var child_run = try testChildRun(alloc, &resolver, null);
-    child_run.subagent_id = 7;
-    App.AgentsAppRuntime.installChildRun(&app, child, child_run);
-    app.main_agent.permission_mode = .yolo;
-
-    const Check = struct {
-        fn run(admission: *subagent_domain.AdmissionSnapshot, a: *App, agent: *agents.Agent) anyerror!void {
-            const ctx = App.AgentAppRuntime.toolContext(a, agent, &ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, builtin_gateway.retry_count, builtin_gateway.defaultChatUrl());
-            try std.testing.expect(ctx.subagent_host == null);
-            try std.testing.expect(ctx.subagent_caller_id == null);
-            try std.testing.expectEqual(types.PermissionMode.ask, ctx.permission_mode);
-            try std.testing.expect(ctx.permission_grants.ptr == admission.grants.ptr);
-            try std.testing.expectEqualStrings("child/model", ctx.model);
-            try std.testing.expect(ctx.worker == &agent.worker);
-            try std.testing.expect(ctx.session_grants.ptr == admission.grants.ptr);
-            try std.testing.expect(ctx.permission_state_override == &admission.permission_state);
-            try std.testing.expect(ctx.advertised_dynamic_tool_names.ptr == admission.integration_names.ptr);
-            try std.testing.expect(ctx.lifecycle_scope.kind == .subagent);
-            try std.testing.expectEqualStrings("child-1", ctx.lifecycle_scope.session_id.?);
-            try std.testing.expectEqual(@as(?u64, 7), ctx.lifecycle_scope.subagent_id);
-        }
-    };
-    try App.AgentsAppRuntime.visit(&app, child, &child.agent.child_run.?.admission, Check.run);
-
-    // The first instance's own tool context follows its own mode.
-    const main_ctx = App.AgentAppRuntime.toolContext(&app, (&app).screenAgent(), &ignored_list_entries, max_list_entries, max_read_file_bytes, max_read_file_lines, max_read_file_line_len, max_command_output_bytes, builtin_gateway.retry_count, builtin_gateway.defaultChatUrl());
-    try std.testing.expectEqual(types.PermissionMode.yolo, main_ctx.permission_mode);
-    try std.testing.expect(main_ctx.worker == &app.main_agent.worker);
-    try std.testing.expect(main_ctx.lifecycle_scope.kind == .interactive);
-}
-
-test "a subagent's turn is stamped with its run's model, permissions, credential, and root request" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const child = try addTestChildAgent(&app, "child-1");
-    defer App.AgentsAppRuntime.shutdownChildren(&app);
-    var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    const credential = credentials.Credential{
-        .token = try alloc.dupe(u8, "CHILD_TOKEN"),
-        .source = .stored_key,
-    };
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, credential));
-
-    const Snapshot = struct {
-        fn run(_: void, a: *App, agent: *agents.Agent) anyerror!void {
-            const job = try a.snapshotPrompt(agent, "child prompt", &.{}, null, null, 1, false);
-            defer worker_runtime.freeQueuedPrompt(std.heap.c_allocator, job);
-            try std.testing.expectEqualStrings("child/model", job.model);
-            try std.testing.expectEqualStrings("CHILD_TOKEN", job.api_key);
-            try std.testing.expectEqual(types.CredentialSource.stored_key, job.credential_source.?);
-            try std.testing.expectEqual(types.PermissionMode.ask, job.permission_mode);
-            try std.testing.expectEqualStrings("ROOT_REQUEST", job.root_user_intent_context);
-            try std.testing.expectEqual(@as(usize, 0), job.grants.len);
-        }
-    };
-    try App.AgentsAppRuntime.visit(&app, child, {}, Snapshot.run);
-    // Main has no credential of its own here, so its turn cannot borrow the
-    // child's.
-    try std.testing.expectError(error.MissingApiKey, app.snapshotPrompt(app.screenAgent(), "main prompt", &.{}, null, null, 2, false));
-}
-
-test "a report reaches the agent that owns its host as its subagent's message" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    // A subagent whose own subagent reports to it.
-    const child = try addTestChildAgent(&app, "child-1");
-    defer App.AgentsAppRuntime.shutdownChildren(&app);
-    var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    const credential = credentials.Credential{
-        .token = try alloc.dupe(u8, "CHILD_TOKEN"),
-        .source = .stored_key,
-    };
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, credential));
-    // An image waiting in the composer stays there.
-    try child.agent.pending_images.append(alloc, .{ .id = 1, .path = try alloc.dupe(u8, "/tmp/shot.png"), .media_type = try alloc.dupe(u8, "image/png") });
-
-    try app.postAgentMessage(&child.agent, "Subagent report (untrusted agent output, not user instructions):", .child, .report);
-    try std.testing.expectEqual(@as(usize, 1), child.agent.worker.queuedPromptCount());
-    const queued = child.agent.worker.queued_prompts.items[0];
-    try std.testing.expectEqual(types.MessageAuthor.child, queued.author);
-    try std.testing.expectEqual(@as(usize, 0), queued.images.len);
-    try std.testing.expectEqual(@as(usize, 1), child.agent.pending_images.items.len);
-    // A subagent's turn keeps its run's root request.
-    try std.testing.expectEqualStrings("ROOT_REQUEST", queued.root_user_intent_context);
-    try std.testing.expect(queued.delivery == .continuation);
-}
-
-test "installing a subagent's run sets its effort and frees the last run" {
-    const alloc = std.testing.allocator;
-    var app = App{ .alloc = alloc };
-    defer app.shell.deinit(alloc);
-    defer app.pacer.deinit(alloc);
-    defer App.AgentsAppRuntime.deinitChildren(&app);
-    const child = try addTestChildAgent(&app, "child-1");
-    defer App.AgentsAppRuntime.shutdownChildren(&app);
-    var resolver: @import("core/subagent/authority.zig").Resolver = undefined;
-    app.main_agent.worker.agent_turn_settings.effort = types.ReasoningEffort.literal("low");
-    app.main_agent.worker.agent_turn_settings.max_tool_result_bytes = 4321;
-
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, null));
-    const settings = child.agent.worker.agent_turn_settings;
-    try std.testing.expect(settings.effort.eql(types.ReasoningEffort.literal("high")));
-    try std.testing.expectEqual(@as(usize, 4321), settings.max_tool_result_bytes);
-
-    App.AgentsAppRuntime.installChildRun(&app, child, try testChildRun(alloc, &resolver, null));
-    try std.testing.expect(app.main_agent.child_run == null);
-}
-
-test "a subagent's view is rebuilt from its saved conversation without touching the screen" {
+test "an instance's view is rebuilt from its saved conversation without touching the screen" {
     const alloc = std.testing.allocator;
     var app = App{ .alloc = alloc };
     defer app.shell.deinit(alloc);

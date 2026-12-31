@@ -84,7 +84,6 @@ pub const ActivityState = union(enum) {
 
 pub const BodyMode = enum {
     transcript,
-    subagent_panel,
 };
 
 pub const CommittedLayoutSnapshot = struct {
@@ -261,7 +260,7 @@ pub fn solve(input: SolveInput) FrameLayout {
     const reserved_activity_rows = reservation.boundary_gap +| reservation.activity_rows +| reservation.footer_gap;
     const body_capacity = available_rows -| footer_height -| reserved_activity_rows;
     const natural_body_rows = switch (input.body_mode) {
-        .transcript, .subagent_panel => input.transcript.natural_visual_rows,
+        .transcript => input.transcript.natural_visual_rows,
     };
     const transcript_height = @min(natural_body_rows, body_capacity);
     const natural_content_rows = transcript_height +| reserved_activity_rows +| footer_height;

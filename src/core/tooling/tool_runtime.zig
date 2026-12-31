@@ -29,9 +29,6 @@ const command_admission = @import("../permissions/command_admission.zig");
 const pathing = @import("../workspace/pathing.zig");
 const execution_router = @import("../execution/router.zig");
 const skill_runtime = @import("../skills/skill_runtime.zig");
-const subagent_model_contract = @import("../subagent/model_contract.zig");
-const subagent_tool_host = @import("../subagent/tool_host.zig");
-const subagent_tool_provider = @import("../subagent/tool_provider.zig");
 const session_runtime = @import("../session/session.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
 const session_child_store = @import("../session/session_child_store.zig");
@@ -131,9 +128,7 @@ pub const Context = struct {
     max_read_file_line_len: usize,
     max_command_output_bytes: usize,
     max_tool_result_bytes: usize = tool_result_limits.default_max_tool_result_bytes,
-    /// Passed to subagent turns. See `Config.auto_compact_percent`.
     auto_compact_percent: u8 = compactor.default_percent,
-    /// Passed to subagent turns. See `Config.auto_compact_tokens`.
     auto_compact_tokens: ?usize = null,
     api_key: []const u8,
     agent_stream_provider: agent_stream_provider.Provider = agent_stream_provider.unavailable_provider,
@@ -161,9 +156,6 @@ pub const Context = struct {
     gateway_models_path: []const u8 = "/v1/models",
     agent_step_limit: usize,
     effort: types.ReasoningEffort = .auto,
-    /// Borrowed gateway provider routing inherited by subagent turns. Never
-    /// applied to tool-internal provider requests (vision, web search), which
-    /// keep gateway-default routing.
     provider_order: []const []const u8 = &.{},
     provider_strict: bool = false,
     first_call_tool_choice: types.ToolChoice = .auto,
@@ -177,8 +169,6 @@ pub const Context = struct {
     codemode_python: ?[]const u8 = null,
     /// Interpreter codemode runs scripts on, from experimental.codemode_engine.
     codemode_engine: CodemodeEngine = .lua,
-    subagent_host: ?*subagent_tool_host.Runtime = null,
-    subagent_caller_id: ?[]const u8 = null,
     permission_mode: PermissionMode,
     permission_grants: []const PermissionGrant,
     advertised_dynamic_tool_names: []const []const u8 = &.{},
@@ -219,7 +209,6 @@ pub const Context = struct {
     on_tool_progress: ?*const fn (*anyopaque, types.ToolLifecycleId, []const u8) void = null,
     /// Where a tool call shows rows for tool calls it makes itself. Null shows none.
     nested_tool_lifecycle: ?ToolLifecyclePublisher = null,
-    subagent_status_renderer: ?types.SubagentStatusRenderer = null,
     web_fetch_runtime: ?*web_fetch_runtime.Runtime = null,
     web_fetch_artifact_store: ?*web_fetch_artifacts.Store = null,
     web_fetch_artifact_error: ?anyerror = null,
@@ -230,13 +219,11 @@ pub const Context = struct {
     web_fetch_progress_ctx: ?*anyopaque = null,
     on_web_fetch_progress: ?tool_dispatch.WebFetchProgressFn = null,
     model_capability_resolver: ?model_capabilities.Resolver = null,
-    model_override_resolver: ?subagent_tool_host.ModelOverrideResolver = null,
     /// False when running outside an interactive TUI (e.g. `fx ask`). Tools
     /// that require a live user (like `ask_user_question`) short-circuit
     /// in that case.
     interactive: bool = true,
-    /// Lets a turn that is not interactive still ask the user questions: a
-    /// subagent's, whose questions show on its own screen and on main's.
+    /// Lets a turn that is not interactive still ask the user questions.
     ask_user_questions: bool = false,
     lifecycle_view: hooks.RuntimeView = hooks.RuntimeView.empty(),
     lifecycle_scope: hooks.Scope = .{
@@ -285,7 +272,7 @@ pub const Context = struct {
             .durable_session_id = self.lifecycle_scope.session_id orelse return null,
             .workspace_root = self.workspace_root,
             .transport_role = switch (self.lifecycle_scope.kind) {
-                .interactive, .subagent => .interactive,
+                .interactive => .interactive,
                 .ask => .headless,
             },
             .max_output_bytes = self.max_command_output_bytes,
@@ -730,11 +717,6 @@ fn executeRegisteredTool(
         .authorized_image_catalog = authorized_image_catalog,
     };
     var dispatch_metadata: DispatchMetadata = .{};
-    var subagent_provider = SubagentProviderState{
-        .runtime = ctx,
-        .call = call,
-        .completion_sink = &dispatch_metadata.subagent_completion,
-    };
     var dispatch_ctx = typedDispatchContextForCall(ctx, arena, call);
     dispatch_metadata.attach(&dispatch_ctx);
     var result_commit_token: ?result_commit.Token = null;
@@ -761,10 +743,6 @@ fn executeRegisteredTool(
         .vision => dispatch_ctx.vision_provider = .{
             .ctx = &vision_provider,
             .execute_fn = executeVisionProvider,
-        },
-        .subagent => dispatch_ctx.subagent_provider = .{
-            .context = &subagent_provider,
-            .execute_fn = executeSubagentProvider,
         },
     }
     attachContextNoticeSink(&dispatch_ctx, &context_notice_sink);
@@ -1168,7 +1146,6 @@ const DispatchMetadata = struct {
     inner_usage: ?types.ToolUsage = null,
     web_search_completion: ?types.WebSearchCompletion = null,
     web_fetch_completion: ?types.WebFetchCompletion = null,
-    subagent_completion: ?types.SubagentStatus = null,
     tool_result_memory: ?types.ToolResultMemory = null,
     command_result_json: ?[]const u8 = null,
 
@@ -1199,7 +1176,6 @@ fn toolExecutionResultFromDispatch(
             .inner_usage = metadata.inner_usage,
             .web_search_completion = metadata.web_search_completion,
             .web_fetch_completion = metadata.web_fetch_completion,
-            .subagent_completion = metadata.subagent_completion,
             .tool_result_memory = memory,
             .command_result_json = metadata.command_result_json,
         },
@@ -1209,7 +1185,6 @@ fn toolExecutionResultFromDispatch(
             .inner_usage = metadata.inner_usage,
             .web_search_completion = metadata.web_search_completion,
             .web_fetch_completion = metadata.web_fetch_completion,
-            .subagent_completion = metadata.subagent_completion,
             .tool_result_memory = memory,
             .command_result_json = metadata.command_result_json,
         },
@@ -1264,7 +1239,7 @@ fn typedDispatchContext(ctx: Context, arena: Allocator) tool_dispatch.DispatchCo
         .command_artifact_dir = ctx.command_artifact_dir,
         .terminal_owner_session_id = ctx.lifecycle_scope.session_id,
         .terminal_transport_role = switch (ctx.lifecycle_scope.kind) {
-            .interactive, .subagent => .interactive,
+            .interactive => .interactive,
             .ask => .headless,
         },
         .lifecycle_allocator = ctx.session_allocator,
@@ -2018,177 +1993,6 @@ test "file mutations reject ordinary execution authority without mutating" {
     try std.testing.expectEqualStrings("before\n", content);
 }
 
-const SubagentProviderState = struct {
-    runtime: Context,
-    call: ToolCall,
-    completion_sink: *?types.SubagentStatus,
-};
-
-fn requestDerivedSubagentSessionTitle(alloc: Allocator, call: ToolCall) Allocator.Error!?[]u8 {
-    const action = try tool_presentation.subagentAction(alloc, call, .identity) orelse return null;
-    alloc.free(action.detail);
-    return action.label;
-}
-
-const SubagentProgressBridge = struct {
-    alloc: Allocator,
-    call: ToolCall,
-    renderer: types.SubagentStatusRenderer,
-    progress_ctx: *anyopaque,
-    progress_fn: *const fn (*anyopaque, types.ToolLifecycleId, []const u8) void,
-    lifecycle_id: types.ToolLifecycleId,
-
-    fn init(alloc: Allocator, ctx: Context, call: ToolCall) ?SubagentProgressBridge {
-        return .{
-            .alloc = alloc,
-            .call = call,
-            .renderer = ctx.subagent_status_renderer orelse return null,
-            .progress_ctx = ctx.tool_progress_ctx orelse return null,
-            .progress_fn = ctx.on_tool_progress orelse return null,
-            .lifecycle_id = ctx.output_chunk_lifecycle_id orelse return null,
-        };
-    }
-
-    fn sink(self: *SubagentProgressBridge) subagent_tool_host.ProgressSink {
-        return .{ .context = self, .publish_fn = publish };
-    }
-
-    fn publish(raw: *anyopaque, status: types.SubagentStatus) void {
-        const self: *SubagentProgressBridge = @ptrCast(@alignCast(raw));
-        var rendered_status = status;
-        const session_title = requestDerivedSubagentSessionTitle(self.alloc, self.call) catch null;
-        defer if (session_title) |title| self.alloc.free(title);
-        rendered_status.session_title = session_title;
-        var status_buf: [256]u8 = undefined;
-        const status_line = self.renderer.render(&status_buf, rendered_status);
-        if (status_line.len == 0) return;
-        const first_line = (tool_presentation.formatSubagentPlainAction(self.alloc, self.call, .active) catch return) orelse return;
-        defer self.alloc.free(first_line);
-        const row = self.alloc.print("● {s}\n  {s}", .{ first_line, status_line }) catch return;
-        defer self.alloc.free(row);
-        self.progress_fn(self.progress_ctx, self.lifecycle_id, row);
-    }
-};
-
-test "subagent progress publishes a complete two-line lifecycle row" {
-    const Capture = struct {
-        text: ?[]u8 = null,
-
-        fn render(_: *anyopaque, buf: []u8, status: types.SubagentStatus) []const u8 {
-            return std.mem.print(buf, "{s} · {s} · {s} · {d}k", .{ status.model, status.effort.displayLabel(), status.session_title orelse "missing", status.input_tokens / 1000 }) catch "";
-        }
-
-        fn publish(raw: *anyopaque, _: types.ToolLifecycleId, text: []const u8) void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            self.text = std.testing.allocator.dupe(u8, text) catch null;
-        }
-    };
-    var capture = Capture{};
-    defer if (capture.text) |text| std.testing.allocator.free(text);
-    var bridge = SubagentProgressBridge{
-        .alloc = std.testing.allocator,
-        .call = .{ .id = "child", .name = "subagent", .arguments_json = "{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"inspect auth\"}" },
-        .renderer = .{ .ctx = &capture, .render_fn = Capture.render },
-        .progress_ctx = &capture,
-        .progress_fn = Capture.publish,
-        .lifecycle_id = .{ .turn_id = 4, .call_id = "child" },
-    };
-    bridge.sink().publish(.{
-        .model = "openai/gpt-5.5",
-        .effort = types.ReasoningEffort.literal("high"),
-        .input_tokens = 12_000,
-        .context_window = 100_000,
-    });
-
-    try std.testing.expectEqualStrings("● reviewer working · inspect auth\n  openai/gpt-5.5 · high · reviewer · 12k", capture.text.?);
-}
-
-test "subagent session title is derived only from the current request identity" {
-    const alloc = std.testing.allocator;
-    const cases = [_]struct { arguments_json: []const u8, expected: []const u8 }{
-        .{ .arguments_json = "{\"action\":\"message\",\"agent\":\"reviewer\",\"message\":\"inspect auth\"}", .expected = "reviewer" },
-    };
-    for (cases) |case| {
-        const title = (try requestDerivedSubagentSessionTitle(alloc, .{
-            .id = "child",
-            .name = "subagent",
-            .arguments_json = case.arguments_json,
-        })).?;
-        defer alloc.free(title);
-        try std.testing.expectEqualStrings(case.expected, title);
-    }
-    for ([_][]const u8{ "{}", "{\"action\":\"run\",\"task\":\"inspect auth\"}" }) |arguments_json| {
-        try std.testing.expect((try requestDerivedSubagentSessionTitle(alloc, .{
-            .id = "child",
-            .name = "subagent",
-            .arguments_json = arguments_json,
-        })) == null);
-    }
-}
-
-fn subagentProviderFailure(
-    alloc: Allocator,
-    error_code: []const u8,
-) Allocator.Error!subagent_tool_provider.Result {
-    const body = subagent_model_contract.encodeResultAlloc(alloc, .{
-        .ok = false,
-        .error_code = error_code,
-    }) catch return error.OutOfMemory;
-    return .{ .status = .failure, .body = body };
-}
-
-fn executeSubagentProvider(
-    raw_context: ?*anyopaque,
-    arena: Allocator,
-    request: *subagent_model_contract.Request,
-    invocation_id: []const u8,
-) subagent_tool_provider.ExecuteError!subagent_tool_provider.Result {
-    const state: *SubagentProviderState = @ptrCast(@alignCast(raw_context.?));
-    const ctx = state.runtime;
-    const host = ctx.subagent_host orelse
-        return subagentProviderFailure(arena, "host_unavailable");
-    const caller_id = ctx.subagent_caller_id orelse
-        return subagentProviderFailure(arena, "caller_unavailable");
-    const identity_epoch = host.issueOperationIdentity(invocation_id);
-    var progress_bridge = SubagentProgressBridge.init(arena, ctx, state.call);
-    const output = host.executeManaged(arena, request, .{
-        .observer = ctx.observer,
-        .caller_id = caller_id,
-        .invocation_id = invocation_id,
-        .parent_permission_mode = ctx.permission_mode,
-        .root_user_intent_context = ctx.root_user_intent_context,
-        .root_user_messages = ctx.root_user_messages,
-        .root_user_evidence_complete = ctx.root_user_evidence_complete,
-        .defaults = .{
-            .provider = ctx.provider,
-            .model = ctx.model,
-            .effort = ctx.effort,
-            .conversation_language = ctx.session.languageSnapshot(),
-        },
-        .max_result_bytes = ctx.max_tool_result_bytes,
-        .timestamp_ms = io_mod.milliTimestamp(),
-        .identity_epoch = identity_epoch,
-        .cancel_flag = runtimeCancelFlag(ctx),
-        .caller_worker = ctx.worker,
-        .progress = if (progress_bridge) |*bridge| bridge.sink() else null,
-        .model_capability_resolver = ctx.model_capability_resolver,
-        .model_override_resolver = ctx.model_override_resolver,
-    }) catch |err| {
-        if (err == error.OutOfMemory) return error.OutOfMemory;
-        if (err == error.Cancelled) return error.Cancelled;
-        return subagentProviderFailure(arena, "host_failure");
-    };
-    if (output.final_status) |status_value| {
-        var status = status_value;
-        status.session_title = requestDerivedSubagentSessionTitle(arena, state.call) catch null;
-        state.completion_sink.* = status;
-    }
-    return .{
-        .status = if (output.success) .success else .failure,
-        .body = output.body,
-    };
-}
-
 fn noopOutput(_: *anyopaque, _: ?types.ToolLifecycleId, _: command_contract.CommandOutputStream, _: []const u8) !void {}
 
 const TestCapturedShellInput = struct {
@@ -2412,8 +2216,6 @@ const TestRuntime = struct {
     tool_registry: tool_dispatch.Registry = test_tool_registry,
     worker: WorkerRuntime = .{},
     session: SessionRuntime = .{ .max_history_turns = 8 },
-    subagent_host: ?*subagent_tool_host.Runtime = null,
-    subagent_caller_id: ?[]const u8 = null,
     model: []const u8 = "",
     reviewer_model: []const u8 = "",
     session_allocator: Allocator = std.testing.allocator,
@@ -2484,8 +2286,6 @@ const TestRuntime = struct {
             .session_grants = self.session_grants,
             .permission_rules = self.permission_rules,
             .tool_registry = self.tool_registry,
-            .subagent_host = self.subagent_host,
-            .subagent_caller_id = self.subagent_caller_id,
             .worker = &self.worker,
             .permission_prompter = if (self.interactive)
                 tool_admission.workerPrompter(&self.worker)
@@ -3110,7 +2910,7 @@ test "registered terminal exec preserves invalid execution authority error" {
     var rt = TestRuntime{};
     defer rt.deinit(std.testing.allocator);
     var ctx = rt.context();
-    ctx.lifecycle_scope = .{ .kind = .subagent, .workspace_root = rt.workspace_root, .subagent_id = 8 };
+    ctx.lifecycle_scope = .{ .kind = .ask, .workspace_root = rt.workspace_root, .subagent_id = 8 };
 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -4202,7 +4002,7 @@ test "tool-call metrics retain caller identity across returned results" {
     const callers = [_]?u64{ null, 3, 7, null };
     for (callers, 0..) |caller, index| {
         var ctx = rt.context();
-        ctx.lifecycle_scope = .{ .kind = if (caller == null) .interactive else .subagent, .workspace_root = root, .subagent_id = caller };
+        ctx.lifecycle_scope = .{ .kind = .interactive, .workspace_root = root, .subagent_id = caller };
         const result = try executeToolCall(ctx, arena.allocator(), .{
             .id = "attribution",
             .name = if (index == 2) "unknown_tool" else "read_file",

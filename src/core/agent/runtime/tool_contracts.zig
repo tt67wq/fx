@@ -106,7 +106,6 @@ pub const ToolExecutionResult = struct {
     command_result_json: ?[]const u8 = null,
     web_search_completion: ?types.WebSearchCompletion = null,
     web_fetch_completion: ?types.WebFetchCompletion = null,
-    subagent_completion: ?types.SubagentStatus = null,
     inner_usage: ?types.ToolUsage = null,
     selected_dynamic_tools: []const SelectedDynamicTool = &.{},
     retired_dynamic_tool_names: []const []const u8 = &.{},
@@ -163,7 +162,7 @@ pub const ToolExecutionRequest = struct {
     /// Action-scoped root mode sampled before permission admission. Direct
     /// callers without a sampled mode retain their execution context value.
     permission_mode: ?types.PermissionMode = null,
-    /// Borrowed root-user evidence for subagent execution. This is never
+    /// Borrowed root-user evidence for delegated execution. This is never
     /// populated from an assistant-authored task prompt.
     root_user_intent_context: []const u8 = "",
     root_user_messages: []const []const u8 = &.{},

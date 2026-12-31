@@ -2182,15 +2182,14 @@ test "TurnFinalizationGuard runs PostTurnEnd once for every terminal outcome and
         .{ .scope_kind = .interactive, .outcome = .completed, .disposition = .completed },
         .{ .scope_kind = .ask, .outcome = .interrupted, .disposition = null },
         .{ .scope_kind = .ask, .outcome = .paused, .disposition = null },
-        .{ .scope_kind = .subagent, .outcome = .failed, .disposition = .length_limited },
-        .{ .scope_kind = .subagent, .outcome = .completed, .disposition = null },
+        .{ .scope_kind = .ask, .outcome = .failed, .disposition = .length_limited },
+        .{ .scope_kind = .ask, .outcome = .completed, .disposition = null },
     };
 
     for (cases, 0..) |case, index| {
         const turn_id: u64 = @intCast(index + 1);
         var lifecycle = testLifecycleContext(view, alloc, "/tmp/workspace");
         lifecycle.scope.kind = case.scope_kind;
-        if (case.scope_kind == .subagent) lifecycle.scope.subagent_id = 17;
         var finalization = TurnFinalizationGuard.init(
             &runtime_deps,
             turn_id,
