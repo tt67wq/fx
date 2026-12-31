@@ -5489,11 +5489,14 @@ test "beginFreshPersistedSession and enableSessionStores create per-session stor
         app.agent().session_persistence.v2.?.id(),
     );
     defer host_authority.deinit(alloc);
-    var found_subagent = false;
+    // ISSUE-87 removed the subagent tool from the builtin registry; the
+    // host authority now mirrors that surface, so probe a tool that stays.
+    var found_shell = false;
     for (host_authority.tools) |tool_name| {
-        if (std.mem.eql(u8, tool_name, "subagent")) found_subagent = true;
+        if (std.mem.eql(u8, tool_name, "shell")) found_shell = true;
+        try std.testing.expect(!std.mem.eql(u8, tool_name, "subagent"));
     }
-    try std.testing.expect(found_subagent);
+    try std.testing.expect(found_shell);
 }
 
 test "resume handoff suppresses a missing session and one with no saved turn" {

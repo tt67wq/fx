@@ -601,8 +601,14 @@ test "parallel classifier keeps only a leading safe read-only group" {
 
 test "parallel classifier keeps one leading registered subagent group" {
     const builtin_tools = @import("../../../builtins/tools.zig");
+    // The builtin subagent spec is gone (ISSUE-87); this exercises the
+    // classifier's executor-kind route with a locally registered tool.
+    var subagent_tool = builtin_tools.read_file;
+    subagent_tool.name = "subagent";
+    subagent_tool.executor_kind = .subagent;
+    subagent_tool.activity_kind = .subagent;
     const tools = [_]tool_dispatch.Tool{
-        builtin_tools.subagent,
+        subagent_tool,
         builtin_tools.read_file,
     };
     const registry = tool_dispatch.Registry{ .tools = &tools };
@@ -650,7 +656,6 @@ test "parallel classifier rejects prompts approvals dynamic tools and mutations"
     const builtin_tools = @import("../../../builtins/tools.zig");
     const tools = [_]tool_dispatch.Tool{
         builtin_tools.ask_user_question,
-        builtin_tools.subagent,
         builtin_tools.install_skill,
         builtin_tools.shell,
         builtin_tools.read_file,
@@ -658,7 +663,6 @@ test "parallel classifier rejects prompts approvals dynamic tools and mutations"
     const registry = tool_dispatch.Registry{ .tools = &tools };
     const cases = [_]ToolCall{
         toolCall("ask_1", "ask_user_question", "{\"questions\":[]}"),
-        toolCall("subagent_1", "subagent", "{\"command\":{\"inspect\":{\"id\":\"01J00000000000000000000000\",\"sections\":[\"status\"]}}}"),
         toolCall("skill_1", "install_skill", "{\"source\":\"repo\"}"),
         toolCall("browser_1", "browser_snapshot", "{}"),
         toolCall("command_1", "run_command", "{\"command\":\"git status --short\"}"),
