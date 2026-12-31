@@ -2,7 +2,7 @@
 //! runs is launched the same way, with its own session, worker, transcript,
 //! and profile, from the settings the host started with. The first instance
 //! is only the first one launched. Subagents are not instances: an instance
-//! or another subagent starts them.
+//! the user starts them.
 
 const std = @import("std");
 const agents = @import("../agents/agents.zig");
@@ -125,7 +125,7 @@ pub const State = struct {
     launched: usize = 0,
     /// How many instances startup opens: `--instances`, the test hook, or 1.
     startup_count: usize = 1,
-    /// Backs the footer's agent indicator, which can hold a subagent's label.
+    /// Backs the footer's agent indicator.
     label_buf: [192]u8 = undefined,
     /// Whether the first instance, kept in `App.main_agent`, still runs. It
     /// closes like any other and stays closed.

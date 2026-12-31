@@ -2142,17 +2142,6 @@ const FakePacer = struct {
     }
 };
 
-const FakeSubagents = struct {
-    view_active: bool = false,
-    child_busy: bool = false,
-    child_shell: FakeShell = .{},
-    child_render_requests: render_request.RenderRequestState = .{},
-
-    fn deinit(self: *FakeSubagents, alloc: std.mem.Allocator) void {
-        self.child_shell.deinit(alloc);
-    }
-};
-
 const FakeApp = struct {
     alloc: std.mem.Allocator,
     main_agent: struct {
@@ -2166,7 +2155,6 @@ const FakeApp = struct {
     input_runtime: InputRuntime = .{},
     shell: FakeShell = .{},
     pacer: FakePacer = .{},
-    subagents: FakeSubagents = .{},
     should_exit: bool = false,
     frame_commits: usize = 0,
     transcript: std.ArrayList(u8) = .empty,
@@ -2197,7 +2185,6 @@ const FakeApp = struct {
         self.agent().approval_prompt.deinit(self.alloc);
         self.input_runtime.deinit(self.alloc);
         self.shell.deinit(self.alloc);
-        self.subagents.deinit(self.alloc);
         self.transcript.deinit(self.alloc);
     }
 

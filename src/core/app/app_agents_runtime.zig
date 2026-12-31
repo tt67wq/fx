@@ -528,7 +528,6 @@ pub fn Runtime(comptime App: type) type {
                 number += 1;
                 menu.rows.appendAssumeCapacity(.{
                     .number = number,
-                    .subagent_name = "",
                     .title = agent.session_title.items,
                     .profile = agent.profile.profile.name,
                     .state = instanceState(agent, requestWaitsForUser(app, target)).label(),

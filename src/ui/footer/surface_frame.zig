@@ -3025,7 +3025,7 @@ fn surfaceTestApprovalFileRequest(
     };
 }
 
-test "file approval reservation-only sizing matches measured subagent view" {
+test "file approval reservation-only sizing matches measured footer view" {
     const alloc = std.testing.allocator;
     var input = InputRuntime{};
     defer input.deinit(alloc);
@@ -3081,7 +3081,7 @@ test "file approval reservation-only sizing matches measured subagent view" {
     );
 }
 
-test "file approval preparation over active subagent view keeps a valid footer invalidation" {
+test "file approval preparation over an active footer keeps a valid footer invalidation" {
     const alloc = std.testing.allocator;
     var input = InputRuntime{};
     defer input.deinit(alloc);

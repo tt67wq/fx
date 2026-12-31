@@ -118,8 +118,8 @@ pub const QuestionPrompt = struct {
     active: bool = false,
     entries: std.ArrayList(OwnedQuestionEntry) = .empty,
     current_index: u8 = 0,
-    /// The subagent that asked, while main's screen shows its question;
-    /// empty for the agent's own. Borrowed from the subagent.
+    /// The instance that asked, while main's screen shows its question;
+    /// empty for the agent's own. Borrowed from the asking agent.
     asker: []const u8 = "",
 
     pub fn deinit(self: *QuestionPrompt, alloc: Allocator) void {

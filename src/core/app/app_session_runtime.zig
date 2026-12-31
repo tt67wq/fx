@@ -950,12 +950,6 @@ pub fn Runtime(comptime App: type) type {
             clearCachedSessionTitle(app, agent);
             agent.worker.discardEvents(std.heap.c_allocator);
 
-            if (comptime @hasField(App, "subagents") and
-                @hasDecl(@TypeOf(app.subagents), "clearProjection"))
-            {
-                app.subagents.clearProjection(app.alloc);
-            }
-
             closeWritableSession(app, agent);
             app.stopStream(agent);
             app.shell.clearTranscript(app.alloc);

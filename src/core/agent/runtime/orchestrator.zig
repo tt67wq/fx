@@ -353,7 +353,7 @@ fn reset_recovery_after_immediate_steering(
     tool_evidence.* = .none;
 }
 
-/// shell, subagent, and read_tool_result are advertised with top-level
+/// shell and read_tool_result are advertised with top-level
 /// arguments. Every step except a required vision call, which offers no other
 /// tool, unwraps an exact {"request":{...}} a model sends out of habit and
 /// replays stored wrapped calls with top-level arguments.

@@ -121,9 +121,6 @@ pub fn Runtime(comptime App: type) type {
             {
                 if (app.auth.apiKeyEntryActive()) return "upgrade is unavailable during API key entry";
             }
-            if (comptime @hasField(App, "subagents")) {
-                if (app.subagents.isViewActive()) return "close the subagent view before upgrading";
-            }
             if (comptime agents.hasAgentField(App, "session_persistence")) {
                 if (agent.session_persistence.session_picker.active) return "close the session picker before upgrading";
             }

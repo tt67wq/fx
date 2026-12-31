@@ -1,6 +1,6 @@
 //! The agent list ↓, Ctrl+X, and `/agents` open: one row per open agent, the
-//! instances in launch order, each followed by the subagents it started,
-//! such as "fx 3 · Fix the login bug · reviewer · needs approval".
+//! instances in launch order, such as "fx 3 · Fix the login bug · needs
+//! approval".
 
 const std = @import("std");
 const picker_presentation = @import("picker_presentation.zig");
@@ -40,14 +40,6 @@ pub fn windowStart(projection: AgentsMenuProjection, row_budget: u16) usize {
 pub fn rowText(alloc: Allocator, row: render_input.AgentsMenuRow) ![]u8 {
     const tag = if (row.on_screen) " (on screen)" else "";
     const title = if (row.title.len > 0) row.title else untitled;
-    // A subagent's row sits under its instance's, indented one step.
-    if (row.subagent_name.len > 0) return alloc.print("  {s}{s} · {s} · {s} · {s}", .{
-        row.subagent_name,
-        tag,
-        title,
-        row.profile,
-        row.state,
-    });
     return alloc.print("fx {d}{s} · {s} · {s} · {s}", .{ row.number, tag, title, row.profile, row.state });
 }
 
@@ -100,17 +92,17 @@ fn testRow(projection: AgentsMenuProjection, row_index: u16, width: u16, row_bud
     return .{ .text = try text.toOwnedSlice(alloc), .selected = selected };
 }
 
-test "the agent list shows each agent's number or name, title, profile, and state" {
+test "the agent list shows each agent's number, title, profile, and state" {
     const rows = [_]render_input.AgentsMenuRow{
         .{ .number = 1, .title = "Fix the login bug", .profile = "main", .state = "working", .on_screen = true },
-        .{ .number = 0, .subagent_name = "tester", .title = "Run the auth tests", .profile = "tester", .state = "needs approval", .on_screen = false },
+        .{ .number = 3, .title = "Run the auth tests", .profile = "tester", .state = "needs approval", .on_screen = false },
         .{ .number = 2, .title = "", .profile = "reviewer", .state = "idle", .on_screen = false },
     };
     const projection: AgentsMenuProjection = .{ .rows = &rows, .selected = 1 };
     try std.testing.expectEqual(@as(u16, 3), menuRowCount(projection, max_inline_rows));
     const expected = [_][]const u8{
         "  fx 1 (on screen) · Fix the login bug · main · working",
-        "    tester · Run the auth tests · tester · needs approval",
+        "  fx 3 · Run the auth tests · tester · needs approval",
         "  fx 2 · new session · reviewer · idle",
     };
     for (expected, 0..) |text, row_index| {
