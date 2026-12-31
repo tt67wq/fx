@@ -7,7 +7,7 @@
 
 | 项 | 状态 | 优先级 |
 |---|---|---|
-| orchestrator 复杂度削减（P1-P4） | P1 已完成（ISSUE-85 归档）；P2-P4 待拍板 | P2+P3 同轮 conductor 是下一步 |
+| orchestrator 复杂度削减（P1-P4） | P1 完成；P2+P3 施工中（ISSUE-86，T-86 轮双 worker）；P4 待拍板 | 模型先绿是搬移合并门 |
 | ISSUE-69 provider 原生压缩移植 | 挂起（用户拍板不管） | 重开条件见 issues/ISSUE-69.md |
 
 ## orchestrator 复杂度削减（待拍板，2026-12-30 立案，未核实项已核完）
@@ -24,11 +24,11 @@
 
 修法: 快照结构体自带 clone，字段只写一遍。验收: 哨兵字段红测（漏写 clone 即红）+ 现有窄测全绿。
 
-### P2 交叉场景 TLA+ 建模（P3 前置门）
+### P2 交叉场景 TLA+ 建模（施工中：T-86-model，fx-fx1）
 
 缺口: 压缩×工具批×取消、steering×收尾无模型。照 tests/tla/recovery 形态建模 + 反例断言。481 分支搬移必须有权威验收。
 
-### P3 按阶段切主干（一轮 conductor）
+### P3 按阶段切主干（施工中：T-86-split，fx-fx2，合并门=P2 绿）
 
 processQueuedPromptLoop 切 prepareStep → sendRequest → consumeStream → executeBatch → finalizeStep 五阶段，共享局部变量收进 StepState。纯搬移不改行为。安全网: gateway_flow.zig 9,910 行 + P2 模型。
 分支构成已核实（478 处）: 业务 81% / cancel 7% / error 守卫 7% / 可选回调 3%。「错误分支占三成可自然瘦身」已证伪，工作量按全量估。
