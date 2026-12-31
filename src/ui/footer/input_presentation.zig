@@ -1627,12 +1627,12 @@ test "compose hint row prioritizes the armed interrupt hint and shrinks it on na
     try std.testing.expect(std.mem.find(u8, compact.items, "esc esc interrupt") != null);
 
     // When no variant fits beside the left hint, the cue owns the whole row.
-    // A longer model keeps the left hint over budget at width 18 even when
-    // the leading permission label drops out, so the fallback does not
-    // depend on the ambient theme state other test files leave behind.
+    // Width 20 exceeds the 18-cell cue so the row clips it, while staying
+    // under the left hint plus the shortest variant, so the whole-row
+    // fallback holds under any ambient theme state other test files leave.
     var long_ctx = ctx;
     long_ctx.model = "gpt-5.1-preview-long";
-    var narrowest = try composeHintRow(alloc, false, long_ctx, 18);
+    var narrowest = try composeHintRow(alloc, false, long_ctx, 20);
     defer narrowest.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, narrowest.items, "esc esc to interrupt") != null);
 
