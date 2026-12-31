@@ -1,0 +1,42 @@
+# PLAN
+
+仓库级工程计划台账。已完工的旧计划不留在本文件（历史看 git log 与 issues/archived/）。
+
+## orchestrator 复杂度削减（待拍板，2026-12-30 立案，未核实项已核完）
+
+对象: `src/core/agent/runtime/orchestrator.zig`（13,234 行 / 284 函数 / 85 import，全仓最高）。
+病灶: `processQueuedPromptLoop`（:7627，5,356 行 / 481 分支，占全文件 40%）。周边 30 个卫星文件拆的都是零件，主干七种职责（恢复/压缩/请求/收流/nudge/工具批/steering）没拆。难点在交叉场景，不在单条职责。
+
+### P1 消灭手工拷贝点（小、治本，先做）
+
+同名字段清单现存 3 份（2026-12-30 核实）:
+- `types.dupeToolResultMemory`（types.zig:1537）: 全字段 15/15，3 个生产调用点（orchestrator:3876 / parallel_execution:387 / tool_batch:207）。
+- `worker_runtime.dupeToolResultMemory`（worker_runtime.zig:4609，私有窄化版）: 只拷 11/15，静默丢 review_feedback / tool_images / tool_image_handle / committed_file_presentation。ISSUE-79 只补了 nested。刻意还是遗漏未判定——动手第一件事裁定；若遗漏即活 bug。
+- `applyToolResultMemory`（execution_memory.zig:1254）: 浅转发 8 字段（所有权转移语义），5 个调用点。
+
+修法: 快照结构体自带 clone，字段只写一遍。验收: 哨兵字段红测（漏写 clone 即红）+ 现有窄测全绿。
+
+### P2 交叉场景 TLA+ 建模（P3 前置门）
+
+缺口: 压缩×工具批×取消、steering×收尾无模型。照 tests/tla/recovery 形态建模 + 反例断言。481 分支搬移必须有权威验收。
+
+### P3 按阶段切主干（一轮 conductor）
+
+processQueuedPromptLoop 切 prepareStep → sendRequest → consumeStream → executeBatch → finalizeStep 五阶段，共享局部变量收进 StepState。纯搬移不改行为。安全网: gateway_flow.zig 9,910 行 + P2 模型。
+分支构成已核实（478 处）: 业务 81% / cancel 7% / error 守卫 7% / 可选回调 3%。「错误分支占三成可自然瘦身」已证伪，工作量按全量估。
+
+### P4 决策抽纯函数（长期按需）
+
+照 recovery 模式（无 I/O 无时钟无分配，step(state,event)->Plan）。候选: 该不该压缩 / 空回复催不催 / steering 接不接。
+
+### 不做
+
+推倒重写、换架构: 卫星边界已画对，重写作废 TLA+ 与测试锚点。
+
+### 顺序与开工条件
+
+P1 独立小轮 → P2+P3 同轮 conductor（TDD 红先行 + 三签 + 真机门）→ P4 按需。用户拍板后立 ISSUE 引用本文件。
+
+## 历史（已完工，仅存目）
+
+- T-23b codemode 超时部分输出/预算/轮询引导方案（2026-11-19，ISSUE-23 已闭归档；原 plan.md 333 行全文见 git 历史 6b3897d68c。QuickJS 时代产物，引擎已换 Lua，锚点失效，不再维护）。
