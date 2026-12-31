@@ -1,6 +1,6 @@
 # PLAN: orchestrator 复杂度削减
 
-状态: 待拍板（未开工）
+状态: 待拍板（未开工；两处未核实项已核完，2026-12-30）
 立案: 2026-12-30
 对象: src/core/agent/runtime/orchestrator.zig（13,234 行 / 284 函数 / 85 import，全仓最高）
 
@@ -16,7 +16,11 @@
 
 - 病灶：execution_memory / worker_runtime 存在逐字段 dupe 的快照拷贝点，加字段要同步改多处。ISSUE-79 live 快照丢 nested 字段的根因即此（当时三处：orchestrator 重建、execution_memory.zig:1254 applyToolResultMemory、worker_runtime.zig:4609 dupeToolResultMemory）。
 - 修法：快照结构体自带 clone 方法，字段只写一遍；拷贝点从 N 变 1。
-- 注意：动手前重数拷贝点现状（本轮只锚定了 execution_memory 一处，另两处是 ISSUE-79 时期的行号，可能已漂移）。
+- 已核实的拷贝点现状（2026-12-30）：
+  - `types.dupeToolResultMemory`（types.zig:1537，全字段 15/15）：3 个生产调用点（orchestrator:3876、parallel_execution:387、tool_batch:207）。
+  - `worker_runtime.dupeToolResultMemory`（worker_runtime.zig:4609，本地私有版）：只拷 11/15 字段，静默丢 review_feedback、tool_images、tool_image_handle、committed_file_presentation 4 个字段。ISSUE-79 修 nested 时只补了 nested，这 4 个仍丢——刻意窄化还是遗漏未判定，P1 动手时先裁定（若刻意，写明理由；若遗漏，即活 bug）。
+  - `applyToolResultMemory`（execution_memory.zig:1254）：浅拷贝转发 8 字段（所有权转移语义，非 dupe），5 个调用点。
+  - 结论：P1 的「clone 只写一遍」成立且更紧迫——同名字段清单现存 3 份（全量 dupe、窄化 dupe、浅转发），worker 窄化版是最高危一份。
 - 验收：加一个哨兵字段的红测（新字段不写 clone 就编译错/测试红），现有窄测全绿。
 
 ### P2 交叉场景 TLA+ 建模（P3 的前置门，不是可选项）
@@ -31,7 +35,8 @@
 - 把 processQueuedPromptLoop 切成 prepareStep → sendRequest → consumeStream → executeBatch → finalizeStep 五个阶段函数，各 800-1000 行。
 - 纯搬移不改行为；循环内共享局部变量收进 StepState 结构体（这本身是收益：跨阶段存活状态显式化）。
 - 安全网：gateway_flow.zig 9,910 行测试 + P2 的模型。
-- 未核实：481 分支中纯错误处理占比（估三成，切阶段时自然瘦身），动手前抽样确认。
+- 已核实分支构成（2026-12-30，脚本分类 478 处分支行）：业务逻辑 388（81%）、cancel/stop 38（7%）、error/null 守卫 35（7%）、可选依赖回调 17（3%）。
+  - 原「错误处理占三成」估计被证伪：切阶段不会靠甩错误分支自然瘦身，收益主要来自职责分离与 StepState 显式化。P3 工作量按全量分支估，不打折。
 
 ### P4 决策抽纯函数（长期，按需逐块）
 
