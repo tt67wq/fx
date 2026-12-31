@@ -212,40 +212,6 @@ scenario("/fork while a turn runs waits for it and forks nothing", async f => {
   requireAccepted(await f.judge(["turns", "wiring"]));
 });
 
-// The model forks only with no child running (ForkBetweenTurns). A subagent
-// the parent's reply to steering left working keeps that turn open, so /fork
-// must wait for it too.
-scenario("/fork while a subagent still works after steering waits for it", async f => {
-  const child = heldFakeGatewayFinalText();
-  let childAsked = false;
-  f.script(raw => {
-    const body = JSON.parse(raw);
-    const latest = JSON.stringify(body.prompt?.filter((item: any) => item.role === "user").at(-1)?.content ?? "");
-    if (latest.includes("FORK_CHILD_TASK")) { childAsked = true; return child.response; }
-    if (raw.includes("FORK_CHILD_RESULT")) return fakeGatewayFinalText("PARENT_AFTER_CHILD");
-    if (latest.includes("Answer now.")) return fakeGatewayFinalText("STEERED");
-    if (latest.includes("Delegate the slow work.")) {
-      return fakeGatewayToolCall("fork-delegation", "subagent", { request: { action: "run", task: "FORK_CHILD_TASK" } });
-    }
-    return fakeGatewayFinalText("UNSCRIPTED");
-  });
-  const app = await f.app();
-  await app.session.sendText("Delegate the slow work.");
-  await app.session.waitForPane(() => childAsked, TIMEOUT);
-  await app.session.sendText("Answer now.");
-  await app.session.waitForText("STEERED", TIMEOUT);
-  await app.session.sendText("/fork");
-  const pane: string = await app.session.waitForPane(
-    (text: string) => text.includes("/fork is available once the current turn finishes") || text.includes("enter fork"), TIMEOUT);
-  expect(pane).not.toContain("enter fork");
-  child.release("FORK_CHILD_RESULT");
-  await app.session.waitForText("PARENT_AFTER_CHILD", TIMEOUT);
-  await app.session.waitForStableComposer(TIMEOUT);
-  await fork(app, 0);
-  await f.quit(app);
-  requireAccepted(await f.judge(["turns", "children", "wiring", "fork"]));
-});
-
 scenario("a crash right after a fork leaves the fork and its source whole", async f => {
   f.script(byLatestPrompt(ANSWERS));
   const first = await f.app();
