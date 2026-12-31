@@ -272,7 +272,7 @@ pub const Context = struct {
             .durable_session_id = self.lifecycle_scope.session_id orelse return null,
             .workspace_root = self.workspace_root,
             .transport_role = switch (self.lifecycle_scope.kind) {
-                .interactive, .subagent => .interactive,
+                .interactive => .interactive,
                 .ask => .headless,
             },
             .max_output_bytes = self.max_command_output_bytes,
@@ -1239,7 +1239,7 @@ fn typedDispatchContext(ctx: Context, arena: Allocator) tool_dispatch.DispatchCo
         .command_artifact_dir = ctx.command_artifact_dir,
         .terminal_owner_session_id = ctx.lifecycle_scope.session_id,
         .terminal_transport_role = switch (ctx.lifecycle_scope.kind) {
-            .interactive, .subagent => .interactive,
+            .interactive => .interactive,
             .ask => .headless,
         },
         .lifecycle_allocator = ctx.session_allocator,

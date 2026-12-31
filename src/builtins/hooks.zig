@@ -138,10 +138,6 @@ test "built-in Herdr hooks report only interactive lifecycle state" {
         .outcome = .completed,
     });
     view.runAttentionRequired(.{
-        .invocation = testInvocation(.subagent),
-        .kind = .permission,
-    });
-    view.runAttentionRequired(.{
         .invocation = testInvocation(.interactive),
         .kind = .permission,
     });

@@ -2243,11 +2243,6 @@ fn FramePaintContext(comptime App: type) type {
                         _ = try self.presentation_shell.paintPreparedTranscriptIntoSurface(self.app.alloc, surface, prepared);
                     }
                 },
-                .subagent_panel => |text| {
-                    if (surface.plan.transcript_band.isEmpty() or text.len == 0) return;
-                    const rows = surface.plan.transcript_band.bottom - surface.plan.transcript_band.top + 1;
-                    _ = try surface.writeAnsiBand(surface.plan.transcript_band.top, rows, text, .transcript, .same_owner);
-                },
                 .none => {},
             }
         }

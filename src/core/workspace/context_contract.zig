@@ -1377,13 +1377,11 @@ pub const Fragment = enum {
 pub const EntryPoint = enum {
     interactive,
     ask,
-    subagent,
 
     fn label(self: EntryPoint) []const u8 {
         return switch (self) {
             .interactive => "interactive",
             .ask => "fx ask",
-            .subagent => "subagent",
         };
     }
 };
@@ -1445,17 +1443,6 @@ const current_inventory = [_]EntrypointInventory{
         .drift_status = .intentional,
         .drift = "noninteractive permission blockers and absent live clarification UI differ from interactive by design",
     },
-    .{
-        .entrypoint = .subagent,
-        .assembly_path = "subagent.agent_adapter.run -> execution.runNormalAgentTurn -> agent_runtime dependencies",
-        .static_context = "reuses the launching surface's project-context snapshot bytes and its system and skill prompt sections; child delivery state starts empty so scoped tool-target deltas are re-evaluated for the child",
-        .transient_context = "tool_runtime transient context each model step over the child SessionRuntime with noninteractive output callbacks and no live user question path",
-        .tools = "identical to the launching surface's own gateway tool advertisement: permission-filtered builtins and the subagent tool for nested children",
-        .permission = "per-child ask/auto/yolo mode (new children default to yolo) resolves live host authority per action for tools, roots, integrations, rules, and grants, revalidating the retained action identity whenever the authority generation advances before the effect",
-        .session = "internal child session resumed for write by its saved parent, canonical child history restored from and committed back to that session, and persistent agent instructions plus model and effort from the parent's immutable profile snapshot",
-        .drift_status = .intentional,
-        .drift = "separate child session and history, noninteractive child callbacks, approvals projected to the parent and human surfaces, and bounded parent/child delivery instead of transcript merging",
-    },
 };
 
 pub fn requiredFragments() []const Fragment {
@@ -1508,13 +1495,6 @@ pub fn writeEntrypointLayoutSnapshot(writer: *std.Io.Writer) !void {
         \\  per_step_overlay_order: explicit_skill_chunks, transient_runtime_context
         \\  user_prompt_position: after stable system context and empty or saved history
         \\  intentional_difference: approval-required actions become noninteractive blockers
-        \\- entrypoint: subagent
-        \\  static_context_refresh: the launching surface's snapshot with empty child delivery state; scoped deltas attach before affected tool execution
-        \\  stable_prefix_initial_order: system_prompt, effective_custom_tool_guidance, visible_skills, optional_model_prompt_overlay, optional_interruption_or_resume_intent_context, shared_project_context, optional_prepared_parent_turn_delivery_context
-        \\  stable_prefix_later_additions: applicable_project_context_deltas committed mid-turn when a tool batch has applicable targets
-        \\  per_step_overlay_order: explicit_skill_chunks, transient_runtime_context
-        \\  user_prompt_position: after stable system context and canonical child session history
-        \\  intentional_difference: separate child session history, parent-projected approvals, and bounded parent/child delivery
         \\
     );
 }
@@ -1614,15 +1594,6 @@ test "entrypoint context inventory snapshot documents current deltas" {
         \\  session: fresh headless SessionRuntime, optional persisted session id, empty prior history, no local approval grants
         \\  drift_status: intentional
         \\  drift: noninteractive permission blockers and absent live clarification UI differ from interactive by design
-        \\- entrypoint: subagent
-        \\  assembly_path: subagent.agent_adapter.run -> execution.runNormalAgentTurn -> agent_runtime dependencies
-        \\  static_context: reuses the launching surface's project-context snapshot bytes and its system and skill prompt sections; child delivery state starts empty so scoped tool-target deltas are re-evaluated for the child
-        \\  transient_context: tool_runtime transient context each model step over the child SessionRuntime with noninteractive output callbacks and no live user question path
-        \\  tools: identical to the launching surface's own gateway tool advertisement: permission-filtered builtins and the subagent tool for nested children
-        \\  permission: per-child ask/auto/yolo mode (new children default to yolo) resolves live host authority per action for tools, roots, integrations, rules, and grants, revalidating the retained action identity whenever the authority generation advances before the effect
-        \\  session: internal child session resumed for write by its saved parent, canonical child history restored from and committed back to that session, and persistent agent instructions plus model and effort from the parent's immutable profile snapshot
-        \\  drift_status: intentional
-        \\  drift: separate child session and history, noninteractive child callbacks, approvals projected to the parent and human surfaces, and bounded parent/child delivery instead of transcript merging
         \\
     ,
         snapshot,
@@ -1650,13 +1621,6 @@ test "entrypoint model-visible layout snapshot covers major entrypoints" {
         \\  per_step_overlay_order: explicit_skill_chunks, transient_runtime_context
         \\  user_prompt_position: after stable system context and empty or saved history
         \\  intentional_difference: approval-required actions become noninteractive blockers
-        \\- entrypoint: subagent
-        \\  static_context_refresh: the launching surface's snapshot with empty child delivery state; scoped deltas attach before affected tool execution
-        \\  stable_prefix_initial_order: system_prompt, effective_custom_tool_guidance, visible_skills, optional_model_prompt_overlay, optional_interruption_or_resume_intent_context, shared_project_context, optional_prepared_parent_turn_delivery_context
-        \\  stable_prefix_later_additions: applicable_project_context_deltas committed mid-turn when a tool batch has applicable targets
-        \\  per_step_overlay_order: explicit_skill_chunks, transient_runtime_context
-        \\  user_prompt_position: after stable system context and canonical child session history
-        \\  intentional_difference: separate child session history, parent-projected approvals, and bounded parent/child delivery
         \\
     ,
         snapshot,

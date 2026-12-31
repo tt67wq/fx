@@ -254,9 +254,9 @@ test "frame fixed point shared footer growth paths use fixed point release" {
     }
 }
 
-test "frame fixed point subagent growth uses fixed point release" {
+test "frame fixed point body growth uses fixed point release" {
     var ctx = FixedPointTestContext{};
-    const fixed_point = try solveFixedPointForTest(&ctx, fixedPointTestInput(12, 8, 8, 4, .subagent_panel));
+    const fixed_point = try solveFixedPointForTest(&ctx, fixedPointTestInput(12, 8, 8, 4, .transcript));
 
     try std.testing.expect(fixed_point.scroll_plan.preserved_release_rows > 0);
     try std.testing.expectEqual(fixed_point.layout.owned_top, fixed_point.scroll_plan.post_scroll_owned_top);

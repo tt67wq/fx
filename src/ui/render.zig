@@ -412,8 +412,6 @@ fn appendSessionStatusSegments(
     appendWorkspaceIdentity(out, end, status_limit, statusline);
 }
 
-pub const subagent_status_width: u16 = 200;
-
 pub fn buildSessionStatusLine(
     model: []const u8,
     effort: types.ReasoningEffort,

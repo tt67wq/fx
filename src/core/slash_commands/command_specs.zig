@@ -874,7 +874,7 @@ const allowlist_add_tool_completions = [_][]const u8{
     "/allowlist add tool grep_files",
     "/allowlist add tool skill",
     "/allowlist add tool install_skill",
-    "/allowlist add tool subagent",
+    "/allowlist add tool write_file",
 };
 
 const allowlist_remove_tool_completions = [_][]const u8{
@@ -885,7 +885,7 @@ const allowlist_remove_tool_completions = [_][]const u8{
     "/allowlist remove tool grep_files",
     "/allowlist remove tool skill",
     "/allowlist remove tool install_skill",
-    "/allowlist remove tool subagent",
+    "/allowlist remove tool write_file",
 };
 
 fn scopedAllowlistCompletions(
