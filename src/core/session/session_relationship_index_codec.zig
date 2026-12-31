@@ -1,5 +1,5 @@
 const std = @import("std");
-const domain = @import("../subagent/domain.zig");
+const session_layout = @import("session_layout.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -184,7 +184,7 @@ pub fn decodeHeader(bytes: []const u8) Error!Header {
             return error.InvalidIndex;
         }
     } else {
-        domain.validateId(header.pendingChild()) catch return error.InvalidIndex;
+        session_layout.validateSessionId(header.pendingChild()) catch return error.InvalidIndex;
         if (header.pending_slot == no_slot) return error.InvalidIndex;
     }
     return header;
@@ -238,7 +238,7 @@ pub noinline fn decodePageInto(
         if (child_len > slot.child.len) return error.InvalidIndex;
         const child_id = try cursor.take(child_len);
         if (occupied) {
-            domain.validateId(child_id) catch return error.InvalidIndex;
+            session_layout.validateSessionId(child_id) catch return error.InvalidIndex;
             if (next_free != no_slot) return error.InvalidIndex;
             slot.setOccupied(child_id);
         } else {
