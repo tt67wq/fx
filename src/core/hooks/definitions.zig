@@ -245,5 +245,5 @@ test "hook definitions enumerate current hook surfaces" {
 }
 
 test "Hooks v1.0 scope kinds remain limited to the current surfaces" {
-    try std.testing.expectEqual(@as(usize, 3), @typeInfo(ScopeKind).@"enum".field_names.len);
+    try std.testing.expectEqual(@as(usize, 2), @typeInfo(ScopeKind).@"enum".field_names.len);
 }

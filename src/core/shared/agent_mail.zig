@@ -73,7 +73,8 @@ pub fn card(alloc: Allocator, user: types.UserTurn) error{OutOfMemory}!?Card {
 
 test "a saved report or message turn shows as its card, and typed text does not" {
     const alloc = std.testing.allocator;
-    const report = header ++ "{\"agent\":\"reviewer\",\"child_id\":\"c1\",\"work_id\":\"w1\",\"outcome\":\"completed\"}\n";
+    const report = try alloc.dupe(u8, header ++ "{\"agent\":\"reviewer\",\"child_id\":\"c1\",\"work_id\":\"w1\",\"outcome\":\"completed\"}\n");
+    defer alloc.free(report);
     const shown = (try card(alloc, .{ .text = report, .author = .child })).?;
     defer shown.deinit(alloc);
     try std.testing.expectEqualStrings("Report from reviewer: completed (ctrl+o to view)", shown.line);
@@ -81,12 +82,15 @@ test "a saved report or message turn shows as its card, and typed text does not"
     const notices = shown.notices();
     try std.testing.expectEqualStrings("subagent", notices[0].topic);
 
-    const message = message_header ++ "{\"agent\":\"reviewer\",\"child_id\":\"c1\"}\n";
+    const message = try alloc.dupe(u8, message_header ++ "{\"agent\":\"reviewer\",\"child_id\":\"c1\"}\n");
+    defer alloc.free(message);
     const note = (try card(alloc, .{ .text = message, .author = .child })).?;
     defer note.deinit(alloc);
     try std.testing.expectEqualStrings("Message from reviewer (ctrl+o to view)", note.line);
 
     // The user's own words never draw as a card, a frame header included.
     try std.testing.expect((try card(alloc, .{ .text = report, .author = .user })) == null);
-    try std.testing.expect((try card(alloc, .{ .text = "typed by the user", .author = .child })) == null);
+    const typed = try alloc.dupe(u8, "typed by the user");
+    defer alloc.free(typed);
+    try std.testing.expect((try card(alloc, .{ .text = typed, .author = .child })) == null);
 }

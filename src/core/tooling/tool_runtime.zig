@@ -2910,7 +2910,7 @@ test "registered terminal exec preserves invalid execution authority error" {
     var rt = TestRuntime{};
     defer rt.deinit(std.testing.allocator);
     var ctx = rt.context();
-    ctx.lifecycle_scope = .{ .kind = .subagent, .workspace_root = rt.workspace_root, .subagent_id = 8 };
+    ctx.lifecycle_scope = .{ .kind = .ask, .workspace_root = rt.workspace_root, .subagent_id = 8 };
 
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -4002,7 +4002,7 @@ test "tool-call metrics retain caller identity across returned results" {
     const callers = [_]?u64{ null, 3, 7, null };
     for (callers, 0..) |caller, index| {
         var ctx = rt.context();
-        ctx.lifecycle_scope = .{ .kind = if (caller == null) .interactive else .subagent, .workspace_root = root, .subagent_id = caller };
+        ctx.lifecycle_scope = .{ .kind = .interactive, .workspace_root = root, .subagent_id = caller };
         const result = try executeToolCall(ctx, arena.allocator(), .{
             .id = "attribution",
             .name = if (index == 2) "unknown_tool" else "read_file",

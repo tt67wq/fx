@@ -5126,7 +5126,10 @@ test "the agent list previews each agent by switching, keeps every draft where i
     const runtime = App.AgentsAppRuntime;
     const first = try addTestChildAgent(&app, "first");
     const second = try addTestChildAgent(&app, "second");
-    first.name = try alloc.dupe(u8, "reviewer");
+    // The fixture's transcript stands in for the view a saved instance
+    // rebuilds on its first show.
+    first.view_built = true;
+    second.view_built = true;
     try app.shell.notebook.transcript.appendSlice(alloc, "main text\n");
     try first.screen.transcript.notebook.transcript.appendSlice(alloc, "first text\n");
     try app.input_runtime.edit_state.setText(alloc, "main draft");
@@ -5186,9 +5189,9 @@ test "the footer indicator names the agent on screen and the key that opens the 
     try std.testing.expectEqualStrings("", app.footerAgentLabel());
     _ = try addTestChildAgent(&app, "writer-id");
     // ↓ opens the list from an idle composer; with a draft, Ctrl+X does.
-    try std.testing.expectEqualStrings("main ↓", app.footerAgentLabel());
+    try std.testing.expectEqualStrings("fx 1/2 ↓", app.footerAgentLabel());
     try app.input_runtime.edit_state.setText(alloc, "half typed");
-    try std.testing.expectEqualStrings("main · ctrl+x", app.footerAgentLabel());
+    try std.testing.expectEqualStrings("fx 1/2 · ctrl+x", app.footerAgentLabel());
 }
 
 test "while an instance is on screen, the tick visits main and the other hidden agents" {
