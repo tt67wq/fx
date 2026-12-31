@@ -1618,15 +1618,18 @@ test "compose hint row prioritizes the armed interrupt hint and shrinks it on na
     try std.testing.expect(std.mem.find(u8, wide.items, "esc again to clear") == null);
     try std.testing.expect(std.mem.find(u8, wide.items, "danger") == null);
 
-    // Narrow widths fall back to compact variants instead of dropping the cue.
-    // The test context left hint is "ask · gpt-5.1" (13 columns).
-    var compact = try composeHintRow(alloc, false, ctx, 32);
+    // Narrow widths fall back to compact variants instead of dropping the
+    // cue. The full-access default left hint is "full access · gpt-5.1"
+    // (21 columns), so the compact variant needs a little more room than
+    // the old ask-mode hint did.
+    var compact = try composeHintRow(alloc, false, ctx, 40);
     defer compact.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, compact.items, "esc esc interrupt") != null);
 
+    // When no variant fits beside the left hint, the cue owns the whole row.
     var narrowest = try composeHintRow(alloc, false, ctx, 18);
     defer narrowest.deinit(alloc);
-    try std.testing.expect(std.mem.find(u8, narrowest.items, "esc esc to") != null);
+    try std.testing.expect(std.mem.find(u8, narrowest.items, "esc esc to interrupt") != null);
 
     ctx.esc_interrupt_armed = false;
     var clear_only = try composeHintRow(alloc, false, ctx, 96);
@@ -1728,9 +1731,19 @@ test "compose hint row right-aligns upgrade status" {
     var row = try composeHintRow(std.testing.allocator, false, ctx, 48);
     defer row.deinit(std.testing.allocator);
 
-    try std.testing.expect(std.mem.find(u8, row.items, "gpt-5.1") != null);
+    // The full-access label leaves 17 columns for the left hint, so the
+    // model label clips; the upgrade status still right-aligns whole.
+    try std.testing.expect(std.mem.find(u8, row.items, "full access") != null);
     try std.testing.expect(std.mem.find(u8, row.items, "update ready: ctrl+g to reload") != null);
     try std.testing.expect(std.mem.find(u8, row.items, "\x1b[19G") != null);
+
+    // A wider row keeps the whole model label beside the same right-aligned
+    // status.
+    var wide = try composeHintRow(std.testing.allocator, false, ctx, 64);
+    defer wide.deinit(std.testing.allocator);
+    try std.testing.expect(std.mem.find(u8, wide.items, "gpt-5.1") != null);
+    try std.testing.expect(std.mem.find(u8, wide.items, "update ready: ctrl+g to reload") != null);
+    try std.testing.expect(std.mem.find(u8, wide.items, "\x1b[35G") != null);
 }
 
 test "compose hint row right-aligns upgrade status after styled auto mode" {
