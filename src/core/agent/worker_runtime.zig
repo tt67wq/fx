@@ -4683,6 +4683,68 @@ test "tool result memory clone keeps the codemode nested snapshot" {
     freeToolResultMemory(alloc, null);
 }
 
+test "tool result memory clone keeps every field, not a narrowed subset" {
+    // PLAN.md P1 sentinel: the cross-thread event clone must not silently
+    // drop fields. A full-field source makes a narrowed struct literal fail
+    // to compile, and the assertions catch a dropped or aliased copy.
+    const alloc = std.testing.allocator;
+    var source_images = try alloc.alloc(types.ToolImage, 1);
+    source_images[0] = .{
+        .data = try alloc.dupe(u8, "d29ya2VyLXNlbnRpbmVs"),
+        .mime_type = try alloc.dupe(u8, "image/png"),
+        .source_ref = try alloc.dupe(u8, "host:worker-sentinel"),
+    };
+    const committed_lines = [_]types.CommittedFilePresentationLine{
+        .{ .kind = .addition, .text = "worker sentinel line" },
+    };
+    const source: types.ToolResultMemory = .{
+        .review_feedback = true,
+        .tool_images = source_images,
+        .tool_image_handle = try alloc.dupe(u8, "worker-image-sentinel"),
+        .output_handle = try alloc.dupe(u8, "worker-output-sentinel"),
+        .preview = try alloc.dupe(u8, "worker preview"),
+        .output_bytes = 21,
+        .stored_output_bytes = 13,
+        .truncated = true,
+        .model_view_covers_full_file = true,
+        .committed_file_presentation = .{
+            .path = "worker-sentinel.txt",
+            .kind = .added,
+            .lines = &committed_lines,
+            .additions = 1,
+            .deletions = 0,
+            .truncated = false,
+        },
+        .command_output_replay = .{ .available = .{ .handle = try alloc.dupe(u8, "worker-replay"), .framed_bytes = 4 } },
+        .command_process_presentation = .{ .exit_code = 5 },
+        .terminal_action_presentation = .{ .failed = .cancelled },
+    };
+    const cloned = (try dupeToolResultMemory(alloc, source)).?;
+    defer freeToolResultMemory(alloc, cloned);
+    // Tear down owned source allocations; an aliased clone reads garbage.
+    types.freeToolImages(alloc, source_images);
+    alloc.free(source.tool_image_handle.?);
+    alloc.free(source.output_handle.?);
+    alloc.free(source.preview.?);
+    types.freeCommandOutputReplay(alloc, source.command_output_replay.?);
+
+    try std.testing.expect(cloned.review_feedback);
+    try std.testing.expectEqual(@as(usize, 1), cloned.tool_images.len);
+    try std.testing.expect(cloned.tool_images.ptr != source_images.ptr);
+    try std.testing.expectEqualStrings("d29ya2VyLXNlbnRpbmVs", cloned.tool_images[0].data);
+    try std.testing.expectEqualStrings("worker-image-sentinel", cloned.tool_image_handle.?);
+    try std.testing.expectEqualStrings("worker-output-sentinel", cloned.output_handle.?);
+    try std.testing.expectEqualStrings("worker preview", cloned.preview.?);
+    try std.testing.expectEqual(@as(usize, 21), cloned.output_bytes);
+    try std.testing.expectEqual(@as(usize, 13), cloned.stored_output_bytes);
+    try std.testing.expect(cloned.truncated);
+    try std.testing.expectEqual(@as(?bool, true), cloned.model_view_covers_full_file);
+    try std.testing.expectEqualStrings("worker-sentinel.txt", cloned.committed_file_presentation.?.path);
+    try std.testing.expectEqualStrings("worker-replay", cloned.command_output_replay.?.available.handle);
+    try std.testing.expectEqual(@as(u8, 5), cloned.command_process_presentation.?.exit_code);
+    try std.testing.expect(cloned.terminal_action_presentation.? == .failed);
+}
+
 fn makePrompt(alloc: std.mem.Allocator, text: []const u8, model: []const u8) !QueuedPrompt {
     return .{
         .prompt = try alloc.dupe(u8, text),

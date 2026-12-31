@@ -1640,6 +1640,76 @@ test "dupeToolResultMemory copies survive teardown of every source allocation" {
     freeToolResultMemory(alloc, copy);
 }
 
+test "dupeToolResultMemory copies every field of ToolResultMemory" {
+    // PLAN.md P1 sentinel: a new field added to ToolResultMemory must be
+    // copied by dupeToolResultMemory. Setting every field to a non-default
+    // value here makes the compiler reject a forgotten field, and the
+    // per-field assertions below catch a shallow or dropped copy.
+    const alloc = std.testing.allocator;
+    var source_images = try alloc.alloc(ToolImage, 1);
+    source_images[0] = .{
+        .data = try alloc.dupe(u8, "c2VudGluZWw="),
+        .mime_type = try alloc.dupe(u8, "image/png"),
+        .source_ref = try alloc.dupe(u8, "host:sentinel"),
+    };
+    const nested = [_]NestedCallSnapshot{
+        .{ .name = "read_file", .outcome = .ok, .duration_ms = 5, .arguments_preview = "{}" },
+    };
+    const committed_lines = [_]CommittedFilePresentationLine{
+        .{ .kind = .addition, .text = "sentinel line" },
+    };
+    const source: ToolResultMemory = .{
+        .review_feedback = true,
+        .tool_images = source_images,
+        .tool_image_handle = try alloc.dupe(u8, "image-sentinel"),
+        .output_handle = try alloc.dupe(u8, "output-sentinel"),
+        .preview = try alloc.dupe(u8, "preview sentinel"),
+        .output_bytes = 11,
+        .stored_output_bytes = 7,
+        .truncated = true,
+        .model_view_covers_full_file = true,
+        .committed_file_presentation = .{
+            .path = "sentinel.txt",
+            .kind = .added,
+            .lines = &committed_lines,
+            .additions = 1,
+            .deletions = 0,
+            .truncated = false,
+        },
+        .command_output_replay = .{ .available = .{ .handle = try alloc.dupe(u8, "replay-sentinel"), .framed_bytes = 3 } },
+        .command_process_presentation = .{ .exit_code = 9 },
+        .terminal_action_presentation = .{ .failed = .cancelled },
+        .nested_calls = &nested,
+        .nested_call_overflow = true,
+    };
+    const copy = try dupeToolResultMemory(alloc, source);
+    defer freeToolResultMemory(alloc, copy);
+    // Tear down the owned source allocations; an aliased copy reads garbage.
+    freeToolImages(alloc, source_images);
+    alloc.free(source.tool_image_handle.?);
+    alloc.free(source.output_handle.?);
+    alloc.free(source.preview.?);
+    freeCommandOutputReplay(alloc, source.command_output_replay.?);
+
+    try std.testing.expect(copy.review_feedback);
+    try std.testing.expectEqual(@as(usize, 1), copy.tool_images.len);
+    try std.testing.expect(copy.tool_images.ptr != source_images.ptr);
+    try std.testing.expectEqualStrings("image-sentinel", copy.tool_image_handle.?);
+    try std.testing.expectEqualStrings("output-sentinel", copy.output_handle.?);
+    try std.testing.expectEqualStrings("preview sentinel", copy.preview.?);
+    try std.testing.expectEqual(@as(usize, 11), copy.output_bytes);
+    try std.testing.expectEqual(@as(usize, 7), copy.stored_output_bytes);
+    try std.testing.expect(copy.truncated);
+    try std.testing.expectEqual(@as(?bool, true), copy.model_view_covers_full_file);
+    try std.testing.expectEqualStrings("sentinel.txt", copy.committed_file_presentation.?.path);
+    try std.testing.expectEqualStrings("replay-sentinel", copy.command_output_replay.?.available.handle);
+    try std.testing.expectEqual(@as(u8, 9), copy.command_process_presentation.?.exit_code);
+    try std.testing.expect(copy.terminal_action_presentation.? == .failed);
+    try std.testing.expectEqual(@as(usize, 1), copy.nested_calls.len);
+    try std.testing.expect(copy.nested_calls.ptr != nested[0..].ptr);
+    try std.testing.expect(copy.nested_call_overflow);
+}
+
 test "dupeToolResultMemory frees only its own copies on allocation failure" {
     const source: ToolResultMemory = .{
         .tool_images = &.{
