@@ -1,6 +1,6 @@
 # ISSUE-86 — orchestrator 主干切阶段 + 交叉场景 TLA+ 建模（PLAN.md P2+P3）
 
-- **状态**: open（T-86 轮已派发：fx-fx1 建模，fx-fx2 切阶段）
+- **状态**: closed（2026-12-31 三签合入）
 - **立案**: 2026-12-31
 - **来源**: PLAN.md P2+P3（P1 已完成，ISSUE-85 归档）
 - **对象**: src/core/agent/runtime/orchestrator.zig processQueuedPromptLoop（:7627，5,356 行 / 481 分支）
@@ -25,3 +25,11 @@ processQueuedPromptLoop 切五阶段函数（prepareStep / sendRequest / consume
 ## 串行域
 
 两 worker ownership 不相交（tests/tla/ vs src/core/agent/runtime/），但 P3 合并前 P2 模型须先绿（模型是搬移的验收权威）。git 合并串行由 conductor 做。
+
+## 落地记录（2026-12-31）
+
+- P2 模型：1d9ba15d8b 合入 519a6735fc。StepBoundary.tla + 8 cfg，check.sh 8/8 预期判定（conductor 与评审员各自亲跑）。
+- P3 切阶段：0b61a56c6c 合入 46ea67a32e。5,356 行 → 14 个阶段函数（最大 1,141）+ 主循环 437 行 + 5 个状态结构体；断言/test 块/tests 目录零改动（grep 实测 0）。
+- 独立评审：fx-fx1（模型作者）pass，38 条 defer 逐条对照 + 12 条时序抽查，两处位置偏移核实不可观测（arena 语义论证）；六条模型性质在切后代码逐条对上；基线唯一预存 fail（subagent authority expected 2 found 1）双跑归因。
+- conductor 合并后亲验：gateway_flow 271/271、orchestrator 宽扫 0 fail、TLA 8/8、fmt 0、真机 tmux 一轮对话正常（含 thinking 渲染）。
+- 备案：subagent authority 预存单测失败仍在（基线问题，另行处理）；P4（决策抽纯函数）待拍板。
