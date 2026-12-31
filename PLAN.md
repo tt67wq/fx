@@ -9,6 +9,7 @@
 |---|---|---|
 | orchestrator 复杂度削减（P1-P4） | P1/P2/P3 完成（ISSUE-85/86 归档）；P4 待拍板 | 长期按需，逐块抽决策纯函数 |
 | ISSUE-69 provider 原生压缩移植 | 挂起（用户拍板不管） | 重开条件见 issues/ISSUE-69.md |
+| subagent authority 预存单测失败 | 挂起（2026-12-31 拍板不急修） | 「a profile that sets tools decides them from fx's own, and one that sets none copies its parent」expected 2 found 1；基线 19707f08aa 即红，T-86 双跑归因非搬移引入；修时先核 profile 工具选择语义 |
 
 ## orchestrator 复杂度削减（待拍板，2026-12-30 立案，未核实项已核完）
 
