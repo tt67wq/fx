@@ -9,8 +9,7 @@
 |---|---|---|
 | orchestrator 复杂度削减（P1-P4） | P1/P2/P3 完成（ISSUE-85/86 归档）；P4 待拍板 | 长期按需，逐块抽决策纯函数 |
 | ISSUE-69 provider 原生压缩移植 | 挂起（用户拍板不管） | 重开条件见 issues/ISSUE-69.md |
-| 去掉 subagent 模块 | 方案A施工中（ISSUE-87，批1工具面已派发；批2核心删除串行在后） | 见下节；conductor worker 用独立 fx 进程不依赖此模块，移除不影响派轮 |
-| subagent authority 预存单测失败 | 挂起（2026-12-31 拍板不急修） | 「a profile that sets tools decides them from fx's own, and one that sets none copies its parent」expected 2 found 1；基线 19707f08aa 即红，T-86 双跑归因非搬移引入；修时先核 profile 工具选择语义；若 subagent 移除先落地则此项随之消亡 |
+| 去掉 subagent 模块 | 已完成（ISSUE-87 归档，8a5e202688） | legacy 容忍保留；clone 委托保留（非 subagent 专用） |
 
 
 ## 去掉 subagent 模块（方案A已拍板，施工中 ISSUE-87）
