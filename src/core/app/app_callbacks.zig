@@ -2267,7 +2267,11 @@ test "agent deps use request-time model capability resolution when available" {
     try std.testing.expect(model_capabilities.reasoningEffortSupported(capabilities, types.ReasoningEffort.literal("future-tier")));
 }
 
-test "cooperative speed capability resolution uses active request settings and honors cancellation" {
+test "capability resolution delegates to the app's per-request resolver without warmup or pulses" {
+    // The fast/ultrafast wave removed the cooperative warmup, transport
+    // pulse, and pre-resolution cancellation. Resolution now delegates
+    // straight to the app, even with active turn settings or a pending
+    // cancellation on the worker.
     const App = struct {
         pub const host_profile = struct {
             pub const cooperative_agent = true;
@@ -2275,27 +2279,13 @@ test "cooperative speed capability resolution uses active request settings and h
         main_agent: struct {
             worker: worker_runtime.WorkerRuntime = .{},
         } = .{},
-        warmups: usize = 0,
-        pulses: usize = 0,
         resolutions: usize = 0,
         eligible: bool = true,
-        cancel_on_pulse: bool = false,
-        fail_pulse: bool = false,
-
-        pub fn ensureModelCache(self: *@This()) void {
-            self.warmups += 1;
-        }
-
-        pub fn cooperativeTransportPulse(self: *@This(), _: anytype) error{PulseFailed}!void {
-            self.pulses += 1;
-            if (self.cancel_on_pulse) self.agent().worker.requestCancel();
-            if (self.fail_pulse) return error.PulseFailed;
-        }
 
         pub fn resolveModelCapabilitiesForRequest(self: *@This(), _: anytype, _: []const u8) model_capabilities.ResolveError!model_capabilities.Capabilities {
             self.resolutions += 1;
             return .{
-                .supports_vision = self.eligible and self.warmups > 0,
+                .supports_vision = self.eligible,
             };
         }
 
@@ -2304,36 +2294,24 @@ test "cooperative speed capability resolution uses active request settings and h
         }
     };
     const Case = struct {
-        active: ?bool = null,
+        active: bool = false,
         eligible: bool = true,
         cancel_before: bool = false,
-        cancel_on_pulse: bool = false,
-        fail_pulse: bool = false,
-        warmups: usize = 0,
-        cancelled: bool = false,
     };
     for ([_]Case{
         .{},
-        .{ .active = true, .warmups = 1 },
-        .{ .active = true, .cancel_before = true, .cancelled = true },
-        .{ .active = true, .cancel_on_pulse = true, .warmups = 1, .cancelled = true },
-        .{ .active = true, .fail_pulse = true, .warmups = 1, .cancelled = true },
+        .{ .active = true },
+        .{ .active = true, .eligible = false },
+        .{ .active = true, .cancel_before = true },
     }) |case| {
-        var app: App = .{ .eligible = case.eligible, .cancel_on_pulse = case.cancel_on_pulse, .fail_pulse = case.fail_pulse };
+        var app: App = .{ .eligible = case.eligible };
         defer app.agent().worker.deinit(std.testing.allocator);
-        if (case.active != null) app.agent().worker.setActiveAgentTurnSettings(.{});
+        if (case.active) app.agent().worker.setActiveAgentTurnSettings(.{});
         if (case.cancel_before) app.agent().worker.requestCancel();
         const resolver = Bindings(App).modelCapabilityResolver((&app).agent());
-        if (case.cancelled) {
-            try std.testing.expectError(error.Cancelled, resolver.resolve(std.testing.allocator, "openai/test"));
-            try std.testing.expectEqual(@as(usize, 0), app.resolutions);
-        } else {
-            const capabilities = try resolver.resolve(std.testing.allocator, "openai/test");
-            try std.testing.expectEqual(@as(usize, 1), app.resolutions);
-            try std.testing.expectEqual(case.eligible and case.warmups > 0, capabilities.supports_vision);
-        }
-        try std.testing.expectEqual(case.warmups, app.warmups);
-        try std.testing.expectEqual(case.warmups, app.pulses);
+        const capabilities = try resolver.resolve(std.testing.allocator, "openai/test");
+        try std.testing.expectEqual(@as(usize, 1), app.resolutions);
+        try std.testing.expectEqual(case.eligible, capabilities.supports_vision);
     }
 }
 

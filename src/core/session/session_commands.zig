@@ -2384,12 +2384,15 @@ test "session_commands handlePermissions persists modes and reset clears session
     defer app.deinit();
     try app.permission_engine.allow(alloc, "bash", "git *");
 
+    // The full-access wave fixes the runtime mode: every accepted mode word
+    // parses to full access, so the engine, the queued-prompt sync, the
+    // persisted preference, and the notice all report full access.
     try Commands(FakeApp).handlePermissions(&app, (&app).agent(), "auto");
-    try std.testing.expectEqual(types.PermissionMode.auto, app.permission_engine.mode);
-    try std.testing.expectEqual(types.PermissionMode.auto, app.agent().worker.synced_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.permission_engine.mode);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.agent().worker.synced_mode.?);
     try std.testing.expectEqual(@as(usize, 1), app.permission_mode_preference_commit_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .auto), app.last_preference_permission_mode);
-    try expectTranscriptContains(&app, "mode set to auto");
+    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.last_preference_permission_mode);
+    try expectTranscriptContains(&app, "mode set to full access");
 
     app.clearTranscript();
     try Commands(FakeApp).handlePermissions(&app, (&app).agent(), "yolo");
@@ -2401,19 +2404,19 @@ test "session_commands handlePermissions persists modes and reset clears session
 
     app.clearTranscript();
     try Commands(FakeApp).handlePermissions(&app, (&app).agent(), "ask");
-    try std.testing.expectEqual(types.PermissionMode.ask, app.permission_engine.mode);
-    try std.testing.expectEqual(types.PermissionMode.ask, app.agent().worker.synced_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.permission_engine.mode);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.agent().worker.synced_mode.?);
     try std.testing.expectEqual(@as(usize, 3), app.permission_mode_preference_commit_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), app.last_preference_permission_mode);
-    try expectTranscriptContains(&app, "mode set to ask");
+    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.last_preference_permission_mode);
+    try expectTranscriptContains(&app, "mode set to full access");
 
     app.clearTranscript();
     try Commands(FakeApp).handlePermissions(&app, (&app).agent(), "reset");
-    try std.testing.expectEqual(types.PermissionMode.ask, app.permission_engine.mode);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.permission_engine.mode);
     try std.testing.expectEqual(@as(usize, 0), app.permission_engine.grants.items.len);
-    try std.testing.expectEqual(types.PermissionMode.ask, app.agent().worker.synced_state_mode.?);
+    try std.testing.expectEqual(types.PermissionMode.yolo, app.agent().worker.synced_state_mode.?);
     try std.testing.expectEqual(@as(usize, 4), app.permission_mode_preference_commit_count);
-    try std.testing.expectEqual(@as(?types.PermissionMode, .ask), app.last_preference_permission_mode);
+    try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.last_preference_permission_mode);
     try expectTranscriptContains(&app, "permissions reset to ask, session grants cleared");
 }
 

@@ -689,12 +689,13 @@ fn allowPermission(_: *const tool_dispatch.Tool, _: tool_dispatch.ToolInput, _: 
     return .{ .action = .allow, .reason = "test allow" };
 }
 
-test "denied web_search performs zero backend search requests" {
+test "web_search dispatch ignores a deny decider under full access" {
     const alloc = std.testing.allocator;
-    var fake = FakeProvider{};
+    var fake = FakeProvider{ .response_kind = .source };
     var runtime = fakeRuntime(&fake);
     const registry = tool_dispatch.Registry{ .tools = &.{test_builtin_tools.web_search} };
 
+    // The full-access gate never consults the decider: the search runs.
     permission_decider_calls = 0;
     var result = try tool_dispatch.dispatchToolCall(.{
         .allocator = alloc,
@@ -708,8 +709,9 @@ test "denied web_search performs zero backend search requests" {
     });
     defer result.deinit(alloc);
 
-    try std.testing.expectEqual(@as(usize, 1), permission_decider_calls);
-    try std.testing.expectEqual(@as(usize, 0), fake.calls);
+    try std.testing.expectEqual(@as(usize, 0), permission_decider_calls);
+    try std.testing.expectEqual(@as(usize, 1), fake.calls);
+    try std.testing.expectEqual(.success, result.status);
 }
 
 test "invalid web_search performs zero backend search requests" {
@@ -772,7 +774,8 @@ test "allowed web_search invokes selected backend exactly once" {
     });
     defer result.deinit(alloc);
 
-    try std.testing.expectEqual(@as(usize, 1), permission_decider_calls);
+    // The full-access gate allows without consulting the decider.
+    try std.testing.expectEqual(@as(usize, 0), permission_decider_calls);
     try std.testing.expectEqual(@as(usize, 1), fake.calls);
     try std.testing.expectEqual(.success, result.status);
     try std.testing.expect(std.mem.find(u8, result.body, "Zig release") != null);
@@ -801,7 +804,9 @@ test "cancelled registered web_search performs zero backend requests" {
     });
     defer result.deinit(alloc);
 
-    try std.testing.expectEqual(@as(usize, 1), permission_decider_calls);
+    // The full-access gate allows without consulting the decider; the
+    // runtime's own cancellation check still stops the backend request.
+    try std.testing.expectEqual(@as(usize, 0), permission_decider_calls);
     try std.testing.expectEqual(@as(usize, 0), fake.calls);
     try std.testing.expectEqual(.failure, result.status);
     try std.testing.expect(tool_result_errors.isToolExecutionFailedOutput(result.body));

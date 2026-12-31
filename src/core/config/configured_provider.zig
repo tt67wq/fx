@@ -598,7 +598,6 @@ test "configured provider invalid schemas fail explicitly" {
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_tool_use\":1}}}}", .err = error.InvalidModelMetadata },
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_vision\":null}}}}", .err = error.InvalidModelMetadata },
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_search\":true}}}}", .err = error.UnknownField },
-        .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_fast_mode\":1}}}}", .err = error.InvalidModelMetadata },
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_explicit_caching\":null}}}}", .err = error.InvalidModelMetadata },
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"supports_implicit_caching\":\"yes\"}}}}", .err = error.InvalidModelMetadata },
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"reasoning_efforts\":\"low\"}}}}", .err = error.InvalidModelMetadata },
@@ -607,6 +606,20 @@ test "configured provider invalid schemas fail explicitly" {
         .{ .json = "{\"local\":{" ++ test_required_fields ++ ",\"model_metadata\":{\"m\":{\"reasoning_efforts\":[\"this-effort-name-is-deliberately-longer-than-the-supported-wire-boundary-of-sixty-four-bytes\"]}}}}", .err = error.InvalidModelMetadata },
     };
     for (cases) |case| try std.testing.expectError(case.err.?, Registry.parse_json(std.testing.allocator, case.json));
+}
+
+test "configured provider keeps loading a legacy supports_fast_mode declaration and ignores it" {
+    const alloc = std.testing.allocator;
+    // The fast wave retired the key: old files keep loading, whatever value
+    // the declaration holds, and the parsed metadata carries no speed tier.
+    for ([_][]const u8{ "1", "true", "\"yes\"", "null" }) |value| {
+        const json = try alloc.print("{{\"local\":{{{s},\"model_metadata\":{{\"m\":{{\"supports_fast_mode\":{s},\"context_window\":8192}}}}}}}}", .{ test_required_fields, value });
+        defer alloc.free(json);
+        var registry = try Registry.parse_json(alloc, json);
+        defer registry.deinit(alloc);
+        const metadata = registry.get("local").?.model("m").?;
+        try std.testing.expectEqual(@as(?u32, 8192), metadata.context_window);
+    }
 }
 
 test "configured provider reasoning efforts accept the official object map form" {
