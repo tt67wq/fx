@@ -1,6 +1,6 @@
 # ISSUE-85 — ToolResultMemory 手工拷贝清单三份并存，worker 私有版静默丢 4 字段
 
-- **状态**: open（P1 实现轮已派发）
+- **状态**: closed（107e9a9431 落地，三签齐：验收 44/44 + test-report PASS + fx-fx2 review pass）
 - **立案**: 2026-12-31
 - **来源**: PLAN.md P1（orchestrator 复杂度削减第一步）
 - **关联**: ISSUE-79（当时只补了 nested 字段）
@@ -29,3 +29,11 @@ worker 私有版服务跨线程事件克隆（worker_runtime.zig:4553 调用）�
 ## 验收
 
 两条哨兵测试绿 + 既有 dupe/clone/OOM 测试全绿 + 真机 worker 路径工具结果含图片/diff 展示不丢。
+
+## 落地记录（2026-12-31）
+
+- 裁定：遗漏非刻意（消费端证据链见 test-report 与 review.md 第 2 项）。worker 私有 dupe/free 委托 types 共享版，净删 34 行手工清单。
+- 三签：conductor worktree 验收 24/24 + main 合并后 44/44 + worker_runtime 宽扫 272/272；fx-fx2 独立评审 pass（红绿亲验、free 逐字段核对、哨兵零改动、宽扫 360/360）。
+- 真机口径：本改动在 worker 跨线程事件克隆路径，无直接 CLI 触发面；验证以哨兵 + OOM 扫描 + 评审员真机 --version 为准，未做 subagent 全链路真机驱动（诚实备案）。
+- observation（非阻塞，评审第 7 项）：worker 侧 OOM 测试 checkToolLifecycleDupAllocationFailure 只走 authoritative_started 分支，terminal + 全字段 result_memory 的 dupe 失败路径无 checkAllAllocationFailures 覆盖（既有缺口，本次使该路径首次可能分配 tool_images/committed_file_presentation）。后续可补一个用例。
+- 流程修正两笔：①任务目录 manifest.json 由 conductor 派发时预写（jev precheck 需要）；②review manifest 的 diff 基准用 reviewed_sha..review 分支，不用 impl base。

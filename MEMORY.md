@@ -66,3 +66,4 @@
 - [2026-12-27] 测试环境: conductor 的 run_command PATH 无 asdf shims，E2E 里裸 python3 的 shell 测试会撞 asdf「No version is set」exit 126 — 跑 E2E 需 PATH 前置 ~/.asdf/shims 且 ASDF_PYTHON_VERSION=3.15.0（setsid/daemon 系列假失败实证）
 - [2026-12-28] FX_HOME 语义：它直接命名 fx 数据目录（settings.json 放 $FX_HOME/settings.json），不是 HOME 替身；worker 隔离配置写成 $FX_HOME/.fx/settings.json 会掉 onboarding 登录屏（T-78 首次 spawn 实证）
 - [2026-12-31] PLAN.md 是所有待施工功能的唯一台账（用户指定）：新计划追加进去、每项标状态（待拍板/已拍板待施工/施工中/挂起），完工移出正文；旧 plan.md(T-23b)/PLAN-orchestrator.md 已并入。回复默认纯文本，用户要 HTML 才生成。
+- [2026-12-31] conductor 契约模板: 任务目录 manifest.json 派发时由 conductor 预写（jev precheck 硬需要）；review manifest 的 diff 基准 = reviewed_sha..review 分支（用 impl base 必然误报越界，T-85 实证）

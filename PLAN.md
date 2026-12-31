@@ -7,7 +7,7 @@
 
 | 项 | 状态 | 优先级 |
 |---|---|---|
-| orchestrator 复杂度削减（P1-P4） | P1 施工中（ISSUE-85，T-85 轮）；P2-P4 待拍板 | P1 已派发 fx-fx1 |
+| orchestrator 复杂度削减（P1-P4） | P1 已完成（ISSUE-85 归档）；P2-P4 待拍板 | P2+P3 同轮 conductor 是下一步 |
 | ISSUE-69 provider 原生压缩移植 | 挂起（用户拍板不管） | 重开条件见 issues/ISSUE-69.md |
 
 ## orchestrator 复杂度削减（待拍板，2026-12-30 立案，未核实项已核完）
@@ -15,7 +15,7 @@
 对象: `src/core/agent/runtime/orchestrator.zig`（13,234 行 / 284 函数 / 85 import，全仓最高）。
 病灶: `processQueuedPromptLoop`（:7627，5,356 行 / 481 分支，占全文件 40%）。周边 30 个卫星文件拆的都是零件，主干七种职责（恢复/压缩/请求/收流/nudge/工具批/steering）没拆。难点在交叉场景，不在单条职责。
 
-### P1 消灭手工拷贝点（施工中：ISSUE-85，红基线 390517f3ce，worker fx-fx1）
+### P1 消灭手工拷贝点（已完成：ISSUE-85 归档，107e9a9431，三签齐）
 
 同名字段清单现存 3 份（2026-12-30 核实）:
 - `types.dupeToolResultMemory`（types.zig:1537）: 全字段 15/15，3 个生产调用点（orchestrator:3876 / parallel_execution:387 / tool_batch:207）。
