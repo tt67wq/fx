@@ -1960,20 +1960,9 @@ const App = struct {
         permission_mode: types.PermissionMode,
         permission_rules: types.PermissionRuleSet,
     ) !tool_projection.EffectiveToolProjection {
-        const subagent_available = agent.session_persistence.subagent_host != null;
-        // Listed fresh for each turn, so a profile saved during the session shows.
-        var profile_arena = std.heap.ArenaAllocator.init(alloc);
-        defer profile_arena.deinit();
-        const subagent_profiles: []const profiles.Entry = if (subagent_available) listed: {
-            const workspace_root = io_mod.realpathAlloc(profile_arena.allocator(), ".") catch null;
-            const roots = try profiles.Roots.init(profile_arena.allocator(), io_mod.homeDir(), workspace_root);
-            break :listed try profiles.list(profile_arena.allocator(), roots);
-        } else &.{};
         return tool_projection.buildModelToolProjectionForSet(alloc, self.toolAdvertisementSet(agent), .{
             .permission_mode = permission_mode,
             .permission_rules = permission_rules,
-            .subagent_available = subagent_available,
-            .subagent_profiles = subagent_profiles,
         });
     }
 

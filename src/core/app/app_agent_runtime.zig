@@ -1544,7 +1544,6 @@ const test_tools = [_]tool_dispatch.Tool{
     test_builtin_tools.grep_files,
     test_builtin_tools.skill,
     test_builtin_tools.install_skill,
-    test_builtin_tools.subagent,
 };
 const test_tool_registry = tool_dispatch.Registry{ .tools = test_tools[0..] };
 const custom_label_tool = tool_dispatch.Tool{
@@ -2448,6 +2447,15 @@ test "subagent labels show named request and reply" {
 
     var app = try FakeApp.init(alloc);
     defer app.deinit();
+
+    // The builtin subagent spec is gone (ISSUE-87); label formatting still
+    // resolves a registered spec, so this test registers its own.
+    var subagent_tool = test_builtin_tools.skill;
+    subagent_tool.name = "subagent";
+    subagent_tool.executor_kind = .subagent;
+    subagent_tool.activity_kind = .subagent;
+    const label_tools = [_]tool_dispatch.Tool{subagent_tool};
+    app.tool_registry = .{ .tools = &label_tools };
 
     const subagent_call: ToolCall = .{
         .id = "subagent",
