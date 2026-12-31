@@ -276,12 +276,13 @@ test("fx ask saves to v2, resumes by id and by last, and never writes v1", async
     expect(first.output).toBe("V2_FIRST_ANSWER");
     const id: string = first.session_id;
     expect(id.length).toBeGreaterThan(0);
-    // The first turn saves the runtime context it captured right after its
-    // user message (D94).
+    // The first turn saves the sent-rules record and the runtime context it
+    // captured right after its user message (D94, ISSUE-68).
     expect(shape(logLines(fixture.home, id))).toEqual([
       "session_created",
       "turn_started",
       "item:user",
+      "item:sent_rules",
       "item:runtime_context",
       "item:assistant",
       "item:turn_end",
@@ -1063,7 +1064,10 @@ test.skipIf(!tmuxAvailable())("the interactive app resumes a session with a shel
     fakeGatewayFinalText("APP_AFTER_SHELL_RESUME"),
   ]);
   try {
-    const first = await startApp(fixture, gateway, []);
+    // The default profile is codemode-only; this direct-shell scenario
+    // launches the main profile on both sides so the call runs and the
+    // resumed row keeps its command label.
+    const first = await startApp(fixture, gateway, ["--profile", "main"]);
     await first.session.sendText("Run the shell command.");
     await scrollbackContains(first.session, "APP_SHELL_DONE");
     await first.session.waitForComposer(TIMEOUT);
@@ -1072,7 +1076,7 @@ test.skipIf(!tmuxAvailable())("the interactive app resumes a session with a shel
 
     // Drawing the saved shell row reads its command replay from the side
     // folder while the history is being visited.
-    const resumed = await startApp(fixture, gateway, ["-c"]);
+    const resumed = await startApp(fixture, gateway, ["--profile", "main", "-c"]);
     const shown = await scrollbackContains(resumed.session, "APP_SHELL_DONE");
     expect(shown).toContain("printf 'APP_SHELL_OUTPUT_4417");
     await resumed.session.sendText("Continue after the shell turn.");
@@ -2379,7 +2383,9 @@ test.skipIf(!tmuxAvailable())("a hosted terminal ends with an app crash, and the
     }
   };
   try {
-    const app = await startApp(fixture, gateway, [], true, appEnv);
+    // The hosted terminal is a direct shell call: launch the main profile
+    // instead of the codemode-only default, on both sides of the crash.
+    const app = await startApp(fixture, gateway, ["--profile", "main"], true, appEnv);
     await app.session.sendText("Start a terminal.");
     await app.session.waitForText("TTY_STARTED", TIMEOUT);
     expect(shellId).toMatch(/^shell-[A-Za-z0-9_-]{22}$/);
@@ -2395,7 +2401,7 @@ test.skipIf(!tmuxAvailable())("a hosted terminal ends with an app crash, and the
     while (alive(shellPid) && Date.now() < deadline) await Bun.sleep(10);
     expect(alive(shellPid)).toBe(false);
 
-    const resumed = await startApp(fixture, gateway, ["--resume", id], true, appEnv);
+    const resumed = await startApp(fixture, gateway, ["--profile", "main", "--resume", id], true, appEnv);
     await resumed.session.sendText("Talk to the terminal, then stop it.");
     await resumed.session.waitForText("TTY_ENDED_REPORTED", TIMEOUT);
     // Neither interact nor stop reattaches; both report why it is gone.
@@ -2457,7 +2463,9 @@ test.skipIf(!tmuxAvailable())("an app killed while a tool runs answers that call
   const { gateway, slow } = twoToolGateway("APP", "Run two app tools.", ["After the app tool kill.", "AFTER_APP_TOOL_KILL"]);
   const appEnv = { FX_PERMISSION_MODE: "full-access" };
   try {
-    const app = await startApp(fixture, gateway, [], true, appEnv);
+    // The direct-shell kill scenario launches the main profile; the
+    // codemode-only default does not advertise shell.
+    const app = await startApp(fixture, gateway, ["--profile", "main"], true, appEnv);
     await app.session.sendText("Run two app tools.");
     await slow;
     const id = onlySessionId(fixture.home);
@@ -2466,7 +2474,7 @@ test.skipIf(!tmuxAvailable())("an app killed while a tool runs answers that call
     Bun.spawnSync(["kill", "-9", String(app.session.processPid())]);
     await app.session.kill();
 
-    const resumed = await startApp(fixture, gateway, ["--resume", id], true, appEnv);
+    const resumed = await startApp(fixture, gateway, ["--profile", "main", "--resume", id], true, appEnv);
     // The resumed transcript shows the text fx showed before the kill.
     expect(await scrollbackContains(resumed.session, "APP_RUNNING_PLAN")).toContain("APP_RUNNING_PLAN");
     // The app sends the interrupted turn again on its own, with the running
@@ -2594,7 +2602,9 @@ async function makeGridBase(exit: GridExit, by: "ask" | "app") {
       run.child.kill(exit === "cancelled" ? "SIGINT" : "SIGKILL");
       await run.exited;
     } else {
-      const app = await startApp(fixture, gateway, ["--resume", id], true, { FX_PERMISSION_MODE: "full-access" });
+      // The grid's crashed-mid-tool exit runs direct shell calls, so the
+      // app base launches the main profile, not the codemode-only default.
+      const app = await startApp(fixture, gateway, ["--profile", "main", "--resume", id], true, { FX_PERMISSION_MODE: "full-access" });
       try {
         // Typed while the resumed history still draws, a prompt's turn can
         // go undrawn (F33), so wait for the screen to settle.
@@ -2715,7 +2725,9 @@ async function gridEnter(entry: GridEntry, c: GridCase, gateway: any, token: str
       return { entered: result.code === 0 && json?.output === answer, said: `${json?.error ?? ""} ${result.stderr}` };
     }
     case "app": {
-      const args = entry === "app-id" ? `--resume ${c.id}` : entry === "app-last" ? "-c" : "";
+      // App entries keep the main profile the bases ran in, so a
+      // crashed-mid-tool turn's shell calls stay executable on resume.
+      const args = `--profile main ${entry === "app-id" ? `--resume ${c.id}` : entry === "app-last" ? "-c" : ""}`.trim();
       const stderrPath = join(c.harness, `stderr-${token}.log`);
       writeFileSync(stderrPath, "");
       let cmd = `${FX_BIN} ${args}`;
