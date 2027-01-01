@@ -1021,7 +1021,8 @@ test "buildHintLine uses a monochrome lightning marker for fast mode" {
     );
     defer std.testing.allocator.free(expected);
     try std.testing.expectEqualStrings(expected, line);
-    try std.testing.expectEqual(@as(usize, 25), display_width.visibleWidthIgnoringAnsi(line));
+    // "full access" is 8 cells wider than the retired "ask" label.
+    try std.testing.expectEqual(@as(usize, 33), display_width.visibleWidthIgnoringAnsi(line));
 }
 
 test "buildHintLine shows effort when active" {
