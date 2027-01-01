@@ -30,7 +30,6 @@ const ToolCallValidationResult = tool_contracts.ToolCallValidationResult;
 const ToolExecutionRequest = tool_contracts.ToolExecutionRequest;
 const ToolExecutionResult = tool_contracts.ToolExecutionResult;
 const TransportPublicationOutcome = tool_contracts.TransportPublicationOutcome;
-pub const LiveToolAuthority = tool_contracts.LiveToolAuthority;
 
 /// The turn so far: the user's message and every piece completed since.
 /// Borrowed only for the call; a sink copies or serializes what it keeps.
@@ -71,50 +70,6 @@ pub const ContextCompactionCommitEffect = struct {
         active_prefix: ?types.AssistantHistoryTurn,
         retained_from: ?types.ContextHistoryCut,
     ) anyerror!void,
-};
-
-pub const LiveToolAuthorityDecision = enum {
-    allow,
-    ask,
-    deny,
-    unavailable,
-};
-
-pub const ResolvedLiveToolAuthority = struct {
-    authority: LiveToolAuthority,
-    decision: LiveToolAuthorityDecision,
-};
-
-/// Child-only provider. Any returned slices borrow `alloc`, whose action arena
-/// remains alive through permission admission and tool execution.
-pub const LiveToolAuthorityProvider = struct {
-    context: *anyopaque,
-    resolve_fn: *const fn (
-        *anyopaque,
-        Allocator,
-        ToolCall,
-        []const u8,
-        []const u8,
-        tool_dispatch.PermissionTargetKind,
-    ) anyerror!ResolvedLiveToolAuthority,
-
-    pub fn resolve(
-        self: LiveToolAuthorityProvider,
-        alloc: Allocator,
-        call: ToolCall,
-        workspace_root: []const u8,
-        target: []const u8,
-        target_kind: tool_dispatch.PermissionTargetKind,
-    ) !ResolvedLiveToolAuthority {
-        return self.resolve_fn(
-            self.context,
-            alloc,
-            call,
-            workspace_root,
-            target,
-            target_kind,
-        );
-    }
 };
 
 pub const ToolActivityPhase = enum { started, succeeded, failed, denied };
@@ -188,7 +143,6 @@ pub const AgentRuntimeDeps = struct {
     tool_registry: tool_dispatch.Registry = .{},
     context_registry: ?context_contract.Registry = null,
     context_enabled: bool = false,
-    live_tool_authority: ?LiveToolAuthorityProvider = null,
     /// Samples host-owned root permission mode at an action boundary.
     snapshot_root_permission_mode: ?*const fn (ctx: *anyopaque) PermissionMode = null,
     tool_activity_recorder: ?ToolActivityRecorder = null,
@@ -207,9 +161,9 @@ pub const AgentRuntimeDeps = struct {
     validate_tool_call: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall) anyerror!ToolCallValidationResult = null,
     prepare_skill_call: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, locations: ?*const skill_contract.Locations) anyerror!skill_contract.CallPreparation = null,
     check_tool_availability: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall) anyerror!?[]const u8 = null,
-    request_tool_permission: *const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?LiveToolAuthority, revalidation: ?tool_contracts.LivePermissionRevalidation, advertised_dynamic_tool_names: []const []const u8) anyerror!command_admission.PermissionOutcome,
+    request_tool_permission: *const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, advertised_dynamic_tool_names: []const []const u8) anyerror!command_admission.PermissionOutcome,
     /// Admission consumes `prepared`; callers must not retry the same value through the raw callback.
-    request_prepared_file_mutation_permission: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, live_authority: ?LiveToolAuthority, advertised_dynamic_tool_names: []const []const u8) anyerror!command_admission.PermissionOutcome = null,
+    request_prepared_file_mutation_permission: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, prepared: *tool_admission.PreparedFileMutationCall, review_turn: types.ReviewTurnContext, permission_mode: PermissionMode, local_grants: []const PermissionGrant, advertised_dynamic_tool_names: []const []const u8) anyerror!command_admission.PermissionOutcome = null,
     resolve_tool_action_display_target: ?*const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall) anyerror!?[]const u8 = null,
     describe_tool_action: *const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, display_target: ?[]const u8, advertised_dynamic_tool_names: []const []const u8) anyerror![]const u8,
     describe_tool_action_completed: *const fn (ctx: *anyopaque, arena: Allocator, call: ToolCall, display_target: ?[]const u8, advertised_dynamic_tool_names: []const []const u8) anyerror![]const u8,

@@ -2391,70 +2391,11 @@ test "terminal request normalization cleans every partial allocation failure" {
     );
 }
 
-const LiveToolAuthorityResolution = union(enum) {
-    resolved: runtime_deps.ResolvedLiveToolAuthority,
-    tool_failure: []const u8,
-};
-
-fn resolveLiveToolAuthority(
-    deps: *const AgentRuntimeDeps,
-    arena: Allocator,
-    call: ToolCall,
-    workspace_root: []const u8,
-    advertised_dynamic_tool_names: []const []const u8,
-    target_override: ?[]const u8,
-) !LiveToolAuthorityResolution {
-    const provider = deps.live_tool_authority orelse unreachable;
-    const target = target_override orelse
-        deps.permission_target_for_call(
-            deps.ctx,
-            arena,
-            call,
-            advertised_dynamic_tool_names,
-        ) catch |err| {
-        const failure = (try tooling_tool_admission.permissionTargetResolutionFailureMessage(arena, call, err)) orelse return err;
-        debug_trace.logf("permission", "event=live_authority_target_failure call_id={s} tool_name={s} err={s}", .{ call.id, call.name, @errorName(err) });
-        return .{ .tool_failure = failure };
-    };
-    const command_call = try tooling_tool_admission.callUsesCommandAuthority(
-        deps.tool_registry,
-        arena,
-        call,
-    );
-    const target_kind = if (command_call)
-        tool_dispatch.PermissionTargetKind.command_cwd
-    else if (deps.tool_registry.lookup(call.name)) |tool|
-        tool.permission_target_kind
-    else
-        .none;
-    return .{ .resolved = try provider.resolve(
-        arena,
-        call,
-        workspace_root,
-        target,
-        target_kind,
-    ) };
-}
-
-fn liveAuthorityRejectsExecution(
-    resolved: runtime_deps.ResolvedLiveToolAuthority,
-) bool {
-    return resolved.decision == .deny or
-        resolved.decision == .unavailable;
-}
-
-fn liveAuthorityUnavailable(
-    resolved: runtime_deps.ResolvedLiveToolAuthority,
-) bool {
-    return resolved.decision == .unavailable;
-}
-
 fn permissionModeForAction(
     captured: types.PermissionMode,
     root_live: ?types.PermissionMode,
-    child_live: ?types.PermissionMode,
 ) types.PermissionMode {
-    return child_live orelse root_live orelse captured;
+    return root_live orelse captured;
 }
 
 fn snapshotRootPermissionMode(deps: *const AgentRuntimeDeps) ?types.PermissionMode {
@@ -2462,34 +2403,22 @@ fn snapshotRootPermissionMode(deps: *const AgentRuntimeDeps) ?types.PermissionMo
     return snapshot(deps.ctx);
 }
 
-test "permission mode for action prefers child then live root then captured fallback" {
+test "permission mode for action prefers live root then captured fallback" {
     const cases = [_]struct {
         captured: types.PermissionMode,
         root_live: ?types.PermissionMode,
-        child_live: ?types.PermissionMode,
         expected: types.PermissionMode,
     }{
-        .{ .captured = .ask, .root_live = null, .child_live = null, .expected = .ask },
-        .{ .captured = .ask, .root_live = .auto, .child_live = null, .expected = .auto },
-        .{ .captured = .auto, .root_live = .ask, .child_live = null, .expected = .ask },
-        .{ .captured = .ask, .root_live = .auto, .child_live = .yolo, .expected = .yolo },
+        .{ .captured = .ask, .root_live = null, .expected = .ask },
+        .{ .captured = .ask, .root_live = .auto, .expected = .auto },
+        .{ .captured = .auto, .root_live = .ask, .expected = .ask },
     };
     for (cases) |case| {
         try std.testing.expectEqual(
             case.expected,
-            permissionModeForAction(case.captured, case.root_live, case.child_live),
+            permissionModeForAction(case.captured, case.root_live),
         );
     }
-}
-
-fn rejectPermissionForLiveAuthority(
-    outcome: *command_admission.PermissionOutcome,
-) void {
-    outcome.decision = .policy_denied;
-    outcome.denial_reason = .policy_denied;
-    outcome.execution_authority = null;
-    outcome.feedback = null;
-    outcome.human_approval = .none;
 }
 
 const PreparationClassifierContext = struct {
@@ -10661,12 +10590,10 @@ fn executeCallPreparation(
     const root_action_permission_mode = permissionModeForAction(
         job.permission_mode,
         call_state.root_live_permission_mode,
-        null,
     );
 
     const parallel_group = if (step_state.successful_vision_mode != .required and
-        !batch.context_delta and
-        deps.live_tool_authority == null)
+        !batch.context_delta)
         runtime_parallel_execution.leadingParallelGroup(
             deps.tool_registry,
             batch.effective_tool_calls[tool_call_index..],
@@ -10881,7 +10808,7 @@ fn executeCallPreparation(
             const maybe_parallel_permission: ?command_admission.PermissionOutcome = if (parallel_preserved_review_hold) |outcome|
                 outcome
             else
-                runtime_tool_admission.requestToolPermissionTraced(deps, arena, parallel_call, parallel_review_context, root_action_permission_mode, turn_state.local_grants.items, null, null, step_state.advertised_dynamic_tool_names, config.workspace_root, step_state.step_ctx) catch |err| blk: {
+                runtime_tool_admission.requestToolPermissionTraced(deps, arena, parallel_call, parallel_review_context, root_action_permission_mode, turn_state.local_grants.items, step_state.advertised_dynamic_tool_names, config.workspace_root, step_state.step_ctx) catch |err| blk: {
                     if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
                     break :blk null;
                 };
@@ -11606,125 +11533,6 @@ fn executeCallPreparation(
     return .proceed;
 }
 
-/// Revalidates a granted permission against a refreshed live tool authority
-/// (T-86: the revalidation while-loop moved verbatim from executeCallAction).
-/// permission_result, live_authority, and status_started update through pointers;
-/// a cancelled revalidation ends the turn exactly as before.
-fn revalidateLiveAuthorityPermission(
-    deps: *const AgentRuntimeDeps,
-    config: Config,
-    job: QueuedPrompt,
-    finalization: *TurnFinalizationGuard,
-    arena: Allocator,
-    turn_id: u64,
-    stop_state: *CommonStopState,
-    turn_state: *PromptTurnState,
-    step_state: *StepState,
-    call_state: *CallState,
-    permission_result_ptr: *command_admission.PermissionOutcome,
-    live_authority_ptr: *?runtime_deps.ResolvedLiveToolAuthority,
-    status_started_ptr: *bool,
-    live_authority_target: ?[]const u8,
-    call_allocator: Allocator,
-    execution_call: ToolCall,
-    review_context: types.ReviewTurnContext,
-    permission_authority_generation: u64,
-    is_file_mutation: bool,
-    defer_auto_command_lifecycle: bool,
-) !CallOutcome {
-    var validated_permission_generation = permission_authority_generation;
-    var exact_human_approval = permission_result_ptr.human_approval;
-    while (permission_result_ptr.tool_failure == null and
-        !permission_result_ptr.decision.isDenied() and
-        deps.live_tool_authority != null)
-    {
-        const refreshed = switch (try resolveLiveToolAuthority(
-            deps,
-            arena,
-            call_state.tool_call,
-            config.workspace_root,
-            step_state.advertised_dynamic_tool_names,
-            live_authority_target,
-        )) {
-            .resolved => |value| value,
-            .tool_failure => |failure| {
-                permission_result_ptr.* = .{ .tool_failure = failure };
-                break;
-            },
-        };
-        live_authority_ptr.* = refreshed;
-        if (refreshed.authority.generation == validated_permission_generation) {
-            if (liveAuthorityUnavailable(refreshed)) {
-                debug_trace.eventf(
-                    "subagent",
-                    "live_authority_rejected",
-                    step_state.step_ctx,
-                    "call_id={s} tool_name={s} generation={d} outcome=unavailable",
-                    .{ call_state.tool_call.id, call_state.tool_call.name, refreshed.authority.generation },
-                );
-                rejectPermissionForLiveAuthority(permission_result_ptr);
-            }
-            break;
-        }
-
-        validated_permission_generation = refreshed.authority.generation;
-        const prepared_authority = permission_result_ptr.execution_authority orelse
-            return error.MissingToolExecutionAuthority;
-        const maybe_revalidated: ?command_admission.PermissionOutcome = runtime_tool_admission.requestToolPermissionTraced(
-            deps,
-            call_allocator,
-            execution_call,
-            review_context,
-            refreshed.authority.permission_mode,
-            refreshed.authority.grants,
-            refreshed.authority,
-            .{ .action = .{
-                .authority = prepared_authority,
-                .human_approval = exact_human_approval,
-            } },
-            step_state.advertised_dynamic_tool_names,
-            config.workspace_root,
-            step_state.step_ctx,
-        ) catch |err| blk: {
-            if (err != error.Cancelled or !config.cancel_flag.load(.seq_cst)) return err;
-            break :blk null;
-        };
-        if (maybe_revalidated == null or config.cancel_flag.load(.seq_cst)) {
-            runtime_telemetry.traceCancelObserved(step_state.step_ctx, true);
-            if (!status_started_ptr.* and (is_file_mutation or defer_auto_command_lifecycle)) {
-                status_started_ptr.* = try runtime_tool_presentation.startToolVisibleLifecycle(
-                    deps,
-                    call_allocator,
-                    turn_id,
-                    null,
-                    execution_call,
-                    call_state.tool_display_target,
-                    step_state.advertised_dynamic_tool_names,
-                );
-            }
-            try runtime_tool_presentation.finishDeniedToolStatus(
-                deps,
-                call_allocator,
-                turn_id,
-                execution_call,
-                status_started_ptr.*,
-                call_state.tool_display_target,
-                "Cancelled",
-                step_state.advertised_dynamic_tool_names,
-            );
-            try runtime_tool_batch.drainPendingUserSuffix(arena, &step_state.step_batch, &turn_state.within_turn_suffix);
-            try runtime_interruption.persistInterruptedTurnOnce(deps, finalization, job, step_state.partial_assistant, call_state.tool_call, turn_state.completed_tool_names.items, &turn_state.interrupted_persisted, step_state.step_ctx, turn_state.within_turn_suffix.items, stop_state.retained_candidate, &stop_state.terminal_materializing);
-            turn_state.finish_trace.finish("interrupted");
-            return .finish_turn;
-        }
-        permission_result_ptr.* = maybe_revalidated.?;
-        if (exact_human_approval != .once) {
-            exact_human_approval = permission_result_ptr.human_approval;
-        }
-    }
-    return .proceed;
-}
-
 /// One tool call's execution: skill/file preparation, permission, execution,
 /// and result assembly (T-86: moved verbatim from processQueuedPromptLoop's
 /// per-call loop). Per-call defers stay inside this function.
@@ -11890,79 +11698,11 @@ fn executeCallAction(
         prepared.externalActionIdentity()
     else
         null;
-    const live_authority_target = if (prepared_file_mutation) |prepared|
-        try arena.dupe(u8, prepared.targetPath())
-    else
-        null;
-    var live_target_failure: ?[]const u8 = null;
-    var live_authority = if (deps.live_tool_authority != null) live: {
-        const resolved = switch (try resolveLiveToolAuthority(
-            deps,
-            arena,
-            call_state.tool_call,
-            config.workspace_root,
-            step_state.advertised_dynamic_tool_names,
-            live_authority_target,
-        )) {
-            .resolved => |value| value,
-            .tool_failure => |failure| {
-                live_target_failure = failure;
-                break :live null;
-            },
-        };
-        if (liveAuthorityRejectsExecution(resolved)) {
-            const outcome: []const u8 = if (resolved.decision == .deny)
-                "denied"
-            else
-                "unavailable";
-            debug_trace.eventf(
-                "subagent",
-                "live_authority_rejected",
-                step_state.step_ctx,
-                "call_id={s} tool_name={s} generation={d} outcome={s}",
-                .{ call_state.tool_call.id, call_state.tool_call.name, resolved.authority.generation, outcome },
-            );
-            if (deps.tool_activity_recorder) |recorder| {
-                recorder.record(call_state.tool_call.id, call_state.tool_call.name, .denied) catch |err| {
-                    debug_trace.eventf(
-                        "subagent",
-                        "tool_activity_projection_lag",
-                        step_state.step_ctx,
-                        "call_id={s} tool_name={s} phase=denied outcome={s}",
-                        .{ call_state.tool_call.id, call_state.tool_call.name, @errorName(err) },
-                    );
-                };
-            }
-            try appendNotExecutedToolResult(
-                deps,
-                &step_state.stream_ctx.provisional_statuses,
-                step_state.stream_ctx.alloc,
-                arena,
-                turn_id,
-                call_state.tool_call,
-                step_state.advertised_dynamic_tool_names,
-                step_state.step_ctx,
-                &turn_state.within_turn_suffix,
-                &turn_state.completed_tool_names,
-                &step_state.step_batch,
-                if (resolved.decision == .deny)
-                    "live_authority_denied"
-                else
-                    "live_authority_unavailable",
-            );
-            return .next_call;
-        }
-        break :live resolved;
-    } else null;
     const action_permission_mode = permissionModeForAction(
         job.permission_mode,
         call_state.root_live_permission_mode,
-        if (live_authority) |resolved| resolved.authority.permission_mode else null,
     );
-    const action_grants: []const PermissionGrant = if (live_authority) |resolved|
-        resolved.authority.grants
-    else
-        turn_state.local_grants.items;
+    const action_grants: []const PermissionGrant = turn_state.local_grants.items;
     var status_started = false;
     const defer_auto_command_lifecycle = try runtime_tool_admission.deferCapturedCommandLifecycleForAutoPermissionNotice(
         deps.tool_registry,
@@ -12008,10 +11748,6 @@ fn executeCallAction(
         turn_state.within_turn_suffix.items,
         step_state.step_batch.pending_user_suffix.items,
     );
-    const permission_authority_generation = if (live_authority) |resolved|
-        resolved.authority.generation
-    else
-        0;
     const preserved_denial = if (external_file_action_identity) |identity|
         turn_state.turn_file_mutation_denials.preservedOutcome(identity)
     else
@@ -12031,9 +11767,7 @@ fn executeCallAction(
             .{ call_state.tool_call.id, call_state.tool_call.name },
         );
     }
-    const maybe_permission: ?command_admission.PermissionOutcome = if (live_target_failure) |failure|
-        .{ .tool_failure = failure }
-    else if (effective_preserved_denial) |outcome|
+    const maybe_permission: ?command_admission.PermissionOutcome = if (effective_preserved_denial) |outcome|
         outcome
     else
         (if (prepared_file_mutation) |*prepared|
@@ -12045,7 +11779,6 @@ fn executeCallAction(
                 review_context,
                 action_permission_mode,
                 action_grants,
-                if (live_authority) |resolved| resolved.authority else null,
                 step_state.advertised_dynamic_tool_names,
                 config.workspace_root,
                 step_state.step_ctx,
@@ -12058,8 +11791,6 @@ fn executeCallAction(
                 review_context,
                 action_permission_mode,
                 action_grants,
-                if (live_authority) |resolved| resolved.authority else null,
-                null,
                 step_state.advertised_dynamic_tool_names,
                 config.workspace_root,
                 step_state.step_ctx,
@@ -12106,33 +11837,7 @@ fn executeCallAction(
         turn_state.finish_trace.finish("interrupted");
         return .finish_turn;
     }
-    var permission_result = maybe_permission.?;
-    switch (try revalidateLiveAuthorityPermission(
-        deps,
-        config,
-        job,
-        finalization,
-        arena,
-        turn_id,
-        stop_state,
-        turn_state,
-        step_state,
-        call_state,
-        &permission_result,
-        &live_authority,
-        &status_started,
-        live_authority_target,
-        call_allocator,
-        execution_call,
-        review_context,
-        permission_authority_generation,
-        is_file_mutation,
-        defer_auto_command_lifecycle,
-    )) {
-        .proceed => {},
-        .next_call => return .next_call,
-        .finish_turn => return .finish_turn,
-    }
+    const permission_result = maybe_permission.?;
     if (external_file_action_identity) |identity| {
         try turn_state.turn_file_mutation_denials.rememberHumanDenial(
             arena,
@@ -12345,7 +12050,7 @@ fn executeCallAction(
         );
     }
 
-    if (decision == .always and live_authority == null) {
+    if (decision == .always) {
         if (execution_authority == .file_mutation) {
             const offer = execution_authority.file_mutation.grant_offer orelse
                 return error.MissingToolExecutionAuthority;
@@ -12374,10 +12079,7 @@ fn executeCallAction(
 
     var one_time_execution_grants: std.ArrayList(PermissionGrant) = .empty;
     defer mem_utils.deinitList(arena, &one_time_execution_grants);
-    var execution_grants: []const PermissionGrant = if (live_authority) |resolved|
-        resolved.authority.grants
-    else
-        turn_state.local_grants.items;
+    var execution_grants: []const PermissionGrant = turn_state.local_grants.items;
     if (decision == .once and execution_authority == .file_mutation) {
         if (execution_authority.file_mutation.grant_offer) |offer| {
             try one_time_execution_grants.appendSlice(
@@ -12468,7 +12170,6 @@ fn executeCallAction(
         .authorized_image_catalog = job.authorized_image_catalog,
         .current_turn_messages = turn_state.within_turn_suffix.items,
         .session_grants = execution_grants,
-        .live_authority = if (live_authority) |resolved| resolved.authority else null,
         .advertised_dynamic_tool_names = step_state.advertised_dynamic_tool_names,
         .max_tool_result_bytes = config.max_tool_result_bytes,
         .classification_complete = if (batch.preparation_batch.preparations[tool_call_index]) |preparation|

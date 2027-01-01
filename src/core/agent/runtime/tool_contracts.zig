@@ -5,7 +5,6 @@ const command_admission = @import("../../permissions/command_admission.zig");
 const types = @import("../../shared/types.zig");
 const diff = @import("../../output/diff.zig");
 const file_mutation = @import("../../tooling/file_mutation.zig");
-const session_permission_state = @import("../../permissions/session_permission_state.zig");
 const command_replay_store = @import("../../session/command_replay_store.zig");
 const result_commit = @import("../../tooling/result_commit.zig");
 const tool_dispatch = @import("../../tooling/tool_dispatch.zig");
@@ -21,31 +20,9 @@ const ChatMessage = types.ChatMessage;
 const PermissionGrant = types.PermissionGrant;
 const ToolCall = types.ToolCall;
 
-/// Borrowed child-only authority refreshed immediately before one tool action.
-/// Main-agent requests leave this null and retain their existing behavior.
-pub const LiveToolAuthority = struct {
-    generation: u64,
-    root_id: []const u8,
-    tools: []const []const u8,
-    integrations: []const []const u8,
-    rules: types.PermissionRuleSet,
-    grants: []const PermissionGrant,
-    permission_state: ?*const session_permission_state.State = null,
-    permission_mode: types.PermissionMode = .yolo,
-};
-
 pub const ToolExecutionStatus = enum {
     success,
     failure,
-};
-
-/// Exact action identity and approval provenance retained while a child action
-/// is revalidated against a newer live-authority generation.
-pub const LivePermissionRevalidation = union(enum) {
-    action: struct {
-        authority: command_admission.ToolExecutionAuthority,
-        human_approval: command_admission.HumanApprovalProvenance,
-    },
 };
 
 pub const DeferredToolCompletion = struct {
@@ -137,11 +114,11 @@ noinline fn failToolExecutionResultDynamic(err: anyerror) anyerror!ToolExecution
 }
 
 test "tool result failure writer preserves exact error type and identity" {
-    const failure = failToolExecutionResult(error.LiveToolAuthorityUnavailable);
+    const failure = failToolExecutionResult(error.ToolUnavailableForTest);
     try std.testing.expect(
         @TypeOf(failure) == error{LiveToolAuthorityUnavailable}!ToolExecutionResult,
     );
-    try std.testing.expectError(error.LiveToolAuthorityUnavailable, failure);
+    try std.testing.expectError(error.ToolUnavailableForTest, failure);
 }
 
 pub fn unavailableHostToolResult(alloc: Allocator) Allocator.Error!ToolExecutionResult {
@@ -174,7 +151,6 @@ pub const ToolExecutionRequest = struct {
     /// the current turn is committed.
     current_turn_messages: []const ChatMessage = &.{},
     session_grants: []const PermissionGrant,
-    live_authority: ?LiveToolAuthority = null,
     advertised_dynamic_tool_names: []const []const u8 = &.{},
     max_tool_result_bytes: usize,
     /// The owning agent loop already ran its policy-neutral idempotency and

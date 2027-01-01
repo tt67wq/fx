@@ -730,8 +730,6 @@ pub fn requestToolPermissionTraced(
     review_turn: types.ReviewTurnContext,
     mode: PermissionMode,
     local_grants: []const PermissionGrant,
-    live_authority: ?runtime_tool_contracts.LiveToolAuthority,
-    revalidation: ?runtime_tool_contracts.LivePermissionRevalidation,
     advertised_dynamic_tool_names: []const []const u8,
     workspace_root: []const u8,
     ctx: TraceContext,
@@ -741,7 +739,7 @@ pub fn requestToolPermissionTraced(
     if (hooks.observer) |observer| observer.emit(.{ .permission_start = call });
     var observed_review = review_turn;
     observed_review.observer = hooks.observer;
-    const outcome = hooks.request_tool_permission(hooks.ctx, arena, call, observed_review, mode, local_grants, live_authority, revalidation, advertised_dynamic_tool_names) catch |err| {
+    const outcome = hooks.request_tool_permission(hooks.ctx, arena, call, observed_review, mode, local_grants, advertised_dynamic_tool_names) catch |err| {
         if (hooks.observer) |observer| observer.emit(.{ .permission_end = .{ .call = call, .error_name = @errorName(err) } });
         return permissionErrorOutcome(arena, call, mode, err, target_class, ctx);
     };
@@ -758,7 +756,6 @@ pub fn requestPreparedFileMutationPermissionTraced(
     review_turn: types.ReviewTurnContext,
     mode: PermissionMode,
     local_grants: []const PermissionGrant,
-    live_authority: ?runtime_tool_contracts.LiveToolAuthority,
     advertised_dynamic_tool_names: []const []const u8,
     workspace_root: []const u8,
     ctx: TraceContext,
@@ -778,7 +775,7 @@ pub fn requestPreparedFileMutationPermissionTraced(
     if (hooks.observer) |observer| observer.emit(.{ .permission_start = call });
     var observed_review = review_turn;
     observed_review.observer = hooks.observer;
-    const outcome = request(hooks.ctx, arena, call, prepared, observed_review, mode, local_grants, live_authority, advertised_dynamic_tool_names) catch |err| {
+    const outcome = request(hooks.ctx, arena, call, prepared, observed_review, mode, local_grants, advertised_dynamic_tool_names) catch |err| {
         if (hooks.observer) |observer| observer.emit(.{ .permission_end = .{ .call = call, .error_name = @errorName(err) } });
         return permissionErrorOutcome(arena, call, mode, err, target_class, ctx);
     };

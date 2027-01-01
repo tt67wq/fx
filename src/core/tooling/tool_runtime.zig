@@ -279,22 +279,6 @@ pub const Context = struct {
             .cancel_flag = runtimeCancelFlag(self),
         };
     }
-
-    pub fn admissionInputWithLiveAuthority(
-        self: Context,
-        authority: ?tool_contracts.LiveToolAuthority,
-    ) tool_admission.Input {
-        var input = self.admissionInput();
-        if (authority) |live| {
-            input.permission_grants = live.grants;
-            input.permission_rules = live.rules;
-            input.session_permission_state = live.permission_state;
-            if (live.permission_state != null) {
-                input.session_permission_state_provider = null;
-            }
-        }
-        return input;
-    }
 };
 
 fn snapshotSessionPermissionState(
@@ -364,23 +348,8 @@ pub fn executeToolCallAuthorized(
     if (request.permission_mode) |permission_mode| {
         execution_ctx.permission_mode = permission_mode;
     }
-    if (request.live_authority) |authority| {
-        if (!containsName(authority.tools, request.call.name) and
-            !containsName(authority.integrations, request.call.name))
-        {
-            return tool_contracts.failToolExecutionResult(
-                error.LiveToolAuthorityUnavailable,
-            );
-        }
-        execution_ctx.permission_mode = authority.permission_mode;
-        execution_ctx.permission_grants = authority.grants;
-        execution_ctx.session_grants = authority.grants;
-        execution_ctx.permission_rules = authority.rules;
-        execution_ctx.advertised_dynamic_tool_names = authority.integrations;
-    } else {
-        execution_ctx.session_grants = request.session_grants;
-        execution_ctx.advertised_dynamic_tool_names = request.advertised_dynamic_tool_names;
-    }
+    execution_ctx.session_grants = request.session_grants;
+    execution_ctx.advertised_dynamic_tool_names = request.advertised_dynamic_tool_names;
     execution_ctx.max_tool_result_bytes = request.max_tool_result_bytes;
     execution_ctx.current_turn_messages = request.current_turn_messages;
     execution_ctx.output_chunk_lifecycle_id = request.lifecycle_id;
@@ -557,13 +526,6 @@ test "executed file mutation failures classify as tool failures, not rejections"
         diagnostics.ToolCallOutcome.tool_failed,
         classifyReturnedToolCallOutcome(undeclared_failure),
     );
-}
-
-fn containsName(values: []const []const u8, needle: []const u8) bool {
-    for (values) |value| {
-        if (std.mem.eql(u8, value, needle)) return true;
-    }
-    return false;
 }
 
 pub fn executeToolCall(

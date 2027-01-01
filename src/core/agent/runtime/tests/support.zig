@@ -414,8 +414,6 @@ pub const PermissionRequestOverride = struct {
         types.ReviewTurnContext,
         PermissionMode,
         []const PermissionGrant,
-        ?runtime_tool_contracts.LiveToolAuthority,
-        ?runtime_tool_contracts.LivePermissionRevalidation,
         []const []const u8,
     ) anyerror!command_admission.PermissionOutcome,
 };
@@ -446,7 +444,6 @@ fn captureReviewAuthority(
 pub const FakeAgentRuntimeDeps = struct {
     alloc: Allocator,
     agent_stream_provider: agent_stream_provider.Provider = agent_stream_provider.unavailable_provider,
-    live_tool_authority: ?runtime_deps.LiveToolAuthorityProvider = null,
     tool_activity_recorder: ?runtime_deps.ToolActivityRecorder = null,
     tool_registry: tool_dispatch.Registry = test_tool_registry,
     context_registry: ?context_contract.Registry = null,
@@ -494,11 +491,6 @@ pub const FakeAgentRuntimeDeps = struct {
     propagated_grants: std.ArrayList(PermissionGrant) = .empty,
     event_grants: std.ArrayList(PermissionGrant) = .empty,
     last_execute_grants: std.ArrayList(PermissionGrant) = .empty,
-    last_live_authority_generation: ?u64 = null,
-    last_live_authority_tool_count: usize = 0,
-    last_live_authority_integration_count: usize = 0,
-    last_live_authority_rule_count: usize = 0,
-    last_live_authority_grant_count: usize = 0,
     last_frozen_file_grants: std.ArrayList(PermissionGrant) = .empty,
     permission_decisions: []const ToolPermissionDecision = &.{},
     permission_denial_reasons: []const types.ToolPermissionDenialReason = &.{},
@@ -740,7 +732,6 @@ pub const FakeAgentRuntimeDeps = struct {
             .ctx = self,
             .agent_stream_provider = self.agent_stream_provider,
             .tool_registry = self.tool_registry,
-            .live_tool_authority = self.live_tool_authority,
             .tool_activity_recorder = self.tool_activity_recorder,
             .context_registry = self.context_registry,
             .context_enabled = self.context_enabled,
@@ -1069,8 +1060,6 @@ pub const FakeAgentRuntimeDeps = struct {
         review_turn: types.ReviewTurnContext,
         permission_mode: PermissionMode,
         local_grants: []const PermissionGrant,
-        live_authority: ?runtime_tool_contracts.LiveToolAuthority,
-        revalidation: ?runtime_tool_contracts.LivePermissionRevalidation,
         advertised_dynamic_tool_names: []const []const u8,
     ) !command_admission.PermissionOutcome {
         const self: *FakeAgentRuntimeDeps = @ptrCast(@alignCast(raw));
@@ -1082,8 +1071,6 @@ pub const FakeAgentRuntimeDeps = struct {
                 review_turn,
                 permission_mode,
                 local_grants,
-                live_authority,
-                revalidation,
                 advertised_dynamic_tool_names,
             );
         }
@@ -1152,9 +1139,7 @@ pub const FakeAgentRuntimeDeps = struct {
                 std.Thread.yield() catch std.atomic.spinLoopHint();
             }
         }
-        const execution_authority = if (decision.isDenied()) null else if (revalidation) |request| switch (request) {
-            .action => |action| action.authority,
-        } else if (file_mutation_contract.isToolName(call.name))
+        const execution_authority = if (decision.isDenied()) null else if (file_mutation_contract.isToolName(call.name))
             command_admission.ToolExecutionAuthority{
                 .file_mutation = try self.fileMutationAuthorization(
                     arena,
@@ -1425,19 +1410,6 @@ pub const FakeAgentRuntimeDeps = struct {
                     .tool_name = try self.alloc.dupe(u8, grant.tool_name),
                     .target_path = try self.alloc.dupe(u8, grant.target_path),
                 });
-            }
-            if (request.live_authority) |live| {
-                self.last_live_authority_generation = live.generation;
-                self.last_live_authority_tool_count = live.tools.len;
-                self.last_live_authority_integration_count = live.integrations.len;
-                self.last_live_authority_rule_count = live.rules.rules.len;
-                self.last_live_authority_grant_count = live.grants.len;
-            } else {
-                self.last_live_authority_generation = null;
-                self.last_live_authority_tool_count = 0;
-                self.last_live_authority_integration_count = 0;
-                self.last_live_authority_rule_count = 0;
-                self.last_live_authority_grant_count = 0;
             }
             const execution_index = self.exec_index;
             plan = if (execution_index < self.exec_plans.len)
