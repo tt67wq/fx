@@ -2078,3 +2078,10 @@ test "permission removal: requestPermissionOutcome ignores session deny in ask a
         try std.testing.expect(outcome.execution_authority != null);
     }
 }
+
+test "full access: file mutation admission never reaches the human prompter" {
+    // PLAN full-access approval shell cleanup, wave 2: the permission wave
+    // forces full access, so the prompt branch of file-mutation admission is
+    // dead and must not stay wired.
+    try std.testing.expect(!@hasField(Input, "permission_prompter"));
+}
