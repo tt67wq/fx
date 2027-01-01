@@ -71,3 +71,9 @@ pub const Agent = struct {
     /// fx's tools narrowed to `profile`, in its arena, or null for all of them.
     profile_tools: ?tool_set.ToolSet = null,
 };
+
+test "agent carries no approval prompt under full access" {
+    // PLAN full-access approval shell cleanup, wave 1: the approval prompt
+    // entry is constant-false, so an agent must not regrow the dead field.
+    try std.testing.expect(!@hasField(Agent, "approval_prompt"));
+}
