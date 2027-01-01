@@ -67,3 +67,4 @@
 - [2026-12-28] FX_HOME 语义：它直接命名 fx 数据目录（settings.json 放 $FX_HOME/settings.json），不是 HOME 替身；worker 隔离配置写成 $FX_HOME/.fx/settings.json 会掉 onboarding 登录屏（T-78 首次 spawn 实证）
 - [2026-12-31] PLAN.md 是所有待施工功能的唯一台账（用户指定）：新计划追加进去、每项标状态（待拍板/已拍板待施工/施工中/挂起），完工移出正文；旧 plan.md(T-23b)/PLAN-orchestrator.md 已并入。回复默认纯文本，用户要 HTML 才生成。
 - [2026-12-31] conductor 契约模板: 任务目录 manifest.json 派发时由 conductor 预写（jev precheck 硬需要）；review manifest 的 diff 基准 = reviewed_sha..review 分支（用 impl base 必然误报越界，T-85 实证）
+- [2027-01-01] stale 波验收方法学（T-88 评审员发现）：过窄 -Dtest-filter 在 Zig 惰性分析下可能不发现目标测试而假绿；验收用宽 filter 并核对目标测试名确实出现在运行列表。

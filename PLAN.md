@@ -8,7 +8,7 @@
 | 项 | 状态 | 优先级 |
 |---|---|---|
 | orchestrator 复杂度削减（P1-P4） | P1/P2/P3 完成（ISSUE-85/86 归档）；P4 待拍板 | 长期按需，逐块抽决策纯函数 |
-| 基线预存测试失败清理（19 单测 + 5 E2E） | 施工中（ISSUE-88，T-88-stale 已派发） | stale 波模式：测试对齐现行为，产品零改动；真 bug 则 blocked 上报 |
+| 基线预存测试失败清理 | 已完成（ISSUE-88 归档，88c9cbfe6a）；history_snapshot 备案待拍板 | 根治需升 cache format_version/absentFromCaches，属产品小修 |
 | ISSUE-69 provider 原生压缩移植 | 挂起（用户拍板不管） | 重开条件见 issues/ISSUE-69.md |
 | 去掉 subagent 模块 | 已完成（ISSUE-87 归档，8a5e202688） | legacy 容忍保留；clone 委托保留（非 subagent 专用） |
 

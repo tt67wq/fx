@@ -1,6 +1,6 @@
 # ISSUE-88 — 清掉 19 条基线预存单测失败（stale 波）
 
-- **状态**: open（T-88 轮待派发）
+- **状态**: closed（2027-01-01 三签合入；history_snapshot 备案另议）
 - **立案**: 2026-12-31
 - **用户拍板**: 「P4 先别动，把那 19 条基线预存 fail 按 stale 波派一轮清掉。」
 
@@ -35,3 +35,12 @@
 - 19 条单测逐条转绿（或如实备案不可修原因）；sessions.test.ts 5 条同理
 - 全量相对基线零新增失败；断言只许对齐现行为不许弱化保护（ISSUE-65 护栏、红测、TLA 驱动零触碰）
 - fmt/surface 0；真机 --version + 一轮对话
+
+## 落地记录（2027-01-01）
+
+- impl b68b826042 合入 88c9cbfe6a（10 files +141/-136，5 commit，全 test 面）。
+- 19 单测清 18 + 5 E2E 全清；6 leaks 随修复消亡；sessions.test.ts 64/64。
+- history_snapshot 如实备案：单跑 18/18 绿、全量红（顺序污染 O249）；根因锚定 071fd5eb01 加 cache_read_tokens 未升 format_version/absentFromCaches，修它属产品代码另立任务（待用户拍板）。
+- 独立评审 fx-fx2 pass（5e12ce32b0）：8 条归因抽查含 3 条安全语义反转全部证实为 permission 波有意行为；denyWebSearchPermission 确认 test-only；红绿亲验 3 条基线红→交付绿；保护面 diff 0。
+- conductor 合并后亲验：build 0、handlePermissions/dispatchToolCall 宽扫绿、fmt 0、--version stderr 0、tmux 真机对话正常。
+- 非阻断备注：①tmux-helpers DEFAULT_UNSET_ENV_KEYS 缺 FX_HOME（harness 缺口，可小修）②过窄 -Dtest-filter 惰性分析假绿风险，stale 波验收今后用宽 filter 并核对测试名在运行列表（评审方法学，记 MEMORY）。
