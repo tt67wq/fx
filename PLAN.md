@@ -90,7 +90,7 @@ P1 独立小轮 → P2+P3 同轮 conductor（TDD 红先行 + 三签 + 真机门�
 
 落地记录: 红测守门 ca46010097（agents 不得复活审批 prompt）；src 删除+接触面收窄，/permissions remember/revoke 与面板行一并删除；E2E 适配含 --profile main 启动点补齐、Commands 35→36 期望修正、状态行 auto→full access 文案、19 条分类器测试与 auto-mode-reliability 删除（corpus/weights 同步清理）。验证: zig build/fmt/public-surface/四边界/corpus 全 0；tui-resume 75 条全绿（74+1 单跑）、tui-resize 54/0、navigation 39/0、decision-prompts 32/0、file-tool-permissions 2/0；真机 tmux 驱动 /help、/quit 正常。备案: tui-performance skills 3 条在基线 ca46010097 同样失败（预存债，非本波回归）。
 
-### ② 审批请求管道+评估死分支（收尾验证中 2027-01-01）
+### ② 审批请求管道+评估死分支（已落地 2027-01-01，4ac95e95c1 + e812470612 推双远端）
 
 已核可达性（2027-01-01）: resolveFileMutationPreflightAdmission 把所有 preflight 结果折叠为 .resolved(.once)，FileMutationAdmission.prompt 臂（tool_admission.zig:807-851）生产不可达；生产 preflight 请求全部 permission_mode=.yolo + can_prompt=false（tool_admission.zig:622/:624），.ask/.auto+can_prompt=true 仅存在于测试。remember/revoke 已随波①删除。
 
@@ -103,3 +103,5 @@ P1 独立小轮 → P2+P3 同轮 conductor（TDD 红先行 + 三签 + 真机门�
 ## 历史（已完工，仅存目）
 
 - T-23b codemode 超时部分输出/预算/轮询引导方案（2026-11-19，ISSUE-23 已闭归档；原 plan.md 333 行全文见 git 历史 6b3897d68c。QuickJS 时代产物，引擎已换 Lua，锚点失效，不再维护）。
+
+波②落地记录（2027-01-01）: 主删 commit 4ac95e95c1（18 files +136/−1142，含 permission_prompter.zig 83 行 + permission_request.zig 750 行物理删除、worker 阻塞三件套/pending 状态机/submit 链/cancelApprovalTurn、formatApprovalCommand 零调用函数、48 条基线预存测试编译债清偿）；金样收尾 e812470612（buildHintLine 全部 pin initTheme + styled full-access 期望、宽度 25→33、app_lifecycle 1049 4→3/鼠标 1→0）。验证: zig build/fmt/surface/四边界/corpus 全 0；窄跑 worker_runtime 243/243、app_input_runtime 373/373、escape 164/164、identity 20/20、guard 18/18 全绿；E2E tui-permissions 10/0、tui-command-permissions 22/0 EXIT=0、codemode-admission 33/0 EXIT=0；真机 tmux 驱动 /stats//quit 干净。全量 zig build test 最后一轮（fullE）仍在 detached tmux 跑，EXIT 落 /tmp/w2_fullE.log；上一轮 fullD 9103 pass/4 fail，其中 2 条已修（lightning 宽度、over-capacity 金样），另 2 条（tool_contracts writer、history_snapshot）单跑均绿，属负载崩溃/已备案 flake（O318）。
