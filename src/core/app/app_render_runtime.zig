@@ -20,7 +20,6 @@ const debug_trace = @import("../shared/debug_trace.zig");
 const diff_mod = @import("../output/diff.zig");
 const io_mod = @import("../shared/io.zig");
 const text_utils = @import("../shared/text_utils.zig");
-const permission_request = @import("../permissions/permission_request.zig");
 const skill_runtime = @import("../skills/skill_runtime.zig");
 const types = @import("../shared/types.zig");
 const file_index = @import("../workspace/file_index.zig");
@@ -3493,7 +3492,6 @@ test "core.app_render_runtime animation retry stays ahead of a newer fact" {
 }
 
 const CoordinatorTestWorker = struct {
-    submitted_permission: ?types.ToolPermissionDecision = null,
     cancel_requested: bool = false,
     cancel_continues_turn: bool = false,
     steering_messages: []const []const u8 = &.{},
@@ -3519,17 +3517,6 @@ const CoordinatorTestWorker = struct {
 
     pub fn cancellationStopsTurn(self: *const @This()) bool {
         return self.cancel_requested and !self.cancel_continues_turn;
-    }
-
-    pub fn submitPermissionResponse(
-        self: *@This(),
-        _: u64,
-        response: permission_request.OwnedPermissionResponse,
-    ) @import("../agent/worker_runtime.zig").PermissionSubmissionResult {
-        var owned = response;
-        defer owned.deinit();
-        self.submitted_permission = owned.decision;
-        return .accepted;
     }
 };
 

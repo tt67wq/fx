@@ -4,7 +4,6 @@ const command_specs = @import("../../core/slash_commands/command_specs.zig");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const diff_mod = @import("../../core/output/diff.zig");
 const io_mod = @import("../../core/shared/io.zig");
-const permission_request = @import("../../core/permissions/permission_request.zig");
 const file_index = @import("../../core/workspace/file_index.zig");
 const types = @import("../../core/shared/types.zig");
 const activity_runtime = @import("../../core/output/activity_runtime.zig");

@@ -11,7 +11,6 @@ const diff_mod = @import("../output/diff.zig");
 const file_mutation_contract = @import("../tooling/file_mutation_contract.zig");
 const command_output_content = @import("../tooling/command_output_content.zig");
 const io_mod = @import("../shared/io.zig");
-const permission_request = @import("../permissions/permission_request.zig");
 const text_utils = @import("../shared/text_utils.zig");
 const shared_theme = @import("../shared/theme.zig");
 const types = @import("../shared/types.zig");
@@ -824,7 +823,7 @@ pub fn Runtime(comptime App: type) type {
             agent: *AppAgent,
             presenter: activity_runtime.LifecyclePresenter,
         ) void {
-            const snapshot = agent.worker.snapshotState(app.alloc) catch return;
+            const snapshot = agent.worker.snapshotState(app.alloc);
             defer snapshot.deinit(app.alloc);
 
             if (agent.question_prompt.isActive()) {
@@ -1693,15 +1692,8 @@ const FakeSnapshot = struct {
     pending_event_count: usize = 0,
     cancel_requested: bool = false,
     cancel_continues_turn: bool = false,
-    pending_permission_request: ?permission_request.OwnedPermissionRequest = null,
-    pending_permission_review: ?worker_runtime.PendingPermissionReview = null,
 
-    fn deinit(self: FakeSnapshot, alloc: std.mem.Allocator) void {
-        if (self.pending_permission_request) |request| {
-            var owned = request;
-            owned.deinit(alloc);
-        }
-    }
+    fn deinit(_: FakeSnapshot, _: std.mem.Allocator) void {}
 };
 
 const FakeQuestionSnapshot = struct {
@@ -1725,8 +1717,6 @@ const FakeWorker = struct {
     queued_count: usize = 0,
     processing: bool = false,
     cancel_continues_turn: bool = false,
-    pending_permission_request: ?permission_request.PermissionRequest = null,
-    pending_permission_review: ?*const diff_mod.FileReview = null,
     pending_question: bool = false,
     pending_question_source: worker_runtime.QuestionPromptSource = .agent_question,
     active_turn_id: u64 = 1,
@@ -1803,7 +1793,8 @@ const FakeWorker = struct {
         };
     }
 
-    fn snapshotState(self: *FakeWorker, alloc: std.mem.Allocator) !FakeSnapshot {
+    fn snapshotState(self: *FakeWorker, alloc: std.mem.Allocator) FakeSnapshot {
+        _ = alloc;
         return .{
             .processing = self.processing,
             .active_turn_id = self.active_turn_id,
@@ -1811,20 +1802,6 @@ const FakeWorker = struct {
             .pending_event_count = self.events.items.len,
             .cancel_requested = self.worker_cancel_requested.load(.seq_cst),
             .cancel_continues_turn = self.cancel_continues_turn,
-            .pending_permission_request = if (self.pending_permission_request) |request|
-                try permission_request.OwnedPermissionRequest.dupe(alloc, request)
-            else
-                null,
-            .pending_permission_review = if (self.pending_permission_request) |request|
-                if (self.pending_permission_review) |review|
-                    .{
-                        .request_id = request.id,
-                        .review = review,
-                    }
-                else
-                    null
-            else
-                null,
         };
     }
 
@@ -3062,7 +3039,7 @@ test "core.app_worker_runtime suppresses route recovery activity while question 
         .activity = app.shell.activityProjection(),
         .input = &input,
     };
-    try std.testing.expect(render_input.frameOwnedActivityProjection(&active_buf, &app.shell.lifecycle, ctx, null) == .none);
+    try std.testing.expect(render_input.frameOwnedActivityProjection(&active_buf, &app.shell.lifecycle, ctx) == .none);
 }
 
 test "core.app_worker_runtime drops turn token updates during cancellation" {

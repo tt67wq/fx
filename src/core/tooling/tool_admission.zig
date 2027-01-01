@@ -18,7 +18,6 @@ const pathing = @import("../workspace/pathing.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
 const terminal_contracts = @import("../terminal/contracts.zig");
 const terminal_managed_observer = @import("../terminal/managed_observer.zig");
-const permission_request = @import("../permissions/permission_request.zig");
 const permissions = @import("../permissions/permissions.zig");
 const shell_resolver = @import("../terminal/shell_resolver.zig");
 const tool_args = @import("tool_args.zig");
@@ -996,10 +995,13 @@ pub fn preparePermissionStateAction(
     call: ToolCall,
 ) !PreparedPermissionStateAction {
     if (!file_mutation_contract.isToolName(call.name)) {
-        const request = try interactivePermissionRequest(input, arena, call, null);
+        const label = if (try isRunCommandCall(input, arena, call)) blk: {
+            const context = try runCommandContext(input, arena, call);
+            break :blk try tool_presentation.formatRunCommandPermissionLabel(arena, context.command);
+        } else try tool_presentation.formatPermissionLabel(arena, input.tool_registry, call);
         return .{
             .key = try permissionStateKeyForCall(input, arena, call),
-            .display_identity = try arena.dupe(u8, request.label),
+            .display_identity = label,
         };
     }
 
@@ -1115,42 +1117,6 @@ fn writeIdentityField(writer: *std.Io.Writer, value: []const u8) !void {
     std.mem.writeInt(u64, &length, value_len, .big);
     try writer.writeAll(&length);
     try writer.writeAll(value);
-}
-
-fn interactivePermissionRequest(
-    input: Input,
-    arena: Allocator,
-    call: ToolCall,
-    label_override: ?[]const u8,
-) !permission_request.PermissionRequest {
-    if (try isRunCommandCall(input, arena, call)) {
-        const context = try runCommandContext(input, arena, call);
-        if (label_override) |label| {
-            return .{
-                .label = label,
-                .amendment_allowed = true,
-            };
-        }
-        return .{
-            .label = try tool_presentation.formatRunCommandPermissionLabel(
-                arena,
-                context.command,
-            ),
-            .command = try command_environment.formatApprovalCommand(
-                arena,
-                context.environment,
-                context.command,
-            ),
-            .amendment_allowed = true,
-        };
-    }
-    return .{
-        .label = label_override orelse try tool_presentation.formatPermissionLabel(
-            arena,
-            input.tool_registry,
-            call,
-        ),
-    };
 }
 
 pub fn permissionTargetResolutionFailureMessage(
@@ -1383,28 +1349,7 @@ test "permission target failures name the unresolved path without hiding runtime
     }
 }
 
-test "interactive terminal exec approval permits command amendments" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    var worker: WorkerRuntime = .{};
-    defer worker.deinit(std.testing.allocator);
-    const input: Input = .{
-        .workspace_root = "/tmp/workspace",
-        .permission_grants = &.{},
-        .permission_rules = .{},
-        .tool_registry = test_admission_registry,
-        .worker = &worker,
-    };
-
-    const foreground = try interactivePermissionRequest(input, arena_state.allocator(), .{
-        .id = "foreground",
-        .name = "shell",
-        .arguments_json = "{\"action\":\"run\",\"command\":\"printf foreground\"}",
-    }, null);
-    try std.testing.expect(foreground.amendment_allowed);
-}
-
-test "interactive command approval keeps activity projection out of permission request" {
+test "interactive command identity keeps activity projection out of the display label" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1417,7 +1362,6 @@ test "interactive command approval keeps activity projection out of permission r
         .tool_registry = test_admission_registry,
         .worker = &worker,
     };
-    const raw_command = "cat <<'EOF'\nline one\nEOF";
     const call: ToolCall = .{
         .id = "multiline",
         .name = "shell",
@@ -1433,21 +1377,14 @@ test "interactive command approval keeps activity projection out of permission r
     defer arena.free(activity.detail);
     try std.testing.expectEqualStrings("cat <<'EOF' line one EOF", activity.detail);
 
-    const request = try interactivePermissionRequest(input, arena, call, null);
+    const identity = try preparePermissionStateAction(input, arena, call);
     try std.testing.expectEqualStrings(
         "shell.run cat <<'EOF'\\x0aline one\\x0aEOF",
-        request.label,
+        identity.display_identity,
     );
-    const approval_command = request.command orelse return error.TestExpectedEqual;
-    try std.testing.expect(std.mem.startsWith(
-        u8,
-        approval_command,
-        "# shell.run profile=user shell=",
-    ));
-    try std.testing.expect(std.mem.endsWith(u8, approval_command, "\n" ++ raw_command));
 }
 
-test "interactive command approval keeps dangerous-command guidance" {
+test "interactive command identity keeps dangerous-command guidance" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     var worker: WorkerRuntime = .{};
@@ -1460,14 +1397,14 @@ test "interactive command approval keeps dangerous-command guidance" {
         .worker = &worker,
     };
 
-    const request = try interactivePermissionRequest(input, arena_state.allocator(), .{
+    const identity = try preparePermissionStateAction(input, arena_state.allocator(), .{
         .id = "dangerous",
         .name = "shell",
         .arguments_json = "{\"action\":\"run\",\"command\":\"git reset --hard\"}",
-    }, null);
+    });
 
-    try std.testing.expect(std.mem.find(u8, request.label, "risk: command may discard version-control state") != null);
-    try std.testing.expect(std.mem.find(u8, request.label, "safer: inspect git status first") != null);
+    try std.testing.expect(std.mem.find(u8, identity.display_identity, "risk: command may discard version-control state") != null);
+    try std.testing.expect(std.mem.find(u8, identity.display_identity, "safer: inspect git status first") != null);
 }
 
 test "file mutation preflight reports malformed input before authority construction" {

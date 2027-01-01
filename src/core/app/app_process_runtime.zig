@@ -419,7 +419,7 @@ test "startWorkerThread processes queued prompt and exits on shutdown" {
     app.agent().worker_thread = null;
 
     try std.testing.expectEqual(@as(usize, 1), app.processed_count);
-    const snapshot = try app.agent().worker.snapshotState(std.testing.allocator);
+    const snapshot = app.agent().worker.snapshotState(std.testing.allocator);
     defer snapshot.deinit(std.testing.allocator);
     try std.testing.expect(!snapshot.processing);
     try std.testing.expectEqual(@as(usize, 0), snapshot.queued_count);
@@ -485,7 +485,7 @@ test "worker continues after project context selector failures" {
         try std.testing.expectEqual(@as(usize, 1), app.successful_count);
         try std.testing.expect(app.saw_recovery_prompt);
 
-        const snapshot = try app.agent().worker.snapshotState(std.testing.allocator);
+        const snapshot = app.agent().worker.snapshotState(std.testing.allocator);
         defer snapshot.deinit(std.testing.allocator);
         try std.testing.expect(!snapshot.processing);
         try std.testing.expectEqual(@as(usize, 0), snapshot.queued_count);

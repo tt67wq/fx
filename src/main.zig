@@ -158,7 +158,6 @@ const ui_program_status = @import("ui/terminal/program_status.zig");
 const transcript_runtime = @import("ui/transcript/runtime.zig");
 const resume_projection = @import("ui/transcript/resume_projection.zig");
 const assistant_pacer = @import("ui/assistant/pacer.zig");
-const permission_request = @import("core/permissions/permission_request.zig");
 
 const Allocator = std.mem.Allocator;
 const Layout = types.Layout;

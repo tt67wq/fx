@@ -1716,16 +1716,9 @@ fn writeCurrentStateSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem
     try writeAuthStateSummary(writer, app);
     try writeProcessSummary(writer, alloc);
     if (comptime agents.hasAgentField(App, "worker")) {
-        const snapshot = agents.screenAgentOf(app).worker.snapshotState(alloc) catch null;
-        if (snapshot) |state| {
-            defer state.deinit(alloc);
-            try writer.print("worker: processing={s} queued={d} cancel={s}\n", .{ boolLabel(state.processing), state.queued_count, boolLabel(state.cancel_requested) });
-            if (state.pending_permission_request) |request| {
-                try writer.writeAll("pending_permission: ");
-                try writeMaskedInline(writer, alloc, request.label);
-                try writer.writeByte('\n');
-            }
-        }
+        const state = agents.screenAgentOf(app).worker.snapshotState(alloc);
+        defer state.deinit(alloc);
+        try writer.print("worker: processing={s} queued={d} cancel={s}\n", .{ boolLabel(state.processing), state.queued_count, boolLabel(state.cancel_requested) });
         const pending_questions = agents.screenAgentOf(app).worker.snapshotPendingQuestionBatch(alloc) catch null;
         if (pending_questions) |questions| {
             defer questions.deinit(alloc);
@@ -1920,13 +1913,11 @@ fn writeProblemsSummary(writer: *std.Io.Writer, app: anytype, alloc: std.mem.All
     try writer.writeAll("\n## Problems\n");
     var count: usize = 0;
 
-    const state = agents.screenAgentOf(app).worker.snapshotState(alloc) catch null;
-    if (state) |snapshot| {
-        defer snapshot.deinit(alloc);
-        if (snapshot.processing or agents.screenAgentOf(app).stream.active) {
-            count += 1;
-            try writer.print("- report captured an active turn; state may be partial processing={s} stream_active={s} queued={d}\n", .{ boolLabel(snapshot.processing), boolLabel(agents.screenAgentOf(app).stream.active), snapshot.queued_count });
-        }
+    const snapshot = agents.screenAgentOf(app).worker.snapshotState(alloc);
+    defer snapshot.deinit(alloc);
+    if (snapshot.processing or agents.screenAgentOf(app).stream.active) {
+        count += 1;
+        try writer.print("- report captured an active turn; state may be partial processing={s} stream_active={s} queued={d}\n", .{ boolLabel(snapshot.processing), boolLabel(agents.screenAgentOf(app).stream.active), snapshot.queued_count });
     }
 
     if (lastInterruptedTurn(agents.screenAgentOf(app).session.agent.history.items)) |entry| {

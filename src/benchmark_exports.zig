@@ -2,7 +2,6 @@ pub const TranscriptRuntime = @import("ui/transcript/runtime.zig").TranscriptRun
 pub const TranscriptPreparationSource = @import("ui/transcript/runtime.zig").TranscriptPreparationSource;
 pub const diff = @import("core/output/diff.zig");
 pub const interaction_state = @import("ui/footer/interaction_state.zig");
-pub const permission_request = @import("core/permissions/permission_request.zig");
 pub const transcript_blocks = @import("ui/render_engine/transcript_blocks.zig");
 pub const transcript_store = @import("ui/transcript/store.zig");
 pub const types = @import("core/shared/types.zig");

@@ -943,7 +943,7 @@ test "frame-owned thinking activity projects the thinking label" {
     };
 
     var dot_buf: [128]u8 = undefined;
-    switch (frameOwnedActivityProjection(&dot_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&dot_buf, &shell, ctx)) {
         .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking", thinking.label),
         .none, .tool_slot => return error.TestUnexpectedResult,
     }
@@ -966,23 +966,23 @@ test "frame compaction overrides idle and tool activity but not blocking feedbac
         .input = &input,
     };
     var buf: [256]u8 = undefined;
-    try std.testing.expectEqualStrings("• Compacting (1s)", frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.label);
+    try std.testing.expectEqualStrings("• Compacting (1s)", frameOwnedActivityProjection(&buf, &shell, ctx).turn_thinking.label);
     try std.testing.expectEqual(@as(?bool, false), frameActivityBlink(ctx));
     try std.testing.expect(!ctx.stream.active);
     ctx.activity = .{ .tool_slot = .{ .entry_id = 1, .fallback_label = "reading", .active = true, .kind = .read } };
-    try std.testing.expectEqualStrings("• Compacting (1s)", frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.label);
+    try std.testing.expectEqualStrings("• Compacting (1s)", frameOwnedActivityProjection(&buf, &shell, ctx).turn_thinking.label);
     ctx.activity = .{ .turn_thinking = .{ .label = "Blocking status", .tone = .danger } };
-    try std.testing.expectEqualStrings("Blocking status", frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.label);
+    try std.testing.expectEqualStrings("Blocking status", frameOwnedActivityProjection(&buf, &shell, ctx).turn_thinking.label);
     ctx.question = .{ .current_entry = null, .current_index = 0, .entry_count = 0 };
-    try std.testing.expect(frameOwnedActivityProjection(&buf, &shell, ctx, null) == .none);
+    try std.testing.expect(frameOwnedActivityProjection(&buf, &shell, ctx) == .none);
     ctx.question = null;
     state.settle(id, .{ .outcome = .cancelled }, 2_500);
     ctx.compaction = state.snapshot;
     ctx.activity = .none;
-    try std.testing.expectEqual(ActivityProjection.Tone.neutral, frameOwnedActivityProjection(&buf, &shell, ctx, null).turn_thinking.tone);
+    try std.testing.expectEqual(ActivityProjection.Tone.neutral, frameOwnedActivityProjection(&buf, &shell, ctx).turn_thinking.tone);
     try std.testing.expect(state.dismiss(id, state.snapshot.revision));
     ctx.compaction = state.snapshot;
-    try std.testing.expect(frameOwnedActivityProjection(&buf, &shell, ctx, null) == .none);
+    try std.testing.expect(frameOwnedActivityProjection(&buf, &shell, ctx) == .none);
 }
 
 test "pending prompt projects thinking before the worker stream starts" {
@@ -999,7 +999,7 @@ test "pending prompt projects thinking before the worker stream starts" {
     };
 
     var label_buf: [128]u8 = undefined;
-    switch (frameOwnedActivityProjection(&label_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&label_buf, &shell, ctx)) {
         .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking", thinking.label),
         .none, .tool_slot => return error.TestUnexpectedResult,
     }
@@ -1009,7 +1009,7 @@ test "pending prompt projects thinking before the worker stream starts" {
         .label = "Previous request failed",
         .tone = .danger,
     } };
-    switch (frameOwnedActivityProjection(&label_buf, &shell, retry_ctx, null)) {
+    switch (frameOwnedActivityProjection(&label_buf, &shell, retry_ctx)) {
         .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking", thinking.label),
         .none, .tool_slot => return error.TestUnexpectedResult,
     }
@@ -1030,7 +1030,7 @@ test "frame-owned activity renders the thinking elapsed counter from the frame c
     };
 
     var counter_buf: [128]u8 = undefined;
-    switch (frameOwnedActivityProjection(&counter_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&counter_buf, &shell, ctx)) {
         .turn_thinking => |thinking| try std.testing.expectEqualStrings("• Thinking (3s)", thinking.label),
         .none, .tool_slot => return error.TestUnexpectedResult,
     }
@@ -1058,7 +1058,7 @@ test "frame-owned activity keeps active tools out of the turn status row" {
     };
 
     var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
             try std.testing.expectEqualStrings("• Thinking", thinking.label);
@@ -1100,7 +1100,7 @@ test "current frame-owned activity leaves the focused tool in the transcript" {
     };
 
     var active_buf: [256]u8 = undefined;
-    const projection = frameOwnedActivityProjection(&active_buf, &shell, ctx, null);
+    const projection = frameOwnedActivityProjection(&active_buf, &shell, ctx);
     switch (projection) {
         .turn_thinking => |thinking| try std.testing.expectEqualStrings(
             "• Running (12s) (↑50k ↓1.2k)",
@@ -1113,7 +1113,7 @@ test "current frame-owned activity leaves the focused tool in the transcript" {
     var streaming_ctx = ctx;
     streaming_ctx.stream.phase = .generating;
     streaming_ctx.writing_response = true;
-    switch (frameOwnedActivityProjection(&streaming_buf, &shell, streaming_ctx, null)) {
+    switch (frameOwnedActivityProjection(&streaming_buf, &shell, streaming_ctx)) {
         .turn_thinking => |thinking| try std.testing.expectEqualStrings(
             "• Generating (12s) (↑50k ↓1.2k)",
             thinking.label,
@@ -1160,7 +1160,7 @@ test "frame-owned activity keeps a live retrying status in place of the thinking
     };
 
     var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqual(ActivityProjection.Tone.live, thinking.tone);
             try std.testing.expectEqualStrings("• Gateway error · retrying · attempt 4 · 1m 20s", thinking.label);
@@ -1186,7 +1186,7 @@ test "frame-owned activity preserves route recovery status tone" {
     };
 
     var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqual(ActivityProjection.Tone.warning, thinking.tone);
             try std.testing.expectEqualStrings("⚠ API error · attempt 1/3 failed · retrying", thinking.label);
@@ -1200,7 +1200,7 @@ test "frame-owned activity preserves route recovery status tone" {
         .current_index = 0,
         .entry_count = 0,
     };
-    try std.testing.expect(frameOwnedActivityProjection(&active_buf, &shell, question_ctx, null) == .none);
+    try std.testing.expect(frameOwnedActivityProjection(&active_buf, &shell, question_ctx) == .none);
 }
 
 test "frame-owned activity shows live streaming token progress" {
@@ -1229,7 +1229,7 @@ test "frame-owned activity shows live streaming token progress" {
     };
 
     var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqualStrings("• Generating (12s) (↑50k ↓1.2k)", thinking.label);
             try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
@@ -1242,7 +1242,7 @@ test "frame-owned activity shows live streaming token progress" {
     var drained_ctx = ctx;
     drained_ctx.writing_response = false;
     var drained_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&drained_buf, &shell, drained_ctx, null)) {
+    switch (frameOwnedActivityProjection(&drained_buf, &shell, drained_ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqualStrings("• Generating (12s) (↑50k ↓1.2k)", thinking.label);
             try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
@@ -1257,7 +1257,7 @@ test "frame-owned activity shows live streaming token progress" {
     composing_ctx.stream.turn_started_ms = 1_000;
     composing_ctx.now_ms = 13_000;
     var stalled_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&stalled_buf, &shell, composing_ctx, null)) {
+    switch (frameOwnedActivityProjection(&stalled_buf, &shell, composing_ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqualStrings("• Running (12s) (↑50k ↓1.2k)", thinking.label);
             try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
@@ -1269,7 +1269,7 @@ test "frame-owned activity shows live streaming token progress" {
     tail_ctx.stream.active = false;
     tail_ctx.completed_assistant_presentation_tail = true;
     var tail_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&tail_buf, &shell, tail_ctx, null)) {
+    switch (frameOwnedActivityProjection(&tail_buf, &shell, tail_ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqualStrings("  (↑50k ↓1.2k)", thinking.label);
             try std.testing.expectEqual(ActivityProjection.Tone.neutral, thinking.tone);
@@ -1332,7 +1332,7 @@ test "frame-owned activity uses clipped command activity label" {
     };
 
     var active_buf: [256]u8 = undefined;
-    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx, null)) {
+    switch (frameOwnedActivityProjection(&active_buf, &shell, ctx)) {
         .turn_thinking => |thinking| {
             try std.testing.expectEqual(ActivityProjection.Tone.thinking, thinking.tone);
             try std.testing.expectEqualStrings("• Thinking (↑10 ↓20)", thinking.label);

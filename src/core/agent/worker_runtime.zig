@@ -9,7 +9,6 @@ const file_mutation_contract = @import("../tooling/file_mutation_contract.zig");
 const image_attachments = @import("../images/image_attachments.zig");
 const context_contract = @import("../workspace/context_contract.zig");
 const auto_classifier_context = @import("../shared/root_user_context.zig");
-const permission_request = @import("../permissions/permission_request.zig");
 const notification_contract = @import("../notifications/notification_contract.zig");
 const session_runtime = @import("../session/session.zig");
 const session_codec = @import("../session/session_codec.zig");
@@ -390,20 +389,8 @@ pub const StateSnapshot = struct {
     pending_event_count: usize = 0,
     cancel_requested: bool = false,
     cancel_continues_turn: bool = false,
-    pending_permission_request: ?permission_request.OwnedPermissionRequest = null,
-    pending_permission_review: ?PendingPermissionReview = null,
 
-    pub fn deinit(self: StateSnapshot, alloc: std.mem.Allocator) void {
-        if (self.pending_permission_request) |request| {
-            var owned = request;
-            owned.deinit(alloc);
-        }
-    }
-};
-
-pub const PendingPermissionReview = struct {
-    request_id: u64,
-    review: *const diff_mod.FileReview,
+    pub fn deinit(_: StateSnapshot, _: std.mem.Allocator) void {}
 };
 
 pub const FinalizationFailure = struct {
@@ -415,12 +402,6 @@ pub const InteractiveAdmissionSnapshot = union(enum) {
     open,
     stopped,
     finalization_failed: FinalizationFailure,
-};
-
-pub const PermissionSubmissionResult = enum {
-    accepted,
-    stale,
-    no_pending,
 };
 
 const OwnedQuestionOption = struct {
@@ -629,11 +610,6 @@ pub const WorkerRuntime = struct {
     /// Independent of a pending submission's turn-start hold; protects queued
     /// work until a fresh-session scrollback handoff succeeds or is cancelled.
     session_transition_held: bool = false,
-    next_permission_request_id: u64 = 1,
-    pending_permission_response: ?permission_request.OwnedPermissionResponse = null,
-    pending_permission_request_shared: ?permission_request.OwnedPermissionRequest = null,
-    pending_permission_review: ?*const diff_mod.FileReview = null,
-    pending_permission_waiting: bool = false,
     /// Set for a subagent's agent. Feedback main steered into a turn, which
     /// carries a receipt, is set aside when the turn ends without taking it,
     /// and the subagent's owner takes it back (`takeLeftoverMessages`) to run
@@ -727,13 +703,6 @@ pub const WorkerRuntime = struct {
     }
 
     pub fn deinit(self: *WorkerRuntime, alloc: std.mem.Allocator) void {
-        if (self.pending_permission_response) |response| {
-            self.discardPermissionResponse(response, "deinit");
-        }
-        self.pending_permission_response = null;
-        if (self.pending_permission_request_shared) |*request| request.deinit(alloc);
-        self.pending_permission_request_shared = null;
-        self.pending_permission_review = null;
         freeOwnedQuestionBatchOpt(alloc, self.pending_question_shared);
         self.pending_question_shared = null;
         freeQuestionResponse(alloc, self.pending_question_response);
@@ -805,15 +774,6 @@ pub const WorkerRuntime = struct {
         self.requestStop();
     }
 
-    /// Cancels the turn in flight without stopping the worker, which goes on
-    /// to run later turns, as a subagent's agent does: every wait wakes to
-    /// see the cancel, and a permission request the turn is waiting on is
-    /// declined.
-    pub fn requestTurnCancel(self: *WorkerRuntime) void {
-        self.requestCancel();
-        self.cancelApprovalTurn();
-    }
-
     pub fn requestCancel(self: *WorkerRuntime) void {
         debug_trace.logf("worker", "cancel requested processing={s} queued={d}", .{ if (self.worker_processing) "true" else "false", self.queuedPromptCount() });
         debug_trace.eventf("interrupt", "cancel_requested", .{}, "processing={s} queued={d} active_tool_known=false", .{ if (self.worker_processing) "true" else "false", self.queuedPromptCount() });
@@ -860,23 +820,6 @@ pub const WorkerRuntime = struct {
         self.worker_cancel_requested.store(true, .seq_cst);
         self.stopCompactionActivityLocked();
         self.worker_cond.broadcast(io_mod.getIo());
-    }
-
-    pub fn cancelApprovalTurn(self: *WorkerRuntime) void {
-        self.worker_mutex.lockUncancelable(io_mod.getIo());
-        defer self.worker_mutex.unlock(io_mod.getIo());
-
-        self.steering_cancel_turn_id = null;
-        self.clearHandoffLocked();
-        self.worker_cancel_requested.store(true, .seq_cst);
-        self.stopCompactionActivityLocked();
-        _ = self.resolvePendingPermissionLocked(
-            permission_request.OwnedPermissionResponse.init(
-                std.heap.c_allocator,
-                .deny,
-                null,
-            ),
-        );
     }
 
     pub fn isCancelRequested(self: *const WorkerRuntime) bool {
@@ -2113,7 +2056,8 @@ pub const WorkerRuntime = struct {
     pub fn snapshotState(
         self: *WorkerRuntime,
         alloc: std.mem.Allocator,
-    ) permission_request.RequestCloneError!StateSnapshot {
+    ) StateSnapshot {
+        _ = alloc;
         self.worker_mutex.lockUncancelable(io_mod.getIo());
         defer self.worker_mutex.unlock(io_mod.getIo());
         const cancel_requested = self.worker_cancel_requested.load(.seq_cst);
@@ -2125,20 +2069,6 @@ pub const WorkerRuntime = struct {
             .cancel_requested = cancel_requested,
             .cancel_continues_turn = cancel_requested and
                 self.steering_cancel_turn_id == self.active_turn_id,
-            .pending_permission_request = if (self.permissionRequestAwaitingDecisionLocked()) blk: {
-                const request = &self.pending_permission_request_shared.?;
-                break :blk try permission_request.OwnedPermissionRequest.dupe(alloc, request.view());
-            } else null,
-            .pending_permission_review = if (self.permissionRequestAwaitingDecisionLocked())
-                if (self.pending_permission_review) |review|
-                    .{
-                        .request_id = self.pending_permission_request_shared.?.id,
-                        .review = review,
-                    }
-                else
-                    null
-            else
-                null,
         };
     }
 
@@ -2635,224 +2565,6 @@ pub const WorkerRuntime = struct {
         self.worker_mutex.lockUncancelable(io_mod.getIo());
         defer self.worker_mutex.unlock(io_mod.getIo());
         for (self.queued_prompts.items) |*prompt| try appendGrantToQueuedPrompt(alloc, prompt, tool_name, target_path);
-    }
-
-    pub fn requestPermissionBlocking(
-        self: *WorkerRuntime,
-        alloc: std.mem.Allocator,
-        request: permission_request.PermissionRequest,
-    ) permission_request.RequestCloneError!permission_request.OwnedPermissionResponse {
-        return self.requestPermissionBlockingWithReview(alloc, request, null);
-    }
-
-    pub fn requestPermissionBlockingWithReview(
-        self: *WorkerRuntime,
-        alloc: std.mem.Allocator,
-        request: permission_request.PermissionRequest,
-        review: ?*const diff_mod.FileReview,
-    ) permission_request.RequestCloneError!permission_request.OwnedPermissionResponse {
-        return self.requestPermissionBlockingObserved(alloc, request, review, null) catch |err| switch (err) {
-            error.PermissionRegistrationFailed,
-            error.PermissionCapacityExceeded,
-            => unreachable,
-            else => |request_err| return request_err,
-        };
-    }
-
-    pub const PermissionRequestObserver = struct {
-        context: *anyopaque,
-        observe_fn: *const fn (
-            *anyopaque,
-            *WorkerRuntime,
-            permission_request.PermissionRequest,
-        ) error{
-            OutOfMemory,
-            PermissionRegistrationFailed,
-            PermissionCapacityExceeded,
-        }!void,
-    };
-
-    pub fn requestPermissionBlockingObserved(
-        self: *WorkerRuntime,
-        alloc: std.mem.Allocator,
-        request: permission_request.PermissionRequest,
-        review: ?*const diff_mod.FileReview,
-        observer: ?PermissionRequestObserver,
-    ) (permission_request.RequestCloneError || error{
-        PermissionRegistrationFailed,
-        PermissionCapacityExceeded,
-    })!permission_request.OwnedPermissionResponse {
-        var shared_request: ?permission_request.OwnedPermissionRequest =
-            try permission_request.OwnedPermissionRequest.dupe(
-                alloc,
-                request,
-            );
-        errdefer if (shared_request) |*owned| owned.deinit(alloc);
-
-        self.worker_mutex.lockUncancelable(io_mod.getIo());
-        defer self.worker_mutex.unlock(io_mod.getIo());
-
-        shared_request.?.id = try self.allocatePermissionRequestIdLocked();
-        if (self.pending_permission_request_shared) |*old| old.deinit(alloc);
-        self.pending_permission_request_shared = shared_request.?;
-        shared_request = null;
-        self.pending_permission_review = review;
-        if (self.pending_permission_response) |response| {
-            self.discardPermissionResponse(response, "request_replaced");
-        }
-        self.pending_permission_response = null;
-        self.pending_permission_waiting = true;
-
-        if (observer) |value| {
-            value.observe_fn(
-                value.context,
-                self,
-                self.pending_permission_request_shared.?.view(),
-            ) catch |err| {
-                self.pending_permission_waiting = false;
-                self.pending_permission_request_shared.?.deinit(alloc);
-                self.pending_permission_request_shared = null;
-                self.pending_permission_review = null;
-                return err;
-            };
-        }
-
-        while (self.pending_permission_response == null and !self.worker_stop_requested) {
-            self.worker_cond.wait(io_mod.getIo(), &self.worker_mutex) catch break;
-        }
-
-        const response = self.pending_permission_response orelse
-            permission_request.OwnedPermissionResponse.init(alloc, .deny, null);
-        self.pending_permission_waiting = false;
-        self.pending_permission_response = null;
-        if (self.pending_permission_request_shared) |*old| {
-            old.deinit(alloc);
-            self.pending_permission_request_shared = null;
-        }
-        self.pending_permission_review = null;
-        return response;
-    }
-
-    pub fn submitPermissionResponse(
-        self: *WorkerRuntime,
-        expected_request_id: u64,
-        response: permission_request.OwnedPermissionResponse,
-    ) PermissionSubmissionResult {
-        self.worker_mutex.lockUncancelable(io_mod.getIo());
-        defer self.worker_mutex.unlock(io_mod.getIo());
-
-        if (self.permissionSubmissionBlockedLocked(expected_request_id)) |blocked| {
-            self.discardPermissionResponse(response, @tagName(blocked));
-            return blocked;
-        }
-        std.debug.assert(self.resolvePendingPermissionLocked(response));
-        return .accepted;
-    }
-
-    pub const PermissionCommitError = error{
-        OutOfMemory,
-        PermissionCommitFailed,
-        PermissionCapacityExceeded,
-    };
-
-    pub const PermissionCommit = struct {
-        context: *anyopaque,
-        commit_fn: *const fn (*anyopaque) PermissionCommitError!void,
-    };
-
-    /// Keeps canonical pending-request identity stable across a durable host
-    /// commit. The response becomes visible and the waiter wakes only after the
-    /// callback succeeds. On callback failure the owned response is discarded.
-    pub fn submitPermissionResponseAfterCommit(
-        self: *WorkerRuntime,
-        expected_request_id: u64,
-        response: permission_request.OwnedPermissionResponse,
-        commit: ?PermissionCommit,
-    ) PermissionCommitError!PermissionSubmissionResult {
-        self.worker_mutex.lockUncancelable(io_mod.getIo());
-        defer self.worker_mutex.unlock(io_mod.getIo());
-
-        if (self.permissionSubmissionBlockedLocked(expected_request_id)) |blocked| {
-            self.discardPermissionResponse(response, @tagName(blocked));
-            return blocked;
-        }
-        if (commit) |effect| effect.commit_fn(effect.context) catch |err| {
-            self.discardPermissionResponse(response, "commit_failed");
-            return err;
-        };
-        std.debug.assert(self.resolvePendingPermissionLocked(response));
-        return .accepted;
-    }
-
-    fn permissionSubmissionBlockedLocked(
-        self: *const WorkerRuntime,
-        expected_request_id: u64,
-    ) ?PermissionSubmissionResult {
-        if (!self.permissionRequestAwaitedLocked() or
-            self.pending_permission_response != null)
-        {
-            return .no_pending;
-        }
-        if (self.pending_permission_request_shared.?.id != expected_request_id) {
-            return .stale;
-        }
-        return null;
-    }
-
-    fn allocatePermissionRequestIdLocked(
-        self: *WorkerRuntime,
-    ) error{RequestIdExhausted}!u64 {
-        const request_id = self.next_permission_request_id;
-        if (request_id == 0) return error.RequestIdExhausted;
-        self.next_permission_request_id = std.math.add(
-            u64,
-            request_id,
-            1,
-        ) catch 0;
-        return request_id;
-    }
-
-    fn permissionRequestAwaitedLocked(self: *const WorkerRuntime) bool {
-        return self.worker_processing and
-            !self.worker_stop_requested and
-            self.pending_permission_waiting and
-            self.pending_permission_request_shared != null;
-    }
-
-    fn permissionRequestAwaitingDecisionLocked(
-        self: *const WorkerRuntime,
-    ) bool {
-        return self.permissionRequestAwaitedLocked() and
-            self.pending_permission_response == null;
-    }
-
-    fn resolvePendingPermissionLocked(
-        self: *WorkerRuntime,
-        response: permission_request.OwnedPermissionResponse,
-    ) bool {
-        if (!self.permissionRequestAwaitingDecisionLocked()) {
-            self.discardPermissionResponse(response, "unawaited");
-            return false;
-        }
-        self.pending_permission_response = response;
-        self.worker_cond.broadcast(io_mod.getIo());
-        return true;
-    }
-
-    fn discardPermissionResponse(
-        _: *WorkerRuntime,
-        response: permission_request.OwnedPermissionResponse,
-        reason: []const u8,
-    ) void {
-        var owned = response;
-        if (owned.feedback) |feedback| {
-            debug_trace.logf(
-                "permission",
-                "approval feedback discarded reason={s} bytes={d}",
-                .{ reason, feedback.len },
-            );
-        }
-        owned.deinit();
     }
 
     pub fn requestQuestionBatchAnswerBlocking(self: *WorkerRuntime, alloc: std.mem.Allocator, entries: []const types.QuestionBatchEntry) !?[][]u8 {
@@ -3934,7 +3646,7 @@ test "context compaction callback waits for UI persistence" {
     }
     const deadline = io_mod.milliTimestamp() + 5_000;
     while (true) {
-        var state = try runtime.snapshotState(std.testing.allocator);
+        var state = runtime.snapshotState(std.testing.allocator);
         defer state.deinit(std.testing.allocator);
         if (state.pending_event_count > 0) break;
         if (io_mod.milliTimestamp() >= deadline) return error.TestExpectedCompactionEvent;
@@ -4001,7 +3713,7 @@ test "context compaction acknowledgment commits or fails before worker continuat
         };
         const deadline = io_mod.milliTimestamp() + 5_000;
         while (true) {
-            var state = try runtime.snapshotState(alloc);
+            var state = runtime.snapshotState(alloc);
             defer state.deinit(alloc);
             if (state.pending_event_count > 0) break;
             if (io_mod.milliTimestamp() >= deadline) return error.TestExpectedCompactionEvent;
@@ -4065,7 +3777,7 @@ test "context compaction waiter exits on cancellation and rejects stale delivery
         };
         const deadline = io_mod.milliTimestamp() + 5_000;
         while (true) {
-            var state = try runtime.snapshotState(alloc);
+            var state = runtime.snapshotState(alloc);
             defer state.deinit(alloc);
             if (state.pending_event_count > 0) break;
             if (io_mod.milliTimestamp() >= deadline) return error.TestExpectedCompactionEvent;
@@ -5024,7 +4736,7 @@ test "immediate steering owns and clears only its cancellation" {
     try runtime.admitInteractivePrompt(alloc, try makePrompt(alloc, "second", "model"));
     try std.testing.expect(runtime.isCancelRequested());
     try std.testing.expect(!runtime.cancellationStopsTurn());
-    var steering_snapshot = try runtime.snapshotState(alloc);
+    var steering_snapshot = runtime.snapshotState(alloc);
     defer steering_snapshot.deinit(alloc);
     try std.testing.expect(steering_snapshot.cancel_requested);
     try std.testing.expect(steering_snapshot.cancel_continues_turn);
@@ -5055,7 +4767,7 @@ test "explicit interrupt overrides immediate steering cancellation" {
     var batch = runtime.takeEventBatch();
     defer freeEventList(alloc, &batch.events);
     try std.testing.expectEqual(@as(?u64, 41), batch.cancelled_turn_id);
-    var interrupt_snapshot = try runtime.snapshotState(alloc);
+    var interrupt_snapshot = runtime.snapshotState(alloc);
     defer interrupt_snapshot.deinit(alloc);
     try std.testing.expect(interrupt_snapshot.cancel_requested);
     try std.testing.expect(!interrupt_snapshot.cancel_continues_turn);
@@ -6223,7 +5935,7 @@ test "state snapshot reports completion queued after event batch detach" {
     defer freeEventList(alloc, &batch.events);
     try runtime.pushEvent(alloc, .{ .command_output_complete = null });
 
-    var snapshot = try runtime.snapshotState(alloc);
+    var snapshot = runtime.snapshotState(alloc);
     defer snapshot.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), snapshot.pending_event_count);
     try std.testing.expectEqual(@as(usize, 1), batch.events.items.len);
@@ -6231,41 +5943,22 @@ test "state snapshot reports completion queued after event batch detach" {
     try std.testing.expect(runtime.worker_events.items[0] == .command_output_complete);
 }
 
-fn checkStateSnapshotFailurePreservesPendingEvents(alloc: std.mem.Allocator) !void {
-    const owner_alloc = std.testing.allocator;
+fn checkStateSnapshotPreservesPendingEvents(alloc: std.mem.Allocator) !void {
     var runtime = WorkerRuntime{};
-    defer runtime.deinit(owner_alloc);
+    defer runtime.deinit(std.testing.allocator);
 
-    try runtime.pushEvent(owner_alloc, .{ .command_output_complete = null });
+    try runtime.pushEvent(std.testing.allocator, .{ .command_output_complete = null });
     runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            owner_alloc,
-            .{ .id = 17, .label = "pending command completion" },
-        );
 
-    var snapshot = runtime.snapshotState(alloc) catch |err| {
-        try std.testing.expectEqual(@as(usize, 1), runtime.worker_events.items.len);
-        try std.testing.expect(runtime.worker_events.items[0] == .command_output_complete);
-        try std.testing.expectEqualStrings(
-            "pending command completion",
-            runtime.pending_permission_request_shared.?.label,
-        );
-        return err;
-    };
+    const snapshot = runtime.snapshotState(alloc);
     defer snapshot.deinit(alloc);
     try std.testing.expectEqual(@as(usize, 1), snapshot.pending_event_count);
     try std.testing.expectEqual(@as(usize, 1), runtime.worker_events.items.len);
     try std.testing.expect(runtime.worker_events.items[0] == .command_output_complete);
 }
 
-test "state snapshot allocation failures preserve pending event ownership" {
-    try std.testing.checkAllAllocationFailures(
-        testing_allocator.no_resize,
-        checkStateSnapshotFailurePreservesPendingEvents,
-        .{},
-    );
+test "state snapshot preserves pending event ownership" {
+    try checkStateSnapshotPreservesPendingEvents(std.testing.allocator);
 }
 
 test "finalization failure latches fixed metadata and closes interactive admission" {
@@ -6404,116 +6097,9 @@ test "queue, event, snapshot, sync, history, and grant behavior" {
     try std.testing.expectEqual(@as(usize, 2), runtime.queued_prompts.items[0].grants.len);
 
     runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 1, .label = "pending" },
-        );
-    var snapshot = try runtime.snapshotState(alloc);
+    const snapshot = runtime.snapshotState(alloc);
     defer snapshot.deinit(alloc);
-    try std.testing.expectEqualStrings("pending", snapshot.pending_permission_request.?.label);
-    try std.testing.expect(
-        snapshot.pending_permission_request.?.label.ptr !=
-            runtime.pending_permission_request_shared.?.label.ptr,
-    );
-}
-
-test "permission response durable barrier commits before waiter wake" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 9, .label = "prepared action" },
-        );
-
-    const Capture = struct {
-        runtime: *WorkerRuntime,
-        committed: bool = false,
-
-        fn commit(raw: *anyopaque) WorkerRuntime.PermissionCommitError!void {
-            const self: *@This() = @ptrCast(@alignCast(raw));
-            if (self.runtime.pending_permission_response != null) {
-                return error.PermissionCommitFailed;
-            }
-            self.committed = true;
-        }
-    };
-    var capture = Capture{ .runtime = &runtime };
-    const result = try runtime.submitPermissionResponseAfterCommit(
-        9,
-        permission_request.OwnedPermissionResponse.init(alloc, .always, null),
-        .{ .context = &capture, .commit_fn = Capture.commit },
-    );
-    try std.testing.expectEqual(PermissionSubmissionResult.accepted, result);
-    try std.testing.expect(capture.committed);
-    try std.testing.expect(runtime.pending_permission_response != null);
-}
-
-test "permission response durable barrier failure does not wake waiter" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 10, .label = "prepared action" },
-        );
-
-    const Fail = struct {
-        fn commit(_: *anyopaque) WorkerRuntime.PermissionCommitError!void {
-            return error.PermissionCommitFailed;
-        }
-    };
-    try std.testing.expectError(
-        error.PermissionCommitFailed,
-        runtime.submitPermissionResponseAfterCommit(
-            10,
-            permission_request.OwnedPermissionResponse.init(alloc, .once, null),
-            .{ .context = &runtime, .commit_fn = Fail.commit },
-        ),
-    );
-    try std.testing.expect(runtime.pending_permission_response == null);
-    try std.testing.expect(runtime.pending_permission_waiting);
-}
-
-test "permission capacity rejection removes the unpublished waiter" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-
-    const Reject = struct {
-        fn observe(
-            _: *anyopaque,
-            _: *WorkerRuntime,
-            _: permission_request.PermissionRequest,
-        ) error{
-            OutOfMemory,
-            PermissionRegistrationFailed,
-            PermissionCapacityExceeded,
-        }!void {
-            return error.PermissionCapacityExceeded;
-        }
-    };
-    try std.testing.expectError(
-        error.PermissionCapacityExceeded,
-        runtime.requestPermissionBlockingObserved(
-            alloc,
-            .{ .id = 11, .label = "capacity-bound action" },
-            null,
-            .{ .context = &runtime, .observe_fn = Reject.observe },
-        ),
-    );
-    try std.testing.expect(!runtime.pending_permission_waiting);
-    try std.testing.expect(runtime.pending_permission_request_shared == null);
-    try std.testing.expect(runtime.pending_permission_review == null);
-    try std.testing.expect(runtime.pending_permission_response == null);
+    try std.testing.expect(snapshot.processing);
 }
 
 test "waitAndTakeNextPrompt emits bound skill prompt event when queued prompt has bindings" {
@@ -6565,56 +6151,6 @@ test "waitAndTakeNextPrompt emits bound skill prompt event when queued prompt ha
         events.items[0].begin_prompt_with_skill_bindings.skill_display_spans[0].display_source.?,
     );
     try std.testing.expect(events.items[0].begin_prompt_with_skill_bindings.skill_display_spans[0].owns_trailing_separator);
-}
-
-test "permission snapshot keeps the full file review borrowed and request-bound" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    var review = try diff_mod.FileReview.init(
-        alloc,
-        "",
-        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\n",
-    );
-    defer review.deinit(alloc);
-
-    runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{
-                .id = 44,
-                .label = "file_mutation",
-                .file = .{
-                    .kind = .write,
-                    .intent = .mutation,
-                    .preview = .{
-                        .path = "note.txt",
-                        .lines = &.{
-                            .{ .op = .addition, .new_line = 1, .text = "line 1" },
-                            .{ .op = .addition, .new_line = 7, .text = "line 7" },
-                        },
-                        .additions = 7,
-                        .deletions = 0,
-                        .truncated = true,
-                    },
-                    .scope = .workspace_files,
-                },
-            },
-        );
-    runtime.pending_permission_review = &review;
-
-    var snapshot = try runtime.snapshotState(alloc);
-    defer snapshot.deinit(alloc);
-
-    try std.testing.expectEqual(
-        @as(usize, 2),
-        snapshot.pending_permission_request.?.file.?.preview.lines.len,
-    );
-    try std.testing.expectEqual(@as(u64, 44), snapshot.pending_permission_review.?.request_id);
-    try std.testing.expect(snapshot.pending_permission_review.?.review == &review);
-    try std.testing.expectEqual(@as(usize, 7), snapshot.pending_permission_review.?.review.rowCount());
 }
 
 test "held turn propagation refreshes queued prompt trusted reviewer context" {
@@ -7018,12 +6554,6 @@ test "submitted text only queues while a prompt is active" {
     try std.testing.expect(runtime.worker_processing);
     try std.testing.expect(!runtime.isCancelRequested());
 
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 1, .label = "shell.run launch chrome" },
-        );
     const question_options = [_]types.QuestionOption{.{ .label = "Wait", .description = null }};
     const question_entries = [_]types.QuestionBatchEntry{.{
         .question = "Keep waiting?",
@@ -7045,8 +6575,6 @@ test "submitted text only queues while a prompt is active" {
     for (submitted) |text| {
         try runtime.enqueuePrompt(alloc, try makePrompt(alloc, text, "model"));
         try std.testing.expect(!runtime.isCancelRequested());
-        try std.testing.expect(runtime.pending_permission_response == null);
-        try std.testing.expect(runtime.pending_permission_request_shared != null);
         try std.testing.expect(runtime.pending_question_shared != null);
         try std.testing.expect(runtime.pending_question_response == .pending);
     }
@@ -7564,339 +7092,12 @@ test "semantic notice enqueue frees partial topic body and queue allocations" {
     );
 }
 
-const PermissionThreadState = struct {
-    decision: ?types.ToolPermissionDecision = null,
-    err: ?anyerror = null,
-};
-
-fn runPermissionRequest(state: *PermissionThreadState, runtime: *WorkerRuntime, label: []const u8) void {
-    var response = runtime.requestPermissionBlocking(
-        std.testing.allocator,
-        .{ .label = label },
-    ) catch |err| {
-        state.err = err;
-        return;
-    };
-    defer response.deinit();
-    state.decision = response.decision;
-}
-
-fn submitPermissionDecisionForTest(
-    runtime: *WorkerRuntime,
-    request_id: u64,
-    decision: types.ToolPermissionDecision,
-) PermissionSubmissionResult {
-    return runtime.submitPermissionResponse(
-        request_id,
-        permission_request.OwnedPermissionResponse.init(
-            std.testing.allocator,
-            decision,
-            null,
-        ),
-    );
-}
-
-fn waitForPermissionLabel(worker: *WorkerRuntime, expected: []const u8) !u64 {
-    var attempts: usize = 0;
-    while (attempts < 100) : (attempts += 1) {
-        var snapshot = try worker.snapshotState(std.testing.allocator);
-        defer snapshot.deinit(std.testing.allocator);
-        if (snapshot.pending_permission_request) |request| {
-            try std.testing.expectEqualStrings(expected, request.label);
-            try std.testing.expect(request.id != 0);
-            return request.id;
-        }
-        io_mod.sleep(1 * std.time.ns_per_ms);
-    }
-    return error.TestExpectedEqual;
-}
-
-test "permission blocking handles submit and stop" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-
-    var state = PermissionThreadState{};
-    const thread = try std.Thread.spawn(.{}, runPermissionRequest, .{ &state, &runtime, "Allow?" });
-    const request_id = try waitForPermissionLabel(&runtime, "Allow?");
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.accepted,
-        submitPermissionDecisionForTest(&runtime, request_id, .once),
-    );
-    thread.join();
-    try std.testing.expect(state.err == null);
-    try std.testing.expectEqual(types.ToolPermissionDecision.once, state.decision.?);
-    var snapshot = try runtime.snapshotState(alloc);
-    defer snapshot.deinit(alloc);
-    try std.testing.expect(snapshot.pending_permission_request == null);
-
-    var deny_state = PermissionThreadState{};
-    const deny_thread = try std.Thread.spawn(.{}, runPermissionRequest, .{ &deny_state, &runtime, "Deny?" });
-    const deny_request_id = try waitForPermissionLabel(&runtime, "Deny?");
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.accepted,
-        submitPermissionDecisionForTest(&runtime, deny_request_id, .deny),
-    );
-    deny_thread.join();
-    try std.testing.expect(deny_state.err == null);
-    try std.testing.expectEqual(types.ToolPermissionDecision.deny, deny_state.decision.?);
-    var deny_snapshot = try runtime.snapshotState(alloc);
-    defer deny_snapshot.deinit(alloc);
-    try std.testing.expect(deny_snapshot.pending_permission_request == null);
-
-    var stop_runtime = WorkerRuntime{};
-    defer stop_runtime.deinit(alloc);
-    stop_runtime.worker_processing = true;
-    var stop_state = PermissionThreadState{};
-    const stop_thread = try std.Thread.spawn(.{}, runPermissionRequest, .{ &stop_state, &stop_runtime, "Stop?" });
-    _ = try waitForPermissionLabel(&stop_runtime, "Stop?");
-    stop_runtime.requestStop();
-    stop_thread.join();
-    try std.testing.expect(stop_state.err == null);
-    try std.testing.expectEqual(types.ToolPermissionDecision.deny, stop_state.decision.?);
-    var stop_snapshot = try stop_runtime.snapshotState(alloc);
-    defer stop_snapshot.deinit(alloc);
-    try std.testing.expect(stop_snapshot.pending_permission_request == null);
-
-    var shutdown_runtime = WorkerRuntime{};
-    defer shutdown_runtime.deinit(alloc);
-    shutdown_runtime.worker_processing = true;
-    var shutdown_state = PermissionThreadState{};
-    const shutdown_thread = try std.Thread.spawn(.{}, runPermissionRequest, .{ &shutdown_state, &shutdown_runtime, "Shutdown?" });
-    _ = try waitForPermissionLabel(&shutdown_runtime, "Shutdown?");
-    shutdown_runtime.requestShutdown();
-    shutdown_thread.join();
-    try std.testing.expect(shutdown_state.err == null);
-    try std.testing.expectEqual(types.ToolPermissionDecision.deny, shutdown_state.decision.?);
-    var shutdown_snapshot = try shutdown_runtime.snapshotState(alloc);
-    defer shutdown_snapshot.deinit(alloc);
-    try std.testing.expect(shutdown_snapshot.pending_permission_request == null);
-}
-
-test "permission response accepts feedback ownership" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared = try permission_request.OwnedPermissionRequest.dupe(
-        alloc,
-        .{ .id = 44, .label = "feedback" },
-    );
-
-    const feedback = try alloc.dupe(u8, "summarize the result");
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.accepted,
-        runtime.submitPermissionResponse(
-            44,
-            permission_request.OwnedPermissionResponse.init(alloc, .once, feedback),
-        ),
-    );
-    try std.testing.expectEqualStrings(
-        "summarize the result",
-        runtime.pending_permission_response.?.feedback.?,
-    );
-}
-
-test "permission submission rejects stale ids and preserves first resolution" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 22, .label = "B" },
-        );
-
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.stale,
-        submitPermissionDecisionForTest(&runtime, 21, .always),
-    );
-    try std.testing.expect(runtime.pending_permission_response == null);
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.accepted,
-        submitPermissionDecisionForTest(&runtime, 22, .deny),
-    );
-    try std.testing.expectEqual(
-        types.ToolPermissionDecision.deny,
-        runtime.pending_permission_response.?.decision,
-    );
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.no_pending,
-        submitPermissionDecisionForTest(&runtime, 22, .once),
-    );
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.no_pending,
-        submitPermissionDecisionForTest(&runtime, 22, .always),
-    );
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.no_pending,
-        submitPermissionDecisionForTest(&runtime, 22, .deny),
-    );
-    try std.testing.expectEqual(
-        types.ToolPermissionDecision.deny,
-        runtime.pending_permission_response.?.decision,
-    );
-
-    var snapshot = try runtime.snapshotState(alloc);
-    defer snapshot.deinit(alloc);
-    try std.testing.expect(snapshot.pending_permission_request == null);
-}
-
-test "stale A decisions cannot resolve a newer B request" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-
-    var a_state = PermissionThreadState{};
-    const a_thread = try std.Thread.spawn(
-        .{},
-        runPermissionRequest,
-        .{ &a_state, &runtime, "A" },
-    );
-    const a_id = try waitForPermissionLabel(&runtime, "A");
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.accepted,
-        submitPermissionDecisionForTest(&runtime, a_id, .once),
-    );
-    a_thread.join();
-    try std.testing.expectEqual(types.ToolPermissionDecision.once, a_state.decision.?);
-
-    var b_state = PermissionThreadState{};
-    const b_thread = try std.Thread.spawn(
-        .{},
-        runPermissionRequest,
-        .{ &b_state, &runtime, "B" },
-    );
-    const b_id = try waitForPermissionLabel(&runtime, "B");
-    try std.testing.expect(b_id != a_id);
-
-    const stale_decisions = [_]types.ToolPermissionDecision{
-        .once,
-        .always,
-        .deny,
-        .deny,
-    };
-    for (stale_decisions) |decision| {
-        try std.testing.expectEqual(
-            PermissionSubmissionResult.stale,
-            submitPermissionDecisionForTest(&runtime, a_id, decision),
-        );
-    }
-    try std.testing.expect(runtime.pending_permission_response == null);
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.accepted,
-        submitPermissionDecisionForTest(&runtime, b_id, .always),
-    );
-    b_thread.join();
-    try std.testing.expectEqual(
-        types.ToolPermissionDecision.always,
-        b_state.decision.?,
-    );
-}
-
-test "permission request ids never wrap or reuse zero" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-    runtime.next_permission_request_id = std.math.maxInt(u64);
-
-    var last_state = PermissionThreadState{};
-    const last_thread = try std.Thread.spawn(
-        .{},
-        runPermissionRequest,
-        .{ &last_state, &runtime, "last id" },
-    );
-    const last_id = try waitForPermissionLabel(&runtime, "last id");
-    try std.testing.expectEqual(std.math.maxInt(u64), last_id);
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.accepted,
-        submitPermissionDecisionForTest(&runtime, last_id, .deny),
-    );
-    last_thread.join();
-    try std.testing.expect(last_state.err == null);
-
-    var exhausted_state = PermissionThreadState{};
-    const exhausted_thread = try std.Thread.spawn(
-        .{},
-        runPermissionRequest,
-        .{ &exhausted_state, &runtime, "exhausted" },
-    );
-    exhausted_thread.join();
-    try std.testing.expectEqual(
-        error.RequestIdExhausted,
-        exhausted_state.err.?,
-    );
-}
-
-test "approval turn cancellation resolves the current worker request once" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 33, .label = "current" },
-        );
-
-    runtime.cancelApprovalTurn();
-    try std.testing.expect(runtime.isCancelRequested());
-    try std.testing.expectEqual(
-        types.ToolPermissionDecision.deny,
-        runtime.pending_permission_response.?.decision,
-    );
-    try std.testing.expectEqual(
-        PermissionSubmissionResult.no_pending,
-        submitPermissionDecisionForTest(&runtime, 33, .always),
-    );
-}
-
-test "approval cancellation leaves admitted steering available for the next turn" {
-    const alloc = std.testing.allocator;
-    var runtime = WorkerRuntime{};
-    defer runtime.deinit(alloc);
-    runtime.worker_processing = true;
-    runtime.active_turn_id = 41;
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 33, .label = "current" },
-        );
-    try runtime.admitInteractivePrompt(
-        alloc,
-        try makePrompt(alloc, "continue with the correction", "model"),
-    );
-
-    runtime.cancelApprovalTurn();
-    runtime.finishProcessing();
-
-    const next = (try runtime.tryTakeNextPrompt(alloc)) orelse
-        return error.TestExpectedSteeringContinuation;
-    defer freeQueuedPrompt(alloc, next);
-    try std.testing.expect(next.delivery.isContinuation());
-    try std.testing.expectEqualStrings("continue with the correction", next.prompt);
-}
-
 test "text enqueue allocation failure preserves active interactive state" {
     const alloc = testing_allocator.no_resize;
     var runtime = WorkerRuntime{};
     defer runtime.deinit(alloc);
     runtime.worker_processing = true;
 
-    runtime.pending_permission_waiting = true;
-    runtime.pending_permission_request_shared =
-        try permission_request.OwnedPermissionRequest.dupe(
-            alloc,
-            .{ .id = 3, .label = "active permission" },
-        );
     const question_options = [_]types.QuestionOption{.{ .label = "Wait", .description = null }};
     const question_entries = [_]types.QuestionBatchEntry{.{
         .question = "Keep waiting?",
@@ -7925,12 +7126,6 @@ test "text enqueue allocation failure preserves active interactive state" {
 
     try std.testing.expectEqual(@as(usize, 0), runtime.queuedPromptCount());
     try std.testing.expect(!runtime.isCancelRequested());
-    try std.testing.expect(runtime.pending_permission_response == null);
-    try std.testing.expect(runtime.pending_permission_request_shared != null);
-    try std.testing.expectEqualStrings(
-        "active permission",
-        runtime.pending_permission_request_shared.?.label,
-    );
     try std.testing.expect(runtime.pending_question_shared != null);
     try std.testing.expect(runtime.pending_question_response == .pending);
 }

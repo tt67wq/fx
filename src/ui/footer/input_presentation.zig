@@ -1609,7 +1609,7 @@ test "compose hint row prioritizes the armed interrupt hint and shrinks it on na
     ctx.danger_status = "danger";
     ctx.danger_status_compact = "danger";
 
-    var wide = try composeHintRow(alloc, false, ctx, 96);
+    var wide = try composeHintRow(alloc, ctx, 96);
     defer wide.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, wide.items, "esc again to interrupt") != null);
     try std.testing.expect(std.mem.find(u8, wide.items, "esc again to clear") == null);
@@ -1619,7 +1619,7 @@ test "compose hint row prioritizes the armed interrupt hint and shrinks it on na
     // cue. The full-access default left hint is "full access · gpt-5.1"
     // (21 columns), so the compact variant needs a little more room than
     // the old ask-mode hint did.
-    var compact = try composeHintRow(alloc, false, ctx, 40);
+    var compact = try composeHintRow(alloc, ctx, 40);
     defer compact.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, compact.items, "esc esc interrupt") != null);
 
@@ -1629,12 +1629,12 @@ test "compose hint row prioritizes the armed interrupt hint and shrinks it on na
     // fallback holds under any ambient theme state other test files leave.
     var long_ctx = ctx;
     long_ctx.model = "gpt-5.1-preview-long";
-    var narrowest = try composeHintRow(alloc, false, long_ctx, 20);
+    var narrowest = try composeHintRow(alloc, long_ctx, 20);
     defer narrowest.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, narrowest.items, "esc esc to interrupt") != null);
 
     ctx.esc_interrupt_armed = false;
-    var clear_only = try composeHintRow(alloc, false, ctx, 96);
+    var clear_only = try composeHintRow(alloc, ctx, 96);
     defer clear_only.deinit(alloc);
     try std.testing.expect(std.mem.find(u8, clear_only.items, "esc again to clear") != null);
 }
@@ -1651,7 +1651,7 @@ test "compose hint row keeps model in left hint text" {
         .input = &input,
     };
 
-    var row = try composeHintRow(std.testing.allocator, false, ctx, 32);
+    var row = try composeHintRow(std.testing.allocator, ctx, 32);
     defer row.deinit(std.testing.allocator);
 
     try std.testing.expect(std.mem.startsWith(u8, row.items, ui_render.statusline_style));
@@ -1670,7 +1670,7 @@ test "compose hint row replaces model status with setup navigation" {
         .active_source = null,
     };
 
-    var root = try composeHintRow(std.testing.allocator, false, ctx, 96);
+    var root = try composeHintRow(std.testing.allocator, ctx, 96);
     defer root.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, root.items, "↑↓ navigate") != null);
     try std.testing.expect(std.mem.find(u8, root.items, "enter open") != null);
@@ -1679,7 +1679,7 @@ test "compose hint row replaces model status with setup navigation" {
 
     ctx.auth_picker.stage = .connections;
     ctx.auth_picker.selected_choice = .{ .action = .login };
-    var child = try composeHintRow(std.testing.allocator, false, ctx, 96);
+    var child = try composeHintRow(std.testing.allocator, ctx, 96);
     defer child.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, child.items, "esc back") != null);
 }
@@ -1696,7 +1696,7 @@ test "compose hint row keeps the intrinsic fast marker visible" {
         .input = &input,
     };
 
-    var row = try composeHintRow(std.testing.allocator, false, ctx, 96);
+    var row = try composeHintRow(std.testing.allocator, ctx, 96);
     defer row.deinit(std.testing.allocator);
 
     try std.testing.expect(std.mem.find(u8, row.items, "gpt-5.1 · ⚡︎") != null);
@@ -1708,7 +1708,7 @@ test "compose hint row does not advertise background terminals" {
     var ctx = testRenderContext(&input);
     ctx.shimmer_pos = 1;
 
-    var row = try composeHintRow(std.testing.allocator, false, ctx, 96);
+    var row = try composeHintRow(std.testing.allocator, ctx, 96);
     defer row.deinit(std.testing.allocator);
 
     try std.testing.expect(std.mem.find(u8, row.items, "gpt-5.1") != null);
@@ -1730,7 +1730,7 @@ test "compose hint row right-aligns upgrade status" {
         .input = &input,
     };
 
-    var row = try composeHintRow(std.testing.allocator, false, ctx, 48);
+    var row = try composeHintRow(std.testing.allocator, ctx, 48);
     defer row.deinit(std.testing.allocator);
 
     // The full-access label leaves 17 columns for the left hint, so the
@@ -1741,7 +1741,7 @@ test "compose hint row right-aligns upgrade status" {
 
     // A wider row keeps the whole model label beside the same right-aligned
     // status.
-    var wide = try composeHintRow(std.testing.allocator, false, ctx, 64);
+    var wide = try composeHintRow(std.testing.allocator, ctx, 64);
     defer wide.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, wide.items, "gpt-5.1") != null);
     try std.testing.expect(std.mem.find(u8, wide.items, "update ready: ctrl+g to reload") != null);
@@ -1762,7 +1762,7 @@ test "compose hint row right-aligns upgrade status after styled auto mode" {
     };
 
     ui_render.initTheme(false, null);
-    var row = try composeHintRow(std.testing.allocator, false, ctx, 56);
+    var row = try composeHintRow(std.testing.allocator, ctx, 56);
     defer row.deinit(std.testing.allocator);
 
     try std.testing.expect(std.mem.find(u8, row.items, "auto") != null);
@@ -1779,18 +1779,18 @@ test "compose hint row prioritizes red yolo warning with compact fallback" {
     ctx.danger_status = "Full access enabled: fx permission checks disabled";
     ctx.danger_status_compact = "Full access";
 
-    var full = try composeHintRow(std.testing.allocator, false, ctx, 80);
+    var full = try composeHintRow(std.testing.allocator, ctx, 80);
     defer full.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, full.items, ctx.danger_status) != null);
     try std.testing.expect(std.mem.find(u8, full.items, ui_render.red_style) != null);
 
-    var compact = try composeHintRow(std.testing.allocator, false, ctx, 24);
+    var compact = try composeHintRow(std.testing.allocator, ctx, 24);
     defer compact.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, compact.items, ctx.danger_status_compact) != null);
     try std.testing.expect(std.mem.find(u8, compact.items, ctx.danger_status) == null);
 
     ctx.esc_clear_armed = true;
-    var suppressed = try composeHintRow(std.testing.allocator, false, ctx, 80);
+    var suppressed = try composeHintRow(std.testing.allocator, ctx, 80);
     defer suppressed.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, suppressed.items, "esc again to clear") != null);
     try std.testing.expect(std.mem.find(u8, suppressed.items, "Full access") == null);
@@ -1805,17 +1805,17 @@ test "compose hint row yields the yolo warning to a pending ctrl+c quit hint" {
     ctx.ctrl_c_pending = true;
 
     // Reported as unpainted so the warning's visible budget pauses.
-    try std.testing.expectEqualStrings("", dangerStatusText(false, ctx, 60));
+    try std.testing.expectEqualStrings("", dangerStatusText(ctx, 60));
 
-    var pending = try composeHintRow(std.testing.allocator, false, ctx, 60);
+    var pending = try composeHintRow(std.testing.allocator, ctx, 60);
     defer pending.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, pending.items, "press ctrl+c again to exit") != null);
     try std.testing.expect(std.mem.find(u8, pending.items, "Full access") == null);
 
     ctx.ctrl_c_pending = false;
-    try std.testing.expectEqualStrings(ctx.danger_status, dangerStatusText(false, ctx, 60));
+    try std.testing.expectEqualStrings(ctx.danger_status, dangerStatusText(ctx, 60));
 
-    var resumed = try composeHintRow(std.testing.allocator, false, ctx, 60);
+    var resumed = try composeHintRow(std.testing.allocator, ctx, 60);
     defer resumed.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, resumed.items, ctx.danger_status) != null);
     try std.testing.expect(std.mem.find(u8, resumed.items, "press ctrl+c again to exit") == null);
@@ -1861,7 +1861,7 @@ test "question hint row excludes model and upgrade status at supported widths" {
         ctx.question = prompt.projection();
         ctx.model = "model-x";
         ctx.upgrade_status = "update ready: ctrl+g to reload";
-        var row = try composeHintRow(std.testing.allocator, false, ctx, case.width);
+        var row = try composeHintRow(std.testing.allocator, ctx, case.width);
         defer row.deinit(std.testing.allocator);
 
         try std.testing.expect(std.mem.find(u8, row.items, case.hint) != null);
@@ -1890,12 +1890,12 @@ test "question hint row right-aligns batch progress and drops it when narrow" {
     var ctx = testRenderContext(&input);
     ctx.question = prompt.projection();
 
-    var row = try composeHintRow(std.testing.allocator, false, ctx, 120);
+    var row = try composeHintRow(std.testing.allocator, ctx, 120);
     defer row.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, row.items, "  Question 1 of 3") != null);
     try std.testing.expect(display_width.visibleWidthIgnoringAnsi(row.items) <= 120);
 
-    var narrow = try composeHintRow(std.testing.allocator, false, ctx, 40);
+    var narrow = try composeHintRow(std.testing.allocator, ctx, 40);
     defer narrow.deinit(std.testing.allocator);
     try std.testing.expect(std.mem.find(u8, narrow.items, "Question 1 of 3") == null);
 }
@@ -1910,7 +1910,7 @@ test "question hint assigns tab to question pagination" {
     var ctx = testRenderContext(&input);
     ctx.question = prompt.projection();
 
-    var row = try composeHintRow(std.testing.allocator, false, ctx, 120);
+    var row = try composeHintRow(std.testing.allocator, ctx, 120);
     defer row.deinit(std.testing.allocator);
 
     try std.testing.expect(std.mem.find(u8, row.items, "tab questions") != null);

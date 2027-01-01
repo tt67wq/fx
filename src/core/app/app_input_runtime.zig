@@ -33,7 +33,6 @@ const image_attachments = @import("../images/image_attachments.zig");
 const image_commands = @import("../images/image_commands.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const model_cache_runtime = @import("model_cache_runtime.zig");
-const permission_request = @import("../permissions/permission_request.zig");
 const permissions = @import("../permissions/permissions.zig");
 const session_commands = @import("../session/session_commands.zig");
 const session_catalog = @import("../session/session_catalog.zig");
@@ -2869,20 +2868,6 @@ const FakeApprovalCancelWorker = struct {
         self.record(.request_cancel);
     }
 
-    pub fn cancelApprovalTurn(self: *FakeApprovalCancelWorker) void {
-        self.requestCancel();
-    }
-
-    fn submitPermissionResponse(
-        _: *FakeApprovalCancelWorker,
-        _: u64,
-        response: permission_request.OwnedPermissionResponse,
-    ) worker_runtime.PermissionSubmissionResult {
-        var owned = response;
-        owned.deinit();
-        return .accepted;
-    }
-
     pub fn submitQuestionBatchAnswer(_: *FakeApprovalCancelWorker, _: std.mem.Allocator, _: ?[]const []const u8, _: ?worker_runtime.QuestionResumeObserver) !void {}
 };
 
@@ -3053,12 +3038,6 @@ const RoutingUpgradeStatus = struct {
 const RoutingWorker = struct {
     compaction: @import("../output/compaction_activity.zig").State = .{},
 
-    submitted_permission: ?ToolPermissionDecision = null,
-    submitted_permission_feedback: [64]u8 = undefined,
-    submitted_permission_feedback_len: usize = 0,
-    active_permission_request_id: ?u64 = null,
-    permission_response: ?ToolPermissionDecision = null,
-    resize_signal_on_submit: ?*shell_runtime.ResizeApprovalInterlock = null,
     question_cancelled: bool = false,
     cancel_requested_when_question_cancelled: bool = false,
     submitted_question_answer: [64]u8 = undefined,
@@ -3112,45 +3091,6 @@ const RoutingWorker = struct {
 
     pub fn interactiveAdmissionSnapshot(self: *RoutingWorker) worker_runtime.InteractiveAdmissionSnapshot {
         return self.admission_snapshot;
-    }
-
-    pub fn cancelApprovalTurn(self: *RoutingWorker) void {
-        self.cancel_requested = true;
-        if (self.active_permission_request_id != null and
-            self.permission_response == null)
-        {
-            self.permission_response = .deny;
-        }
-    }
-
-    pub fn submitPermissionResponse(
-        self: *RoutingWorker,
-        request_id: u64,
-        response: permission_request.OwnedPermissionResponse,
-    ) worker_runtime.PermissionSubmissionResult {
-        var owned = response;
-        defer owned.deinit();
-        const decision = owned.decision;
-        if (owned.feedback) |feedback| {
-            self.submitted_permission_feedback_len = @min(
-                feedback.len,
-                self.submitted_permission_feedback.len,
-            );
-            @memcpy(
-                self.submitted_permission_feedback[0..self.submitted_permission_feedback_len],
-                feedback[0..self.submitted_permission_feedback_len],
-            );
-        }
-        if (self.resize_signal_on_submit) |interlock| {
-            interlock.noteResizeSignal();
-        }
-        if (self.active_permission_request_id) |active_id| {
-            if (self.permission_response != null) return .no_pending;
-            if (request_id != active_id) return .stale;
-            self.permission_response = decision;
-        }
-        self.submitted_permission = decision;
-        return .accepted;
     }
 
     pub fn submitQuestionBatchAnswer(self: *RoutingWorker, _: std.mem.Allocator, answers: ?[]const []const u8, on_resume: ?worker_runtime.QuestionResumeObserver) !void {
@@ -5240,7 +5180,6 @@ test "app_input_runtime ctrl-l preserves an active inline picker" {
         &app,
         .{ .composer_shortcut = .redraw },
         .redraw,
-        null,
         null,
         false,
         4096,
@@ -8514,7 +8453,6 @@ test "app_input_runtime active multiline history moves vertically before advanci
         .history_up,
         null,
         null,
-        null,
         false,
         4096,
     );
@@ -10271,7 +10209,6 @@ test "composer shortcut line delete handles decoded and raw mutations" {
             .delete_to_line_start,
             .delete_to_line_start,
             null,
-            null,
             false,
             4096,
         );
@@ -10323,7 +10260,7 @@ test "Ctrl+X with no other agent to switch to leaves the draft as it is" {
     try app.input_runtime.edit_state.setText(alloc, "one two");
     app.input_runtime.edit_state.cursor = 3;
 
-    _ = try Runtime(RoutingFakeApp).routeResolvedEscapeAction(&app, .open_agent_list, null, null, null, false, 4096);
+    _ = try Runtime(RoutingFakeApp).routeResolvedEscapeAction(&app, .open_agent_list, null, null, false, 4096);
     try std.testing.expectEqualStrings("one two", app.input_runtime.edit_state.input.items);
     try std.testing.expectEqual(@as(usize, 3), app.input_runtime.edit_state.cursor);
 }
@@ -10363,7 +10300,6 @@ test "composer shortcut line delete preserves no-op picker redraw and metadata s
         .delete_to_line_start,
         .delete_to_line_start,
         null,
-        null,
         false,
         4096,
     );
@@ -10377,7 +10313,6 @@ test "composer shortcut line delete preserves no-op picker redraw and metadata s
         &app,
         .delete_to_line_end,
         .delete_to_line_end,
-        null,
         null,
         false,
         4096,

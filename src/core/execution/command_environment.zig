@@ -101,31 +101,6 @@ pub fn commandFromPermissionIdentity(identity: []const u8) []const u8 {
     return rest[shell_len + 2 ..];
 }
 
-pub fn formatApprovalCommand(
-    alloc: std.mem.Allocator,
-    environment: Environment,
-    command: []const u8,
-) ![]u8 {
-    return switch (environment) {
-        .legacy => alloc.print(
-            "# shell.run profile=omitted (legacy)\n{s}",
-            .{command},
-        ),
-        .workspace_clean => alloc.print(
-            "# shell.run profile=clean workspace=root-fixed\n{s}",
-            .{command},
-        ),
-        .clean => |path| alloc.print(
-            "# shell.run profile=clean shell={s}\n{s}",
-            .{ path, command },
-        ),
-        .user => |path| alloc.print(
-            "# shell.run profile=user shell={s}\n{s}",
-            .{ path, command },
-        ),
-    };
-}
-
 pub const Host = enum {
     native,
     workspace_clean,
