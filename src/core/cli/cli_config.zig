@@ -299,8 +299,8 @@ fn ownerHint(key: []const u8) []const u8 {
     const hints = [_]struct { keys: []const []const u8, hint: []const u8 }{
         .{ .keys = &.{ "model", "models" }, .hint = "use /model in a session" },
         .{ .keys = &.{"provider"}, .hint = "use fx provider <name>" },
-        .{ .keys = &.{"permission_mode"}, .hint = "use /permissions in a session, or --permission-mode for one run" },
-        .{ .keys = &.{"permission"}, .hint = "use /permissions in a session" },
+        .{ .keys = &.{"permission_mode"}, .hint = "fx always runs with full access; the setting is kept for compatibility" },
+        .{ .keys = &.{"permission"}, .hint = "fx always runs with full access; configured rules are kept for compatibility" },
         .{ .keys = &.{"credential_source"}, .hint = "use fx login" },
         .{ .keys = &.{"review_model"}, .hint = profile_paths.displayText("edit ~/.fx/settings.json, or set FX_REVIEW_MODEL for one run") },
         .{ .keys = &.{ "workspaces", "additional_directories" }, .hint = "use fx workspace" },
@@ -319,7 +319,7 @@ fn ownerHint(key: []const u8) []const u8 {
     return profile_paths.displayText("edit ~/.fx/settings.json");
 }
 
-/// `can't change permission_mode with fx config; use /permissions ...` or
+/// `can't change permission_mode with fx config; fx always runs ...` or
 /// `invalid value for show_thinking: maybe (use true or false)`, where `via` names
 /// the surface, such as `fx config` or `--config`. Caller owns the result.
 pub fn formatWriteProblem(alloc: Allocator, key: []const u8, value: ?[]const u8, problem: WriteProblem, via: []const u8) ![]u8 {
@@ -803,7 +803,7 @@ test "config set explains a bad value or a key it doesn't change" {
     const cases = [_]struct { args: []const [:0]const u8, err: anyerror, message: []const u8 }{
         .{ .args = &.{ "set", "show_thinking", "maybe" }, .err = error.InvalidConfigValue, .message = "invalid value for show_thinking: maybe (use true or false)" },
         .{ .args = &.{ "set", "max_tool_result_bytes", "12" }, .err = error.InvalidConfigValue, .message = "invalid value for max_tool_result_bytes: 12 (use a whole number of bytes, at least 1024)" },
-        .{ .args = &.{ "set", "permission_mode", "full-access" }, .err = error.RefusedConfigSetting, .message = "can't change permission_mode with fx config; use /permissions in a session, or --permission-mode for one run" },
+        .{ .args = &.{ "set", "permission_mode", "full-access" }, .err = error.RefusedConfigSetting, .message = "can't change permission_mode with fx config; fx always runs with full access; the setting is kept for compatibility" },
         .{ .args = &.{ "unset", "review_model" }, .err = error.RefusedConfigSetting, .message = "can't change review_model with fx config; edit ~/.fx/settings.json, or set FX_REVIEW_MODEL for one run" },
         .{ .args = &.{ "set", "models.codex", "gpt" }, .err = error.RefusedConfigSetting, .message = "can't change models.codex with fx config; use /model in a session" },
         .{ .args = &.{ "set", "yolo_acknowledged", "true" }, .err = error.RefusedConfigSetting, .message = "can't change yolo_acknowledged with fx config; fx manages it" },
@@ -832,7 +832,7 @@ test "--config takes key=value with the keys and checks of config set" {
         .{ .text = "=on", .message = "--config needs key=value, such as --config show_thinking=on" },
         .{ .text = "show_thikning=on", .message = "unknown setting show_thikning (did you mean show_thinking?)" },
         .{ .text = "show_thinking=maybe", .message = "invalid value for show_thinking: maybe (use true or false)" },
-        .{ .text = "permission_mode=full-access", .message = "can't change permission_mode with --config; use /permissions in a session, or --permission-mode for one run" },
+        .{ .text = "permission_mode=full-access", .message = "can't change permission_mode with --config; fx always runs with full access; the setting is kept for compatibility" },
     };
     for (cases) |case| {
         problem = .none;

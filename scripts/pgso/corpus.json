@@ -252,17 +252,6 @@
       "test_file": "tui-startup.test.ts"
     },
     {
-      "name": "e2e-permission-errors",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./permission-errors.test.ts"
-      ],
-      "test_file": "permission-errors.test.ts"
-    },
-    {
       "name": "e2e-tui-resize",
       "argv": [
         "bun",
@@ -376,17 +365,6 @@
       "requires_tmux": false
     },
     {
-      "name": "verify-auto-mode-reliability",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./auto-mode-reliability.test.ts"
-      ],
-      "test_file": "auto-mode-reliability.test.ts"
-    },
-    {
       "name": "verify-sessions",
       "argv": [
         "bun",
@@ -488,17 +466,6 @@
         "./tui-composer-edit-contracts.test.ts"
       ],
       "test_file": "tui-composer-edit-contracts.test.ts"
-    },
-    {
-      "name": "verify-tui-permissions-panel",
-      "argv": [
-        "bun",
-        "test",
-        "--max-concurrency",
-        "1",
-        "./tui-permissions-panel.test.ts"
-      ],
-      "test_file": "tui-permissions-panel.test.ts"
     },
     {
       "name": "verify-tui-effort-menu",

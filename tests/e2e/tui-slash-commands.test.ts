@@ -11,7 +11,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FX_BIN, HAS_API_KEY } from "../evals/eval-helpers";
-import { closeStatusPanel, lastTranscriptRow, panelSession, readPermissionsPanel, readStatusPanel, showsStatusPanel, waitForStatusPanel } from "./info-panel";
 import {
   FAKE_GATEWAY_MODEL,
   fakeGatewayFinalText,
@@ -22,6 +21,7 @@ import {
   TmuxSession,
   tmuxAvailable,
 } from "./tmux-helpers";
+import { closeStatusPanel, lastTranscriptRow, panelSession, readStatusPanel, showsStatusPanel, waitForStatusPanel } from "./info-panel";
 
 const TMUX_SKIP = !tmuxAvailable();
 const SKIP = TMUX_SKIP || !HAS_API_KEY;
@@ -130,27 +130,6 @@ describe.skipIf(TMUX_SKIP)("tui: no-key slash commands", () => {
     TIMEOUT,
   );
 
-  test(
-    "/permissions shows the mode and how to change it in a panel and leaves a live composer",
-    async () => {
-      const launched = await launchNoKeyAndWait();
-      session = launched.terminal;
-
-      const panel = await readPermissionsPanel(session, 5_000);
-      expect(["ask", "auto"]).toContain(panel.fields.Mode);
-      expect(panel.labels.indexOf("Change mode")).toBeGreaterThan(panel.labels.indexOf("Mode"));
-      expect(panel.fields["Change mode"]).toBe("/permissions ask, auto, full-access, or reset");
-      expect(await session.captureFullScrollback()).not.toContain("* permissions:");
-
-      await session.sendLiteral("composer-still-usable");
-      const pane = await session.waitForText("composer-still-usable", 5_000);
-      expect(pane).toContain("composer-still-usable");
-      expect(session.paneStatus()).toEqual({ dead: false, status: null });
-      expect(readFileSync(launched.stderrPath, "utf8")).toBe("");
-    },
-    TIMEOUT,
-  );
-
   /// A 60x12 shell over `gateway`, recording to a tape, for the tests of the
   /// `/status` panel in a terminal too short for all of it.
   async function launchShortTerminal(name: string): Promise<{ stderrPath: string; tapePath: string }> {
@@ -211,7 +190,7 @@ describe.skipIf(TMUX_SKIP)("tui: no-key slash commands", () => {
       const panel = await waitForStatusPanel(session!, 5_000);
       expect(panel.labels[0]).toBe("Session");
       expect(panel.labels.at(-1)).toBe("Build");
-      expect(panel.fields.Permissions).toBe("auto");
+      expect(panel.fields.Permissions).toBe("full access");
       expect((await session!.capturePane()).split("\n").map((row) => row.trimEnd())).toContain(kept);
       await closeStatusPanel(session!, 5_000);
       await session!.waitForComposer(5_000);

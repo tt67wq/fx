@@ -8,13 +8,6 @@ export type FooterBlock = {
   hasTopDivider: boolean;
 };
 
-export type FileApprovalBlock = {
-  topDivider: number;
-  bottomDivider: number;
-  lines: string[];
-  text: string;
-};
-
 export function readTrace(path: string): string {
   if (!existsSync(path)) return "";
   return readFileSync(path, "utf8");
@@ -119,55 +112,6 @@ export function assertSingleFooter(
     return footers[0] ?? null;
   }
   return footers[0]!;
-}
-
-export function findActiveFileApprovalBlock(
-  grid: string[],
-): FileApprovalBlock | null {
-  const wholeScreen = grid.map(normalizeGridLine);
-  const screenText = wholeScreen.join("\n");
-  if (
-    screenText.includes("Apply this change?") ||
-    screenText.includes("Reveal that this file already matches?")
-  ) {
-    return {
-      topDivider: 0,
-      bottomDivider: Math.max(0, wholeScreen.length - 1),
-      lines: wholeScreen,
-      text: screenText,
-    };
-  }
-
-  const dividers = grid.flatMap((line, index) =>
-    isDividerRow(line) ? [index] : []
-  );
-  for (let index = dividers.length - 2; index >= 0; index--) {
-    const topDivider = dividers[index]!;
-    const bottomDivider = dividers[index + 1]!;
-    const lines = grid
-      .slice(topDivider + 1, bottomDivider)
-      .map(normalizeGridLine);
-    const text = lines.join("\n");
-    if (
-      text.includes("Apply this change?") ||
-      text.includes("Reveal that this file already matches?")
-    ) {
-      return { topDivider, bottomDivider, lines, text };
-    }
-  }
-  return null;
-}
-
-export function assertActiveFileApprovalBlock(
-  grid: string[],
-  failures: string[],
-  label: string,
-): FileApprovalBlock | null {
-  const block = findActiveFileApprovalBlock(grid);
-  if (!block) {
-    failures.push(`${label}: active file approval block was not found`);
-  }
-  return block;
 }
 
 export function assertPaneContains(

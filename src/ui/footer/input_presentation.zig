@@ -460,7 +460,6 @@ fn authPickerInteractionHint(view: auth_runtime.PickerView, width: u16) ?[]const
 
 pub fn composeHintRow(
     alloc: Allocator,
-    approval_active: bool,
     ctx: RenderContext,
     width: u16,
 ) !std.ArrayList(u8) {
@@ -469,13 +468,12 @@ pub fn composeHintRow(
         questionInteractionHint(projection, width, &question_hint_buf)
     else
         null;
-    const auth_hint = if (!approval_active and question_hint == null and !ctx.ctrl_c_pending)
+    const auth_hint = if (question_hint == null and !ctx.ctrl_c_pending)
         authPickerInteractionHint(ctx.auth_picker, width)
     else
         null;
     var hint_buf: [max_status_line_len]u8 = undefined;
     const base_hint_line = ui_render.buildHintLine(
-        approval_active,
         ctx.has_api_key,
         ctx.model,
         ctx.permission_mode,
@@ -496,7 +494,7 @@ pub fn composeHintRow(
         base_hint_line;
 
     const width_usize: usize = width;
-    const danger_text = dangerStatusText(approval_active, ctx, width);
+    const danger_text = dangerStatusText(ctx, width);
     // The armed interrupt hint shrinks through compact variants so narrow
     // terminals still show the confirming-press cue; when no variant fits
     // beside the left hint, the cue owns the whole row like ctrl+c does.
@@ -574,13 +572,12 @@ pub fn composeHintRow(
 }
 
 pub fn dangerStatusText(
-    approval_active: bool,
     ctx: RenderContext,
     width: u16,
 ) []const u8 {
     // Transient interaction hints own the whole row: the warning is placed at
     // an absolute column and would overwrite them on narrow terminals.
-    if (approval_active or ctx.question != null or ctx.esc_clear_armed or ctx.esc_interrupt_armed or ctx.ctrl_c_pending) return "";
+    if (ctx.question != null or ctx.esc_clear_armed or ctx.esc_interrupt_armed or ctx.ctrl_c_pending) return "";
     if (ctx.danger_status.len > 0 and
         display_width.visibleWidth(ctx.danger_status) <= width)
     {

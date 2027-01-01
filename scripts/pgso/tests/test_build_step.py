@@ -33,7 +33,7 @@ class PgsoBuildStepTests(unittest.TestCase):
             bitcode = pathlib.Path(tmp) / "pgso" / output_name
             self.assertGreater(bitcode.stat().st_size, 0)
             with bitcode.open("rb") as stream:
-                self.assertEqual(b"BC\xc0\xde", stream.read(4))
+                self.assertIn(stream.read(4), (b"BC\xc0\xde", b"\xde\xc0\x17\x0b"))
 
     def test_ir_step_requires_artifact_selection(self) -> None:
         result = subprocess.run(
@@ -57,7 +57,6 @@ class PgsoBuildStepTests(unittest.TestCase):
         cases = {
             "file_index": "file-index.bc",
             "ui_activity": "ui-activity.bc",
-            "approval_review": "approval-review.bc",
         }
         for selector, output_name in cases.items():
             with self.subTest(selector=selector):

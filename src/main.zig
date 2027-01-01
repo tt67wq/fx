@@ -158,7 +158,6 @@ const ui_program_status = @import("ui/terminal/program_status.zig");
 const transcript_runtime = @import("ui/transcript/runtime.zig");
 const resume_projection = @import("ui/transcript/resume_projection.zig");
 const assistant_pacer = @import("ui/assistant/pacer.zig");
-const approval_prompt = @import("core/permissions/approval_prompt.zig");
 const permission_request = @import("core/permissions/permission_request.zig");
 
 const Allocator = std.mem.Allocator;
@@ -178,8 +177,6 @@ const WorkerRuntime = worker_runtime.WorkerRuntime;
 const SessionRuntime = session_runtime.SessionRuntime;
 const PromptHistoryRuntime = prompt_history_runtime.PromptHistoryRuntime;
 const ToolExecutionResult = agent_runtime.ToolExecutionResult;
-const ApprovalPrompt = approval_prompt.ApprovalPrompt;
-const ApprovalScreenState = footer_runtime.ApprovalScreenState;
 const QuestionPrompt = question_prompt.QuestionPrompt;
 const InputRuntime = core_input_runtime.Runtime;
 const TerminalInputRuntime = ui_input.Runtime;
@@ -548,7 +545,6 @@ const App = struct {
 
     prompt_history: PromptHistoryRuntime = .{},
     requested_resume: ?cli_surface.ResumeTarget = null,
-    approval_screen: ApprovalScreenState = .{},
 
     should_exit: bool = false,
     input_runtime: InputRuntime = .{},
@@ -816,7 +812,7 @@ const App = struct {
         HerdrAppRuntime.reportWorking(self);
     }
 
-    /// `agent`'s turn needs the user: an approval or a question.
+    /// `agent`'s turn needs the user: a question or a request only they can continue.
     pub fn dispatchAttentionRequired(
         self: *App,
         agent: *agents.Agent,
@@ -1020,7 +1016,6 @@ const App = struct {
         main_agent.session.deinit(self.alloc);
         self.permission_engine.deinit(self.alloc);
         app_permission_runtime.Runtime(App).deinitSessionGrants(self, main_agent);
-        main_agent.approval_prompt.deinit(self.alloc);
         main_agent.question_prompt.deinit(self.alloc);
 
         main_agent.change_tracker.deinit(std.heap.c_allocator);
@@ -2673,8 +2668,8 @@ const App = struct {
     fn nativeClearProbeEligible(self: *const App, agent: *const agents.Agent, byte: u8) bool {
         if (byte < 32 or byte == 127) return false;
         if (io_mod.getenv("TMUX") != null) return false;
-        // An alternate-screen surface (full transcript, approval review,
-        // catalog menu) owns the terminal cursor. The probe compares against
+        // An alternate-screen surface (full transcript, catalog menu) owns
+        // the terminal cursor. The probe compares against
         // the main-grid footer row, so any response from the alternate screen
         // is a guaranteed false mismatch; never begin while one is active.
         if (self.terminal.alternate_screen_owner != .none) return false;
@@ -2683,7 +2678,6 @@ const App = struct {
             self.input_runtime.paste.active() or
             self.terminal_input_runtime.hasPendingTerminalAction() or
             agent.question_prompt.isActive() or
-            agent.approval_prompt.isActive() or
             self.auth.apiKeyEntryActive() or
             !self.shell.has_committed_frame or
             !self.shell.footer_viewport.has_frame or
@@ -3020,8 +3014,7 @@ const App = struct {
         }
         if (!self.shell.fullTranscriptActive() and
             self.shell.takeReadyFullTranscriptOpen() and
-            self.terminal.alternate_screen_owner == .none and
-            !self.screenAgent().approval_prompt.isActive())
+            self.terminal.alternate_screen_owner == .none)
         {
             try app_lifecycle.openFullTranscript(
                 self.alloc,
@@ -3147,7 +3140,7 @@ const App = struct {
         // keys and paints before applying them.
         try WorkerAppRuntime.tickWithinBudget(self, agent, handlers, app_worker_runtime.interactive_drain_budget_ns);
         const now_ns = io_mod.nanoTimestamp();
-        if (!agent.approval_prompt.isActive() and !agent.question_prompt.isActive() and !self.auth.apiKeyEntryActive()) {
+        if (!agent.question_prompt.isActive() and !self.auth.apiKeyEntryActive()) {
             try app_worker_runtime.flushReasoningDisplay(self);
             try self.pacer.tick(self.alloc, now_ns, self.pacerCallbacks());
         } else {
@@ -3171,18 +3164,6 @@ const App = struct {
         if (!InputAppRuntime.holdFrameForFileListing(self, self.screenAgent(), app_permission_runtime.monotonicMillis())) try self.flushRequestedFrame();
         try SessionAppRuntime.settlePendingLiveSessionTransition(self, self.screenAgent());
         if (try InputAppRuntime.flushDeferredSessionInput(self, input_limits, max_prompt_history)) try self.flushRequestedFrame();
-    }
-
-    pub fn admitPendingApprovalResize(self: *App) bool {
-        return self.admitPendingResizeSignal("approval_input");
-    }
-
-    pub fn claimApprovalAffirmative(_: *App) bool {
-        return resize_interlock.claimAffirmative();
-    }
-
-    pub fn releaseApprovalAffirmative(_: *App) void {
-        resize_interlock.releaseAffirmative();
     }
 
     pub fn admitPendingResizeSignal(self: *App, source: []const u8) bool {

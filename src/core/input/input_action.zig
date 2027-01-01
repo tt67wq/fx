@@ -1,6 +1,5 @@
 const std = @import("std");
 const question_prompt = @import("../agent/question_prompt.zig");
-const approval_decision = @import("../permissions/approval_decision.zig");
 
 /// Describes a mouse-wheel direction after terminal input has been decoded by UI.
 pub const MouseWheel = enum {
@@ -110,7 +109,6 @@ pub const Action = union(enum) {
 pub const RawTerminalInput = struct {
     byte: u8,
     composer_shortcut: ?ShortcutAction = null,
-    approval_action: ?approval_decision.Action = null,
     question_action: ?question_prompt.Action = null,
 };
 
@@ -119,7 +117,6 @@ pub const RawTerminalInput = struct {
 pub const DecodedTerminalAction = struct {
     action: Action,
     composer_shortcut: ?ShortcutAction = null,
-    approval_focused_edit: ?approval_decision.DraftAction = null,
     question_action: ?question_prompt.Action = null,
     cancel_pending: bool = false,
 };

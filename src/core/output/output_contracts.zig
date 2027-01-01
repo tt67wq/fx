@@ -878,9 +878,7 @@ pub const PermissionsSnapshot = struct {
                 .{ rule.id, rule.decision, rule.identity },
             )) });
         }
-        try rows.append(alloc, .{ .label = "Change mode", .value = "/permissions ask, auto, full-access, or reset" });
-        try rows.append(alloc, .{ .label = "Remember", .value = "/permissions remember allow|deny <tool-name> <arguments-json>" });
-        try rows.append(alloc, .{ .label = "Revoke", .value = "/permissions revoke <rule-id>" });
+        try rows.append(alloc, .{ .label = "Change mode", .value = "/permissions full-access or reset (always full access)" });
         return rows.toOwnedSlice(alloc);
     }
 

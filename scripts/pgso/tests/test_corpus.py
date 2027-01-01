@@ -35,7 +35,6 @@ TRAINING_E2E_TESTS = (
     "vision-route-fake-gateway.test.ts",
     "session-recovery.test.ts",
     "tui-startup.test.ts",
-    "permission-errors.test.ts",
     "tui-resize.test.ts",
     "tui-render-stress.test.ts",
     "tui-full-transcript-brutal.test.ts",
@@ -49,7 +48,6 @@ TRAINING_E2E_TESTS = (
 
 VERIFICATION_E2E_TESTS = (
     "slack-install.test.ts",
-    "auto-mode-reliability.test.ts",
     "sessions.test.ts",
     "review-model-override.test.ts",
     "configured-providers.test.ts",
@@ -59,7 +57,6 @@ VERIFICATION_E2E_TESTS = (
     "tui-transcript-window.test.ts",
     "compaction-policy.test.ts",
     "tui-composer-edit-contracts.test.ts",
-    "tui-permissions-panel.test.ts",
     "tui-effort-menu.test.ts",
     "tui-usage.test.ts",
     "tui-decision-prompts.test.ts",

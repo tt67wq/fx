@@ -323,7 +323,7 @@ tmuxTest(
     await waitForExactComposerRow(active, "┃ /");
 
     await active.sendKeys("Enter");
-    await active.waitForText("Commands 35", READY_TIMEOUT);
+    await active.waitForText("Commands 36", READY_TIMEOUT);
     await active.sendKeys("Escape");
     await active.waitForPane(
       (pane) => hasEmptyComposer(pane) && !pane.includes("enter open"),
@@ -1741,16 +1741,6 @@ tmuxTest(
 );
 
 tmuxTest(
-  "permission argument picker uses exact rendered columns",
-  async () => {
-    const active = await startFx(80, 24);
-    await typeLiteral(active, "  /permissions ");
-    await expectOptionColumn(active, "ask", 17);
-  },
-  TIMEOUT,
-);
-
-tmuxTest(
   "current composer and submitted prompt use connected rails",
   async () => {
     testHome = mkdtempSync(join(tmpdir(), "fx-tui-current-rails-"));
@@ -1876,7 +1866,7 @@ tmuxTest(
       READY_TIMEOUT,
     );
     await active.resizeWindow(80, 24, 300);
-    await active.waitForText("Commands 35", READY_TIMEOUT);
+    await active.waitForText("Commands 36", READY_TIMEOUT);
     expect(gateway?.requests).toHaveLength(0);
     expectCleanStderr();
   },

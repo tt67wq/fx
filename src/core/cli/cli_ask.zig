@@ -384,7 +384,6 @@ const LoadSkillsFn = *const fn (
     skill_contract.RootPolicy,
 ) app_runtime_setup.LoadSkillsError!app_runtime_setup.LoadedSkills;
 const ProcessQueuedPromptFn = *const fn (*agent_runtime.Agent, *const agent_runtime.AgentRuntimeDeps, ?agent_runtime.SemanticPresentationSink, agent_runtime.LifecycleContext, agent_runtime.Config, worker_runtime.QueuedPrompt) anyerror!void;
-const PersistYoloAcknowledgmentFn = *const fn (Allocator) config_runtime.CommitAttempt;
 
 const RunDeps = struct {
     stdin_ctx: ?*anyopaque = null,
@@ -404,7 +403,6 @@ const RunDeps = struct {
     context_registry: context_contract.Registry,
     tool_set: tool_set_contract.ToolSet,
     process_queued_prompt: ProcessQueuedPromptFn = processQueuedPromptDefault,
-    persist_yolo_acknowledgment: PersistYoloAcknowledgmentFn = persistYoloAcknowledgmentDefault,
     install_headless_interrupt: bool = false,
     stdin_source: StdinSource = .real,
 };
@@ -3293,13 +3291,6 @@ fn invalidAskValue(problem: *AskUsageProblem, match: cli_flags.Match, value: []c
     return error.InvalidAskArgs;
 }
 
-fn persistYoloAcknowledgmentDefault(alloc: Allocator) config_runtime.CommitAttempt {
-    return config_runtime.attemptUserPreferences(
-        alloc,
-        .{ .yolo_acknowledged = true },
-    );
-}
-
 fn hasJsonFlag(args: []const [:0]const u8) bool {
     for (args) |arg| {
         if (std.mem.eql(u8, arg, "--")) return false;
@@ -3657,27 +3648,6 @@ const TestTty = struct {
 
     fn no(_: ?*anyopaque) bool {
         return false;
-    }
-};
-
-const TestYoloPersistence = struct {
-    var calls: usize = 0;
-    var warning_capture: ?*const TestCapture = null;
-    var observed_warning_before_persist: bool = false;
-
-    fn reset() void {
-        calls = 0;
-        warning_capture = null;
-        observed_warning_before_persist = false;
-    }
-
-    fn persist(_: Allocator) config_runtime.CommitAttempt {
-        calls += 1;
-        if (warning_capture) |capture| {
-            observed_warning_before_persist =
-                std.mem.find(u8, capture.bytes.items, permissions.yolo_warning_text) != null;
-        }
-        return .{ .outcome = .unchanged };
     }
 };
 

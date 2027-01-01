@@ -69,3 +69,7 @@
 - [2026-12-31] conductor 契约模板: 任务目录 manifest.json 派发时由 conductor 预写（jev precheck 硬需要）；review manifest 的 diff 基准 = reviewed_sha..review 分支（用 impl base 必然误报越界，T-85 实证）
 - [2027-01-01] stale 波验收方法学（T-88 评审员发现）：过窄 -Dtest-filter 在 Zig 惰性分析下可能不发现目标测试而假绿；验收用宽 filter 并核对目标测试名确实出现在运行列表。
 - 2027-01-01 /copy 改临时 md 文件轮：E2E 空 pane 假红根因=默认 tmux server 的 cwd 停在已删除的 worktree（fx-fx2 回收后 server 未死），新 pane 继承坏 cwd → fx 启动 realpath(".") FileNotFound 秒退。排查口诀：pane 空先 `/bin/pwd`（会报 ".: No such file or directory"），修=`tmux kill-server` 后重跑；shell 里先 cd 到活目录也能绕过。回收 worktree 时若它是默认 server 的出生地，顺手 kill-server。
+
+- [2027-01-01] 工具执行环境两种断连要分清：①tmux kill-server 会杀掉 codemode 前台 shell 会话（可恢复，重启 fx 后短暂可用）；②run_command 立刻 ForegroundSessionSetupFailed + tty=true 报 pty_unavailable = 宿主 spawn/PTY 资源坏（大批量并行 E2E 后出现），等 10+ 分钟不恢复，重启 fx 也只短暂恢复——疑与测试残留孤儿进程/fd 耗尽有关，重启后先 pkill 残留 fx/bun/tmux 再干活。预防=E2E 批次串行或最多 2 个并行，跑完一批清一批。另 write_file 的 append=true 参数不存在会被静默忽略并整文件覆盖——追加内容必须先读全文再写回（本轮 MEMORY.md 被覆盖后从 /tmp/fx-w1-base 基线 worktree 副本恢复）。
+
+- [2027-01-01] read_file 无论 plain 与否默认只回截断预览（约400行/[showing N of M lines]），拿读回内容整文件 write_file 会把大文件截毁（本轮 tui-resume.test.ts 8343→401 行事故）。大文件编辑一律走 python/git；已毁可从 git HEAD+会话 log.jsonl 里的历史编辑脚本重放恢复。整文件写回前必须核对 wc -l。

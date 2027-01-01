@@ -4,10 +4,6 @@
     "weight": 6
   },
   {
-    "file": "auto-mode-reliability.test.ts",
-    "weight": 4
-  },
-  {
     "file": "review-model-override.test.ts",
     "weight": 4
   },
@@ -70,10 +66,6 @@
   {
     "file": "oauth-keychain-migration.test.ts",
     "weight": 30
-  },
-  {
-    "file": "permission-errors.test.ts",
-    "weight": 1
   },
   {
     "file": "prompt-history.test.ts",
@@ -170,10 +162,6 @@
   {
     "file": "tui-permissions.test.ts",
     "weight": 127
-  },
-  {
-    "file": "tui-permissions-panel.test.ts",
-    "weight": 25
   },
   {
     "file": "tui-performance.test.ts",

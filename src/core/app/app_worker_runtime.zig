@@ -827,54 +827,6 @@ pub fn Runtime(comptime App: type) type {
             const snapshot = agent.worker.snapshotState(app.alloc) catch return;
             defer snapshot.deinit(app.alloc);
 
-            const was_approval_active = agent.approval_prompt.isActive();
-            // Every agent's approval comes from its own worker.
-            const pending_request: ?permission_request.PermissionRequest = if (snapshot.pending_permission_request) |*request|
-                request.view()
-            else
-                null;
-            const management_active = if (comptime @hasField(
-                @TypeOf(agent.approval_prompt),
-                "rule_management",
-            ))
-                agent.approval_prompt.rule_management != null
-            else
-                false;
-            const approval_changed = if (management_active and pending_request == null)
-                false
-            else
-                agent.approval_prompt.syncRequest(app.alloc, pending_request) catch false;
-            const review_changed = if (comptime @hasDecl(@TypeOf(agent.approval_prompt), "syncReview")) blk: {
-                const review = if (comptime @hasField(@TypeOf(snapshot), "pending_permission_review"))
-                    if (snapshot.pending_permission_review) |pending|
-                        if (pending_request) |request|
-                            if (pending.request_id == request.id) pending.review else null
-                        else
-                            null
-                    else
-                        null
-                else
-                    null;
-                break :blk agent.approval_prompt.syncReview(review);
-            } else false;
-            // The approval screen shows the agent on screen, so a hidden
-            // agent's change leaves it be.
-            if (comptime @hasField(App, "approval_screen")) {
-                const file_review_changed = review_changed and
-                    (pending_request == null or pending_request.?.file != null);
-                if ((approval_changed or file_review_changed) and !offScreen(app, agent)) {
-                    app.approval_screen.clear();
-                }
-            }
-            if (approval_changed or review_changed) {
-                app.shell.render_requests.request(.modal);
-            }
-            if (!was_approval_active and agent.approval_prompt.isActive()) {
-                if (comptime @hasDecl(App, "dispatchAttentionRequired")) {
-                    app.dispatchAttentionRequired(agent, snapshot.active_turn_id, .permission);
-                }
-            }
-
             if (agent.question_prompt.isActive()) {
                 if (agent.worker.snapshotPendingQuestionBatch(app.alloc) catch return) |question_snapshot| {
                     question_snapshot.deinit(app.alloc);
@@ -884,7 +836,7 @@ pub fn Runtime(comptime App: type) type {
                 }
             }
 
-            const modal_active = agent.approval_prompt.isActive() or agent.question_prompt.isActive();
+            const modal_active = agent.question_prompt.isActive();
             const worker_events_pending = if (comptime @hasField(@TypeOf(snapshot), "pending_event_count"))
                 snapshot.pending_event_count > 0
             else
@@ -913,8 +865,8 @@ pub fn Runtime(comptime App: type) type {
                 agent.stream.turn_started_ms = io_mod.milliTimestamp();
                 app.shell.render_requests.request(.footer);
             }
-            // Waiting on an approval or question is not thinking: freeze the
-            // elapsed clock for the duration of the wait.
+            // Waiting on a question is not thinking: freeze the elapsed clock
+            // for the duration of the wait.
             activity_status.syncWaitingClock(&agent.stream, modal_active, io_mod.milliTimestamp());
 
             if (comptime @hasField(App, "program_status")) {
@@ -938,12 +890,7 @@ pub fn Runtime(comptime App: type) type {
             if (comptime @hasDecl(@TypeOf(agent.worker), "compactionActivitySnapshot")) {
                 app.program_status.noteCompaction(agent.worker.compactionActivitySnapshot());
             }
-            const activity: program_status.Activity = if (agent.approval_prompt.isActive())
-                .{ .blocked = .{
-                    .kind = .permission,
-                    .message = if (agent.approval_prompt.request) |*request| request.view().label else "",
-                } }
-            else if (agent.question_prompt.isActive())
+            const activity: program_status.Activity = if (agent.question_prompt.isActive())
                 .{ .blocked = .{ .kind = .question, .message = activeQuestionText(app, agent) } }
             else if (busy)
                 .working
@@ -1032,8 +979,7 @@ pub fn Runtime(comptime App: type) type {
             if (!compaction_active and !agent.stream.active and !app.pacer.hasCompletedAssistantPresentationTail()) {
                 return false;
             }
-            if (agent.approval_prompt.isActive() or
-                agent.question_prompt.isActive() or
+            if (agent.question_prompt.isActive() or
                 !app.shell.shimmer_active)
             {
                 return false;
@@ -1930,56 +1876,6 @@ const FakeWorker = struct {
     }
 };
 
-const FakeApprovalPrompt = struct {
-    sync_count: usize = 0,
-    force_active: bool = false,
-    request: ?permission_request.OwnedPermissionRequest = null,
-    review: ?*const diff_mod.FileReview = null,
-    review_request_id: u64 = 0,
-
-    fn deinit(self: *FakeApprovalPrompt, alloc: std.mem.Allocator) void {
-        if (self.request) |*request| request.deinit(alloc);
-        self.request = null;
-    }
-
-    fn syncRequest(
-        self: *FakeApprovalPrompt,
-        alloc: std.mem.Allocator,
-        request: ?permission_request.PermissionRequest,
-    ) permission_request.RequestCloneError!bool {
-        self.sync_count += 1;
-        if (request) |value| {
-            const owned = try permission_request.OwnedPermissionRequest.dupe(alloc, value);
-            if (self.request) |*current| current.deinit(alloc);
-            self.request = owned;
-            return true;
-        }
-        const changed = self.request != null;
-        if (self.request) |*current| current.deinit(alloc);
-        self.request = null;
-        self.review = null;
-        self.review_request_id = 0;
-        return changed;
-    }
-
-    pub fn syncReview(self: *FakeApprovalPrompt, review: ?*const diff_mod.FileReview) bool {
-        const request = self.request orelse {
-            const changed = self.review != null;
-            self.review = null;
-            self.review_request_id = 0;
-            return changed;
-        };
-        if (self.review == review and self.review_request_id == request.id) return false;
-        self.review = review;
-        self.review_request_id = if (review == null) 0 else request.id;
-        return true;
-    }
-
-    fn isActive(self: FakeApprovalPrompt) bool {
-        return self.force_active or self.request != null;
-    }
-};
-
 const FakeQuestionPrompt = struct {
     active: bool = false,
     activate_on_sync: bool = true,
@@ -2145,13 +2041,11 @@ const FakePacer = struct {
 const FakeApp = struct {
     alloc: std.mem.Allocator,
     main_agent: struct {
-        approval_prompt: FakeApprovalPrompt = .{},
         question_prompt: FakeQuestionPrompt = .{},
         session_persistence: app_session_runtime.Persistence = .{},
         worker: FakeWorker = .{},
         stream: types.StreamState = .{},
     } = .{},
-    approval_screen: interaction_state.ApprovalScreenState = .{},
     input_runtime: InputRuntime = .{},
     shell: FakeShell = .{},
     pacer: FakePacer = .{},
@@ -2182,7 +2076,6 @@ const FakeApp = struct {
         self.program_status_reports.deinit(self.alloc);
         self.agent().session_persistence.deinit(self.alloc);
         self.agent().worker.deinit();
-        self.agent().approval_prompt.deinit(self.alloc);
         self.input_runtime.deinit(self.alloc);
         self.shell.deinit(self.alloc);
         self.transcript.deinit(self.alloc);
@@ -2254,15 +2147,6 @@ test "core.app_worker_runtime program status follows decision prompts to the tur
     try tickNoop(&app);
     try expectProgramStatusReports(&app, "\x1b]7501;state=working:app=fx\x1b\\");
 
-    app.agent().worker.pending_permission_request = .{ .label = "shell.run git push" };
-    try tickNoop(&app);
-    try tickNoop(&app);
-    try expectProgramStatusReports(
-        &app,
-        "\x1b]7501;state=blocked:kind=permission:app=fx:msg=c2hlbGwucnVuIGdpdCBwdXNo\x1b\\",
-    );
-
-    app.agent().worker.pending_permission_request = null;
     app.agent().worker.pending_question = true;
     app.agent().question_prompt.question = "Which branch?";
     try app.agent().worker.pushEvent(std.heap.c_allocator, .question_requested);
@@ -2314,18 +2198,6 @@ test "core.app_worker_runtime program status follows decision prompts to the tur
     try expectProgramStatusReports(
         &app,
         "\x1b]7501;state=working:app=fx\x1b\\\x1b]7501;state=error:app=fx\x1b\\",
-    );
-
-    // An approval prompt that opens outside a turn does not bring the
-    // reported error back once it closes.
-    app.agent().worker.pending_permission_request = .{ .label = "Remember allow for this saved session" };
-    try tickNoop(&app);
-    app.agent().worker.pending_permission_request = null;
-    try tickNoop(&app);
-    try expectProgramStatusReports(
-        &app,
-        "\x1b]7501;state=blocked:kind=permission:app=fx:msg=UmVtZW1iZXIgYWxsb3cgZm9yIHRoaXMgc2F2ZWQgc2Vzc2lvbg==\x1b\\" ++
-            "\x1b]7501;state=idle:app=fx\x1b\\",
     );
 }
 
@@ -2910,12 +2782,6 @@ test "core.app_worker_runtime ticks animation for completed assistant presentati
     app.agent().question_prompt.active = true;
     try tickNoop(&app);
     try std.testing.expect(!app.shell.render_requests.hasReason(.animation));
-
-    app.agent().question_prompt.active = false;
-    app.agent().approval_prompt.force_active = true;
-    app.shell.render_requests.animation_next_deadline_ms = 1;
-    try tickNoop(&app);
-    try std.testing.expect(!app.shell.render_requests.hasReason(.animation));
 }
 
 test "core.app_worker_runtime ignores turn token updates when stream inactive" {
@@ -3408,184 +3274,6 @@ test "core.app_worker_runtime queued command completion preserves three thousand
     block = &app.shell.lifecycle.notebook.command_output_blocks.items[0];
     try std.testing.expectEqual(@as(usize, 3_000), block.total_lines);
     try std.testing.expectEqualStrings("unterminated", block.lines.items[2_999].text);
-}
-
-test "core.app_worker_runtime syncState mirrors approvals without opening a pending question" {
-    var app = FakeApp.init(std.testing.allocator);
-    defer app.deinit();
-    var review = try diff_mod.FileReview.init(std.testing.allocator, "before\n", "after\n");
-    defer review.deinit(std.testing.allocator);
-    var replacement_review = try diff_mod.FileReview.init(std.testing.allocator, "before\n", "after again\n");
-    defer replacement_review.deinit(std.testing.allocator);
-
-    var path = "note.txt".*;
-    var removed = "before".*;
-    var added = "after".*;
-    var lines = [_]diff_mod.PreviewLine{
-        .{ .op = .deletion, .old_line = 2, .text = &removed },
-        .{ .op = .addition, .new_line = 2, .text = &added },
-    };
-    app.agent().worker.processing = true;
-    app.agent().worker.pending_permission_review = &review;
-    app.agent().worker.pending_permission_request = .{
-        .label = "edit_file note.txt",
-        .file = .{
-            .kind = .edit,
-            .intent = .mutation,
-            .preview = .{
-                .path = &path,
-                .lines = &lines,
-                .additions = 1,
-                .deletions = 1,
-                .truncated = false,
-            },
-            .scope = .workspace_files,
-        },
-    };
-    app.agent().worker.pending_question = true;
-
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-
-    path[0] = 'N';
-    removed[0] = 'B';
-    added[0] = 'A';
-    lines[0].old_line = 9;
-
-    try std.testing.expect(app.agent().stream.active);
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(!app.agent().question_prompt.isActive());
-    try std.testing.expectEqual(@as(usize, 0), app.agent().question_prompt.sync_count);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-    try std.testing.expectEqualStrings(
-        "edit_file note.txt",
-        app.agent().approval_prompt.request.?.label,
-    );
-    try std.testing.expectEqualStrings(
-        "note.txt",
-        app.agent().approval_prompt.request.?.file.?.preview.path,
-    );
-    try std.testing.expectEqualStrings(
-        "before",
-        app.agent().approval_prompt.request.?.file.?.preview.lines[0].text,
-    );
-    try std.testing.expectEqual(
-        @as(?u32, 2),
-        app.agent().approval_prompt.request.?.file.?.preview.lines[0].old_line,
-    );
-    try std.testing.expect(app.agent().approval_prompt.review == &review);
-    try std.testing.expectEqual(
-        app.agent().approval_prompt.request.?.id,
-        app.agent().approval_prompt.review_request_id,
-    );
-
-    const approval_id = app.agent().approval_prompt.request.?.id;
-    app.approval_screen.scrollDocument(4);
-    app.approval_screen.recordScreenCommit(approval_id, .{
-        .request_id = approval_id,
-        .rows = 24,
-        .cols = 80,
-        .file_identity_visible = true,
-        .all_decision_controls_visible = true,
-        .changed_or_notice_visible = true,
-        .document_scrollable = true,
-    });
-    app.agent().worker.pending_permission_review = &replacement_review;
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-
-    try std.testing.expect(app.agent().approval_prompt.review == &replacement_review);
-    try std.testing.expectEqual(@as(usize, 0), app.approval_screen.document_scroll_rows);
-    try std.testing.expect(app.approval_screen.screen_commit == null);
-
-    app.shell.render_requests.clearReason(.footer);
-    app.shell.render_requests.clearReason(.modal);
-    app.agent().worker.processing = false;
-    app.agent().worker.pending_permission_request = null;
-    app.agent().worker.pending_question = false;
-    app.agent().question_prompt.active = true;
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-
-    try std.testing.expect(!app.agent().stream.active);
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-    try std.testing.expect(!app.agent().question_prompt.isActive());
-    try std.testing.expectEqual(@as(usize, 1), app.agent().question_prompt.clear_count);
-    try std.testing.expect(app.shell.render_requests.hasReason(.footer));
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-}
-
-test "core.app_worker_runtime syncState clears a completed approval" {
-    var app = FakeApp.init(std.testing.allocator);
-    defer app.deinit();
-
-    app.agent().worker.processing = true;
-    app.agent().worker.pending_permission_request = .{
-        .id = 42,
-        .label = "shell.run test",
-    };
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-
-    app.agent().worker.processing = false;
-    app.agent().worker.pending_permission_request = null;
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.shell.render_requests.hasReason(.modal));
-}
-
-test "core.app_worker_runtime syncState freezes the turn clock while an approval waits" {
-    var app = FakeApp.init(std.testing.allocator);
-    defer app.deinit();
-
-    // A turn is processing when an approval opens: the elapsed clock must
-    // freeze so approval wait time is not counted as thinking.
-    app.agent().worker.processing = true;
-    app.agent().worker.pending_permission_request = .{
-        .id = 7,
-        .label = "shell.run test",
-    };
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-    try std.testing.expect(app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().stream.active);
-    try std.testing.expect(app.agent().stream.waiting_since_ms > 0);
-
-    // Approval resolved but the turn keeps processing: the freeze releases and
-    // the running clock resumes with no wait state left behind.
-    app.agent().worker.pending_permission_request = null;
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-    try std.testing.expect(!app.agent().approval_prompt.isActive());
-    try std.testing.expect(app.agent().stream.active);
-    try std.testing.expectEqual(@as(i64, 0), app.agent().stream.waiting_since_ms);
-}
-
-test "core.app_worker_runtime emits permission attention once when approval opens" {
-    var app = FakeApp.init(std.testing.allocator);
-    defer app.deinit();
-    app.agent().worker.processing = true;
-    app.agent().worker.active_turn_id = 73;
-
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-    try std.testing.expectEqual(@as(usize, 0), app.attention_count);
-
-    app.agent().worker.pending_permission_request = .{
-        .id = 1,
-        .label = "run command",
-    };
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-    try std.testing.expectEqual(@as(usize, 1), app.attention_count);
-    try std.testing.expectEqual(@as(u64, 73), app.last_attention_turn_id);
-    try std.testing.expectEqual(
-        @as(?@import("../hooks/hooks.zig").AttentionKind, .permission),
-        app.last_attention_kind,
-    );
-
-    app.agent().worker.pending_permission_request = .{
-        .id = 2,
-        .label = "replacement",
-    };
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-    Runtime(FakeApp).syncState(&app, (&app).agent(), NoopBridge.lifecyclePresenter(&app));
-    try std.testing.expectEqual(@as(usize, 1), app.attention_count);
 }
 
 test "core.app_worker_runtime emits question and route recovery attention only for active prompts" {

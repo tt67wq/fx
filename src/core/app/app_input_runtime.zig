@@ -34,7 +34,6 @@ const image_commands = @import("../images/image_commands.zig");
 const model_capabilities = @import("../config/model_capabilities.zig");
 const model_cache_runtime = @import("model_cache_runtime.zig");
 const permission_request = @import("../permissions/permission_request.zig");
-const approval_decision = @import("../permissions/approval_decision.zig");
 const permissions = @import("../permissions/permissions.zig");
 const session_commands = @import("../session/session_commands.zig");
 const session_catalog = @import("../session/session_catalog.zig");
@@ -51,7 +50,6 @@ const upgrade_helpers = @import("../upgrade/upgrade_helpers.zig");
 const test_ui_input = @import("../../ui/input/runtime.zig");
 const visual_layout = @import("../../ui/input/visual_layout.zig");
 const interaction_state = @import("../../ui/footer/interaction_state.zig");
-const approval_prompt = @import("../permissions/approval_prompt.zig");
 const picker_presentation = @import("../../ui/footer/picker_presentation.zig");
 const compact_command_menu_presentation = @import("../../ui/footer/compact_command_menu_presentation.zig");
 const render_input = @import("../../ui/footer/render_input.zig");
@@ -639,7 +637,6 @@ pub fn Runtime(comptime App: type) type {
                             app,
                             decoded.action,
                             decoded.composer_shortcut,
-                            decoded.approval_focused_edit,
                             decoded.question_action,
                             decoded.cancel_pending,
                             input_limits.composer_bytes,
@@ -902,7 +899,6 @@ pub fn Runtime(comptime App: type) type {
             app: *App,
             decoded: input_action.Action,
             composer_shortcut: ?input_action.ShortcutAction,
-            _: ?approval_decision.DraftAction,
             question_action: ?question_prompt.Action,
             was_cancel_pending: bool,
             max_input_len: usize,
@@ -1111,7 +1107,7 @@ pub fn Runtime(comptime App: type) type {
         }
 
         fn composerPickerSurfaceVisible(app: *App, agent: *AppAgent) bool {
-            if (agent.question_prompt.isActive() or approvalOwnsCurrentSurface(app, agent)) return false;
+            if (agent.question_prompt.isActive()) return false;
             if (comptime @hasField(App, "terminal")) {
                 if (app.terminal.fullTranscriptScreenActive()) return false;
             }
@@ -1133,7 +1129,7 @@ pub fn Runtime(comptime App: type) type {
             max_input_len: usize,
         ) !bool {
             const byte = raw.byte;
-            if ((agent.question_prompt.isActive() or approvalOwnsCurrentSurface(app, agent)) and byte == ctrl_g_upgrade_byte) {
+            if (agent.question_prompt.isActive() and byte == ctrl_g_upgrade_byte) {
                 _ = try routeUpgradeShortcut(app, agent, byte);
                 return true;
             }
@@ -1160,20 +1156,6 @@ pub fn Runtime(comptime App: type) type {
                         .ignored => {},
                         .limit_exceeded => try input_limit_feedback.report(App, app, .question_freeform, 1),
                     }
-                }
-                return true;
-            }
-            if (approvalOwnsCurrentSurface(app, agent)) {
-                if (byte >= 0x80) {
-                    if (agent.approval_prompt.isAmending()) {
-                        try handleTextByte(app, agent, .approval_amendment, byte, max_input_len);
-                    } else {
-                        input_reset.resetPendingTextScalarWithTrace(
-                            &app.input_runtime.text_scalar,
-                            "approval_decision_active",
-                        );
-                    }
-                    return true;
                 }
                 return true;
             }
@@ -1210,10 +1192,6 @@ pub fn Runtime(comptime App: type) type {
             return false;
         }
 
-        fn approvalOwnsCurrentSurface(_: *const App, agent: *const AppAgent) bool {
-            return agent.approval_prompt.isActive();
-        }
-
         fn handleTextByte(app: *App, agent: *AppAgent, owner: text_scalar.Owner, byte: u8, max_input_len: usize) !void {
             const transition = text_scalar.advance(app.input_runtime.text_scalar, owner, byte);
             app.input_runtime.text_scalar = transition.next;
@@ -1235,14 +1213,6 @@ pub fn Runtime(comptime App: type) type {
                     },
                     .inactive => {},
                     .limit_exceeded => try input_limit_feedback.report(App, app, .question_freeform, bytes.len),
-                },
-                .approval_amendment => switch (try agent.approval_prompt.decision.insertAmendmentSlice(app.alloc, bytes, max_input_len)) {
-                    .inserted => {
-                        app.input_runtime.input_limit_rejection = input_limit_rejection.clear();
-                        app.shell.render_requests.request(.modal);
-                    },
-                    .inactive => {},
-                    .limit_exceeded => try input_limit_feedback.report(App, app, .approval_amendment, bytes.len),
                 },
                 .composer => {
                     if (!app.input_runtime.replacementState(&agent.pending_images).canReplaceSelectionOrInsert(
@@ -2962,12 +2932,10 @@ const routing_test_slash_registry = command_specs.SlashRegistry{ .commands = rou
 
 const FakeApprovalCancelApp = struct {
     alloc: std.mem.Allocator,
-    approval_screen: interaction_state.ApprovalScreenState = .{},
     input_runtime: core_input_runtime.Runtime = .{},
     terminal_input_runtime: test_ui_input.Runtime = .{},
     main_agent: struct {
         pending_images: std.ArrayList(types.ImageAttachment) = .empty,
-        approval_prompt: approval_prompt.ApprovalPrompt = .{},
         question_prompt: question_prompt.QuestionPrompt = .{},
         worker: FakeApprovalCancelWorker = .{},
         stream: types.StreamState = .{ .active = true },
@@ -2985,7 +2953,6 @@ const FakeApprovalCancelApp = struct {
     }
 
     fn deinit(self: *FakeApprovalCancelApp) void {
-        self.agent().approval_prompt.deinit(self.alloc);
         self.agent().question_prompt.deinit(self.alloc);
         self.clearPendingImages(&self.main_agent);
         self.agent().pending_images.deinit(self.alloc);
@@ -3279,7 +3246,6 @@ const RoutingFakeApp = struct {
 
     alloc: std.mem.Allocator,
     metrics: types.Metrics = .{},
-    approval_screen: interaction_state.ApprovalScreenState = .{},
     input_runtime: core_input_runtime.Runtime = .{},
     terminal_input_runtime: test_ui_input.Runtime = .{},
     shell: transcript_runtime.TranscriptRuntime = .{},
@@ -3290,7 +3256,6 @@ const RoutingFakeApp = struct {
         pending_images: std.ArrayList(types.ImageAttachment) = .empty,
         effort: types.ReasoningEffort = .auto,
         total_input_tokens: u64 = 0,
-        approval_prompt: approval_prompt.ApprovalPrompt = .{},
         question_prompt: question_prompt.QuestionPrompt = .{},
         session_persistence: app_session_runtime.Persistence = .{},
         worker: RoutingWorker = .{},
@@ -3338,10 +3303,6 @@ const RoutingFakeApp = struct {
     submitted_prompt_count: usize = 0,
     submitted_prompt: [128]u8 = undefined,
     submitted_prompt_len: usize = 0,
-    approval_resize_interlock: shell_runtime.ResizeApprovalInterlock = .{},
-    inject_resize_before_affirmative_claim: bool = false,
-    affirmative_claim_count: usize = 0,
-    affirmative_release_count: usize = 0,
     resume_selected_count: usize = 0,
     resume_selected_error: anyerror = error.SessionStoreUnavailable,
     resume_selected_closes_picker: bool = false,
@@ -3391,7 +3352,6 @@ const RoutingFakeApp = struct {
 
     fn deinit(self: *RoutingFakeApp) void {
         self.auth.deinit(self.alloc);
-        self.agent().approval_prompt.deinit(self.alloc);
         self.agent().question_prompt.deinit(self.alloc);
         self.input_runtime.deinit(self.alloc);
         self.terminal_input_runtime.deinit(self.alloc);
@@ -3666,28 +3626,6 @@ const RoutingFakeApp = struct {
         const depth = self.shell.transcriptPresentationDepth().transition(event);
         _ = try self.shell.setTranscriptPresentationDepth(self.alloc, depth);
         return depth;
-    }
-
-    pub fn admitPendingApprovalResize(self: *RoutingFakeApp) bool {
-        if (!self.approval_resize_interlock.takeResizePending()) return false;
-        self.shell.render_requests.observeResizeSignal(100, 80);
-        return true;
-    }
-
-    pub fn beforeApprovalAffirmativeClaim(self: *RoutingFakeApp) void {
-        if (!self.inject_resize_before_affirmative_claim) return;
-        self.inject_resize_before_affirmative_claim = false;
-        self.approval_resize_interlock.noteResizeSignal();
-    }
-
-    pub fn claimApprovalAffirmative(self: *RoutingFakeApp) bool {
-        self.affirmative_claim_count += 1;
-        return self.approval_resize_interlock.claimAffirmative();
-    }
-
-    pub fn releaseApprovalAffirmative(self: *RoutingFakeApp) void {
-        self.affirmative_release_count += 1;
-        self.approval_resize_interlock.releaseAffirmative();
     }
 
     pub fn enqueuePrompt(self: *RoutingFakeApp, text: []const u8) !bool {
@@ -7767,26 +7705,6 @@ fn openRoutingAuthPicker(app: *RoutingFakeApp) !void {
     try std.testing.expectEqual(@as(usize, 1), app.auth.pickerView().selectedIndex());
 }
 
-const RoutingDecisionKind = enum { question, approval };
-
-fn activateRoutingDecision(app: *RoutingFakeApp, kind: RoutingDecisionKind) !void {
-    switch (kind) {
-        .question => {
-            const options = [_]types.QuestionOption{
-                .{ .label = "Alpha", .description = null },
-                .{ .label = "Beta", .description = null },
-            };
-            const entries = [_]types.QuestionBatchEntry{
-                .{ .question = "Continue?", .options = &options },
-            };
-            try agents.screenAgentOf(app).question_prompt.syncFrom(app.alloc, &entries);
-        },
-        .approval => try std.testing.expect(try agents.screenAgentOf(app).approval_prompt.syncRequest(app.alloc, .{
-            .label = "shell.run npm test",
-        })),
-    }
-}
-
 test "app_input_runtime ctrl+w kills whitespace-delimited text and redraws only when changed" {
     const alloc = std.testing.allocator;
 
@@ -9704,68 +9622,6 @@ test "escape on a freeform draft arms then clears before cancelling the batch" {
     try Runtime(FakeApprovalCancelApp).flushPendingEscape(&app, (&app).agent(), 0);
 
     try std.testing.expect(!app.agent().question_prompt.isActive());
-}
-
-const routing_file_approval_preview_lines =
-    [_]@import("../output/diff.zig").PreviewLine{
-        .{
-            .op = .deletion,
-            .old_line = 2,
-            .text = "before",
-        },
-        .{
-            .op = .addition,
-            .new_line = 2,
-            .text = "after",
-        },
-    };
-
-fn routingFileApprovalRequest(
-    id: u64,
-) permission_request.PermissionRequest {
-    return .{
-        .id = id,
-        .label = "file_mutation",
-        .file = .{
-            .kind = .edit,
-            .intent = .mutation,
-            .preview = .{
-                .path = "note.txt",
-                .lines = &routing_file_approval_preview_lines,
-                .additions = 1,
-                .deletions = 1,
-                .truncated = false,
-            },
-            .scope = .workspace_files,
-        },
-    };
-}
-
-fn installReadyRoutingFileApproval(app: *RoutingFakeApp) !void {
-    try std.testing.expect(try agents.screenAgentOf(app).approval_prompt.syncRequest(
-        app.alloc,
-        routingFileApprovalRequest(41),
-    ));
-    agents.screenAgentOf(app).worker.active_permission_request_id = 41;
-    app.shell.layout.rows = 24;
-    app.shell.layout.cols = 96;
-    app.shell.footer_viewport.has_frame = true;
-    app.shell.footer_viewport.geometry = .{
-        .top = 1,
-        .top_divider = 1,
-        .input_base = 2,
-        .bottom_divider = 13,
-        .hint = 13,
-    };
-    app.approval_screen.recordScreenCommit(41, .{
-        .request_id = 41,
-        .rows = app.shell.layout.rows,
-        .cols = app.shell.layout.cols,
-        .file_identity_visible = true,
-        .all_decision_controls_visible = true,
-        .changed_or_notice_visible = true,
-        .document_scrollable = true,
-    });
 }
 
 test "primary composer pointer press places the caret without starting a drag selection" {

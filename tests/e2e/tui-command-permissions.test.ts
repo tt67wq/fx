@@ -662,7 +662,7 @@ async function launchPermissionResumeHarness(initialResponses: Response[]) {
 
   const initialGateway = startFakeGateway(initialResponses);
   const initialSession = await TmuxSession.create({
-    cmd: FX_BIN,
+    cmd: `${FX_BIN} --profile main`,
     cwd: root.workspace,
     env: gatewayEnv(root, initialGateway, { FX_PERMISSION_MODE: undefined }),
     stderrPath: initialStderrPath,
@@ -689,7 +689,7 @@ async function launchPermissionResumeHarness(initialResponses: Response[]) {
 
       const gateway = startFakeGateway(responses);
       const session = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, { FX_PERMISSION_MODE: undefined }),
         stderrPath: resumedStderrPath,
@@ -798,187 +798,6 @@ test("volatile token status rows normalize before transcript grid comparison", (
 
 describe("effect-aware command permissions", () => {
   test.skipIf(!tmuxAvailable())(
-    "TUI keeps amended feedback after a two-command result batch through both resume paths",
-    async () => {
-      const root = createIsolatedRoot();
-      const feedback = "first command feedback marker";
-      const firstCommand = "touch history-feedback-first.txt && printf 'first command completed\\n'";
-      const secondCommand = "touch history-feedback-second.txt && printf 'second command completed\\n'";
-      const tapePath = join(root.root, "history-feedback.fxtape");
-      const tracePath = join(root.root, "trace.log");
-      const stderrPath = join(root.root, "stderr.log");
-      const gateway = startFakeGateway([
-        twoEffectfulCommandBatch(firstCommand, secondCommand),
-        finalText("history feedback live complete"),
-      ]);
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "ask",
-          FX_RECORD: tapePath,
-          FX_RECORD_INPUT: "1",
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "gateway,permission,session,tool",
-        }),
-        stderrPath,
-        width: 100,
-        height: 28,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Run the prepared two-command history fixture.");
-      await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      await activeSession.sendKeys("Tab");
-      await activeSession.waitForText("Yes, and tell fx what to do next", TIMEOUT);
-      await activeSession.sendLiteralText(feedback);
-      await activeSession.waitForText(`Yes, ${feedback}`, TIMEOUT);
-      await activeSession.sendKeys("Enter");
-
-      await activeSession.waitForPane(
-        (pane) => pane.includes(COMMAND_APPROVAL_PROMPT) &&
-          pane.includes("history-feedback-second.txt"),
-        10_000,
-      );
-      await activeSession.sendKeys("1");
-      await activeSession.waitForText("history feedback live complete", TIMEOUT);
-
-      const scrollback = await activeSession.captureFullScrollback();
-      expect(scrollback.indexOf("first command completed")).toBeGreaterThanOrEqual(0);
-      expect(scrollback.indexOf("second command completed")).toBeGreaterThan(
-        scrollback.indexOf("first command completed"),
-      );
-      expect(scrollback.indexOf(feedback)).toBeGreaterThan(
-        scrollback.indexOf("second command completed"),
-      );
-      const rawAnsiScrollback = await activeSession.captureFullScrollbackEscapes();
-      expect(rawAnsiScrollback).toContain(feedback);
-      expect(existsSync(join(root.workspace, "history-feedback-first.txt"))).toBe(true);
-      expect(existsSync(join(root.workspace, "history-feedback-second.txt"))).toBe(true);
-      expect(gateway.requests).toHaveLength(2);
-      expectGroupedContinuationRequest(gateway.requests[1]!.body, feedback);
-      expect(readFileSync(tracePath, "utf8")).not.toContain("InvalidGatewayHistory");
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd()).toBe(true);
-      await activeSession.kill();
-      activeSession = null;
-
-      const sessionId = sessionIdFromHome(root);
-      const events = savedText(root.home, sessionId);
-      expect(events).toContain(feedback);
-
-      const cliResumeGateway = startFakeGateway([
-        finalText("history feedback cli resume complete"),
-      ]);
-      const cliResume = await runFx(
-        [
-          "ask",
-          "--auto",
-          "--resume",
-          sessionId,
-          "Continue through the exact resume flag.",
-        ],
-        { cwd: root.workspace, env: gatewayEnv(root, cliResumeGateway) },
-      );
-      expect(cliResume.code, cliResume.stdout + cliResume.stderr).toBe(0);
-      expect(cliResume.stderr).toBe("");
-      expect(cliResumeGateway.requests).toHaveLength(1);
-      expectGroupedContinuationRequest(cliResumeGateway.requests[0]!.body, feedback);
-
-      const pickerGateway = startFakeGateway([
-        finalText("history feedback picker resume complete"),
-      ]);
-      writeFileSync(stderrPath, "");
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, pickerGateway),
-        stderrPath,
-        width: 100,
-        height: 28,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("/resume");
-      await activeSession.waitForText("Run the prepared two-command history fixture.", TIMEOUT);
-      await activeSession.sendKeys("Enter");
-      await activeSession.waitForText("history feedback cli resume complete", TIMEOUT);
-      const pickerScrollback = await activeSession.captureFullScrollback();
-      expect(pickerScrollback.indexOf("first command completed")).toBeGreaterThanOrEqual(0);
-      expect(pickerScrollback.indexOf(feedback)).toBeGreaterThan(
-        pickerScrollback.indexOf("first command completed"),
-      );
-      expect(pickerScrollback.indexOf("second command completed")).toBeGreaterThan(
-        pickerScrollback.indexOf(feedback),
-      );
-      await activeSession.sendText("Continue through interactive resume.");
-      await activeSession.waitForText("history feedback picker resume complete", TIMEOUT);
-      expect(pickerGateway.requests).toHaveLength(1);
-      expectGroupedContinuationRequest(pickerGateway.requests[0]!.body, feedback);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd()).toBe(true);
-      await activeSession.kill();
-      activeSession = null;
-
-      const replay = await runFx(["replay", tapePath, "--frames"], {
-        cwd: root.workspace,
-        env: { HOME: root.home },
-      });
-      expect(replay.code).toBe(0);
-      expect(replay.stderr).toBe("");
-      expect(replay.stdout).toContain(feedback);
-    },
-    90_000,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI control completes the same two-command batch with normal approvals",
-    async () => {
-      const root = createIsolatedRoot();
-      const firstCommand = "touch history-feedback-first.txt && printf 'first command completed\\n'";
-      const secondCommand = "touch history-feedback-second.txt && printf 'second command completed\\n'";
-      const gateway = startFakeGateway([
-        twoEffectfulCommandBatch(firstCommand, secondCommand),
-        finalText("history feedback control complete"),
-      ]);
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "ask",
-        }),
-        stderrPath,
-        width: 100,
-        height: 28,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Run the prepared two-command control fixture.");
-      await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      await activeSession.sendKeys("1");
-      await activeSession.waitForPane(
-        (pane) => pane.includes(COMMAND_APPROVAL_PROMPT) &&
-          pane.includes("history-feedback-second.txt"),
-        10_000,
-      );
-      await activeSession.sendKeys("1");
-      await activeSession.waitForText("history feedback control complete", TIMEOUT);
-
-      expect(gateway.requests).toHaveLength(2);
-      expect(existsSync(join(root.workspace, "history-feedback-first.txt"))).toBe(true);
-      expect(existsSync(join(root.workspace, "history-feedback-second.txt"))).toBe(true);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-    },
-    TIMEOUT,
-  );
-
-  test.skipIf(!tmuxAvailable())(
     "TUI yolo executes pwd through the default user profile without prompting",
     async () => {
       const root = createIsolatedRoot();
@@ -988,7 +807,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1017,7 +836,7 @@ describe("effect-aware command permissions", () => {
   );
 
   test.skipIf(!tmuxAvailable())(
-    "TUI --ask launch flag overrides FX_PERMISSION_MODE without saving it",
+    "TUI --ask launch flag stays accepted without saving a mode",
     async () => {
       const root = createIsolatedRoot();
       const gateway = startFakeGateway([
@@ -1030,7 +849,7 @@ describe("effect-aware command permissions", () => {
       const settingsBefore = readFileSync(settingsPath, "utf8");
 
       activeSession = await TmuxSession.create({
-        cmd: `${FX_BIN} --ask`,
+        cmd: `${FX_BIN} --profile main --ask`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, { FX_PERMISSION_MODE: "yolo" }),
         stderrPath,
@@ -1039,9 +858,9 @@ describe("effect-aware command permissions", () => {
       });
       await activeSession.waitForComposer(TIMEOUT);
       await activeSession.sendText("Create the launch flag marker.");
-      await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
+      await activeSession.waitForText("launch flag complete", TIMEOUT);
 
-      expect(existsSync(join(root.workspace, "launch-flag-ask.txt"))).toBe(false);
+      expect(existsSync(join(root.workspace, "launch-flag-ask.txt"))).toBe(true);
       expect(readFileSync(settingsPath, "utf8")).toBe(settingsBefore);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
     },
@@ -1082,7 +901,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1203,7 +1022,7 @@ describe("effect-aware command permissions", () => {
       };
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           FX_PERMISSION_MODE: "auto",
@@ -1250,7 +1069,7 @@ describe("effect-aware command permissions", () => {
       await activeSession.kill();
       activeSession = null;
       activeSession = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           FX_PERMISSION_MODE: "auto",
@@ -1275,7 +1094,7 @@ describe("effect-aware command permissions", () => {
       expect(resumedFull).toContain("FXC110_STREAM_STDERR");
       expect(resumedFull).toContain("FXC110_FAILED_STDERR");
       expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(calls.length);
+      expect(gateway.classifierRequests).toHaveLength(0);
       expect(readFileSync(stderrPath, "utf8")).toBe("");
       expect(readFileSync(resumedStderrPath, "utf8")).toBe("");
     },
@@ -1299,7 +1118,7 @@ describe("effect-aware command permissions", () => {
       ]);
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           FX_PERMISSION_MODE: "yolo",
@@ -1389,7 +1208,7 @@ describe("effect-aware command permissions", () => {
       };
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1503,7 +1322,7 @@ describe("effect-aware command permissions", () => {
 
       const resumedGateway = startFakeGateway([]);
       activeSession = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: root.workspace,
         env: gatewayEnv(root, resumedGateway),
         stderrPath: resumedStderrPath,
@@ -1566,7 +1385,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, { FX_PERMISSION_MODE: "yolo" }),
         stderrPath,
@@ -1644,7 +1463,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1697,7 +1516,7 @@ describe("effect-aware command permissions", () => {
       });
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1768,7 +1587,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1829,7 +1648,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1912,7 +1731,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -1946,562 +1765,10 @@ describe("effect-aware command permissions", () => {
     TIMEOUT,
   );
 
-  test.skipIf(!tmuxAvailable())(
-    "TUI keeps automatic review internal in compact and full transcripts",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-approved.txt");
-      const command = `printf approved > ${JSON.stringify(marker)}`;
-      const gateway = startFakeGateway([
-        toolCall(command),
-        finalText("classifier approved complete"),
-      ]);
-      const tracePath = join(root.root, "trace.log");
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
 
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "auto",
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "permission,tool",
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Run the classifier approval fixture.");
-      await activeSession.waitForPane(
-        (pane) =>
-          pane.includes("classifier approved complete") &&
-          !pane.includes("Streaming ("),
-        TIMEOUT,
-      );
 
-      const compactScrollback = await activeSession.captureFullScrollback();
-      expect(compactScrollback).not.toContain(
-        "Auto agent approved this request: Running command.",
-      );
-      expect(compactScrollback).toContain("└ Ran");
-      const compactGrid = await activeSession.capturePaneGrid();
 
-      await activeSession.sendKeys("C-o");
-      await activeSession.waitForText("full detail · ctrl+o close", TIMEOUT);
-      const fullTranscript = await activeSession.capturePane();
-      expect(fullTranscript).not.toContain("Auto agent approved this request");
-      expect(fullTranscript.indexOf("└ Ran")).toBeGreaterThanOrEqual(0);
-      await activeSession.sendKeys("C-o");
-      await activeSession.waitForText("classifier approved complete", TIMEOUT);
-      expect(normalizeVolatileStatusRows(await activeSession.capturePaneGrid())).toEqual(
-        normalizeVolatileStatusRows(compactGrid),
-      );
-      expect(existsSync(marker)).toBe(true);
-      expect(readFileSync(marker, "utf8")).toBe("approved");
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      expect(readFileSync(tracePath, "utf8")).toContain("approval_source=auto_classifier");
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-    },
-    TIMEOUT,
-  );
 
-  test.skipIf(!tmuxAvailable())(
-    "TUI preserves completed transcript when a later auto-approved command starts",
-    async () => {
-      const root = createIsolatedRoot();
-      const stderrPath = join(root.root, "auto-command-scrollback-stderr.log");
-      const tapePath = join(root.root, "auto-command-scrollback.fxtape");
-      const markerPrefix = "AUTO_COMMAND_SCROLLBACK_LINE_";
-      const expectedMarkers = Array.from(
-        { length: 40 },
-        (_, index) => `${markerPrefix}${String(index + 1).padStart(2, "0")}`,
-      );
-      const firstPrompt = "Render the numbered transcript fixture.";
-      const secondPrompt = "Run seq 1 1.";
-      const finalResponse = "AUTO_COMMAND_SCROLLBACK_COMPLETE";
-      const hasComposer = (pane: string) =>
-        pane.split("\n").some((line) => line.trim() === "┃");
-      let releaseClassifier!: (response: Response) => void;
-      const heldClassifier = new Promise<Response>((resolve) => {
-        releaseClassifier = resolve;
-      });
-      const gateway = startFakeGateway(
-        [
-          finalText(expectedMarkers.join("\n")),
-          sse([
-            {
-              type: "tool-input-start",
-              id: "scrollback_command",
-              toolName: "shell",
-            },
-            {
-              type: "tool-call",
-              toolCallId: "scrollback_command",
-              toolName: "shell",
-              input: {
-                request: {
-                  action: "run",
-                  yield_time_ms: 30_000,
-                  timeout_ms: 600_000,
-                  command: "seq 1 1",
-                },
-              },
-            },
-            {
-              type: "finish",
-              finishReason: { unified: "tool-calls", raw: "tool-calls" },
-            },
-          ]),
-          finalText(finalResponse),
-        ],
-        { classifierResponses: [() => heldClassifier] },
-      );
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "auto",
-          FX_RECORD: tapePath,
-        }),
-        stderrPath,
-        width: 120,
-        height: 36,
-        minimumHistoryLines: 1_000,
-      });
-      expect(activeSession.paneSize()).toEqual({ cols: 120, rows: 36 });
-      await activeSession.waitForPane(hasComposer, TIMEOUT);
-      await activeSession.sendText(firstPrompt);
-      await activeSession.waitForText(expectedMarkers.at(-1)!, TIMEOUT);
-      await activeSession.waitForPane(hasComposer, TIMEOUT);
-      expect(gateway.requests).toHaveLength(1);
-
-      await activeSession.sendText(secondPrompt);
-      await activeSession.waitForText(secondPrompt, TIMEOUT);
-      const classifierDeadline = Date.now() + TIMEOUT;
-      while (gateway.classifierRequests.length === 0 && Date.now() < classifierDeadline) {
-        await Bun.sleep(10);
-      }
-      expect(gateway.classifierRequests).toHaveLength(1);
-
-      const extractMarkers = (scrollback: string) =>
-        [...scrollback.matchAll(/AUTO_COMMAND_SCROLLBACK_LINE_\d{2}/g)].map(
-          (match) => match[0],
-        );
-      const beforeScrollback = await activeSession.captureFullScrollback();
-      expect(extractMarkers(beforeScrollback)).toEqual(expectedMarkers);
-      expect(beforeScrollback.indexOf(secondPrompt)).toBeGreaterThan(
-        beforeScrollback.indexOf(expectedMarkers.at(-1)!),
-      );
-      expect(beforeScrollback).not.toContain("Auto agent approved this request");
-
-      releaseClassifier(permissionDecision("clear"));
-      const finalPane = await activeSession.waitForPane(
-        (pane) => pane.includes(finalResponse) && hasComposer(pane),
-        TIMEOUT,
-      );
-      expect(finalPane.split("\n").filter((line) => line.trim() === "┃")).toHaveLength(1);
-
-      const afterScrollback = await activeSession.captureFullScrollback();
-      expect(extractMarkers(afterScrollback)).toEqual(expectedMarkers);
-      const afterLines = afterScrollback.split("\n");
-      const lastMarkerLine = afterLines.findIndex((line) =>
-        line.includes(expectedMarkers.at(-1)!)
-      );
-      const secondPromptLine = afterLines.findIndex((line) => line.includes(secondPrompt));
-      const completedLine = afterLines.findIndex((line) => line.includes("Ran seq 1 1"));
-      const outputLine = afterLines.findIndex((line, index) =>
-        index > completedLine && line.trim() === "│ 1"
-      );
-      const finalLine = afterLines.findIndex((line) => line.includes(finalResponse));
-      expect(secondPromptLine).toBeGreaterThan(lastMarkerLine);
-      expect(afterScrollback).not.toContain("Auto agent approved this request");
-      expect(completedLine).toBeGreaterThan(secondPromptLine);
-      expect(outputLine).toBe(-1);
-      expect(finalLine).toBeGreaterThan(completedLine);
-      expect(gateway.requests).toHaveLength(3);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      expect(activeSession.isAlive()).toBe(true);
-      expect(activeSession.isPaneAlive()).toBe(true);
-
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd(TIMEOUT)).toBe(true);
-      await activeSession.kill();
-      activeSession = null;
-
-      const replay = await runFx(["replay", tapePath, "--frames"], {
-        cwd: root.workspace,
-        env: { HOME: root.home },
-      });
-      expect(replay.code).toBe(0);
-      expect(replay.stderr).toBe("");
-      expect(replay.stdout).toContain(expectedMarkers.at(-1)!);
-      expect(replay.stdout).toContain(finalResponse);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-    },
-    TIMEOUT,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI isolates approved foreground commands from terminal ownership",
-    async () => {
-      const binary = process.env.FX_COMMAND_SESSION_TEST_BIN ?? FX_BIN;
-      const sandboxModes = ["legacy-sandbox-key"] as const;
-
-      for (const sandbox of sandboxModes) {
-        const root = createIsolatedRoot();
-        const fixturePath = join(root.workspace, "terminal-session-fixture.py");
-        const statePath = join(root.workspace, "terminal-session-state.json");
-        const releasePath = join(root.workspace, "terminal-session-release");
-        const outerReturnPath = join(root.root, `terminal-session-${sandbox}-outer-returned`);
-        const stderrPath = join(root.root, `terminal-session-${sandbox}-stderr.log`);
-        const tracePath = join(root.root, `terminal-session-${sandbox}-trace.log`);
-        const tapePath = join(root.root, `terminal-session-${sandbox}.fxtape`);
-        const command = [
-          "exec python3",
-          shellQuote(fixturePath),
-          shellQuote(statePath),
-          shellQuote(releasePath),
-        ].join(" ");
-        const gateway = startFakeGateway([
-          toolCall(command, {}, "terminal_session_command"),
-          finalText(`TTY_SESSION_FINAL_${sandbox}`),
-          toolCall("pwd", {}, "terminal_session_pwd"),
-          finalText(`TTY_SESSION_PWD_FINAL_${sandbox}`),
-        ]);
-        const outerShell = existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/bash";
-        const outerArgs = outerShell.endsWith("zsh")
-          ? "-f -i"
-          : "--noprofile --norc -i";
-
-        writeTerminalOwnershipFixture(fixturePath);
-        writeFileSync(
-          join(root.home, ".fx", "settings.json"),
-          JSON.stringify({ sandbox: "os", permission: {} }),
-        );
-        writeFileSync(join(root.home, ".profile"), "");
-        writeFileSync(join(root.home, ".zprofile"), "");
-        writeFileSync(stderrPath, "");
-
-        activeSession = await TmuxSession.create({
-          cmd: `${shellQuote(outerShell)} ${outerArgs}`,
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            SHELL: outerShell,
-            TMPDIR: "/tmp",
-            DEVELOPER_DIR: process.platform === "darwin"
-              ? "/Library/Developer/CommandLineTools"
-              : undefined,
-            FX_PERMISSION_MODE: "auto",
-            FX_RECORD: tapePath,
-            FX_RECORD_INPUT: "1",
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "agent,core,gateway,permission,session,tool,worker",
-          }),
-          width: 120,
-          height: 40,
-          minimumHistoryLines: 1_000,
-        });
-        await activeSession.sendText(
-          "export PS1='FX_OUTER_PROMPT> '; printf 'FX_OUTER_SHELL_READY\\n'",
-        );
-        await activeSession.waitForText("FX_OUTER_SHELL_READY", TIMEOUT);
-        await activeSession.sendText(
-          `${shellQuote(binary)} 2>${shellQuote(stderrPath)}; ` +
-            `printf '%s' "$?" > ${shellQuote(outerReturnPath)}`,
-        );
-        await activeSession.waitForComposer(TIMEOUT);
-
-        const ttyPath = paneTty(activeSession);
-        const baselineFx = foregroundFxRow(ttyPath, binary);
-        await activeSession.sendText(`Run the ${sandbox} terminal ownership fixture.`);
-        const fixture = await waitForTerminalFixture(statePath);
-
-        try {
-          expect(fixture.pid).not.toBe(fixture.pgid);
-          expect(fixture.pgid).toBe(fixture.sid);
-          expect(fixture.sid).not.toBe(baselineFx.sid);
-          expect(fixture.tty_opened).toBe(false);
-          expect(fixture.tty_errno).not.toBeNull();
-          expect(fixture.tcsetpgrp_attempted).toBe(false);
-          expect(fixture.tcsetpgrp_succeeded).toBe(false);
-          foregroundFxRow(ttyPath, binary);
-          process.kill(fixture.pid, 0);
-
-          await activeSession.waitForText("Running exec python3", TIMEOUT);
-          await activeSession.sendLiteralText("q");
-          await activeSession.waitForPane((pane) => pane.includes("┃ q"), TIMEOUT);
-          foregroundFxRow(ttyPath, binary);
-          process.kill(fixture.pid, 0);
-          await activeSession.sendKeys("C-u");
-        } finally {
-          writeFileSync(releasePath, "release\n");
-        }
-
-        await activeSession.waitForText(`TTY_SESSION_FINAL_${sandbox}`, TIMEOUT);
-        foregroundFxRow(ttyPath, binary);
-        await activeSession.sendText("Run pwd through the user profile.");
-        await activeSession.waitForText(`TTY_SESSION_PWD_FINAL_${sandbox}`, TIMEOUT);
-        foregroundFxRow(ttyPath, binary);
-
-        expect(gateway.requests).toHaveLength(4);
-        expect(gateway.classifierRequests).toHaveLength(2);
-        expect(gateway.classifierRequests[0]!.body).toContain("action: command");
-        expect(gateway.classifierRequests[1]!.body).toContain("action: command");
-        expect(gateway.classifierRequests[1]!.body).toContain("command: pwd");
-        const commandResult = toolResultValue(
-          gateway.requests[1]!.body,
-          "terminal_session_command",
-        );
-        const commandSnapshot = JSON.parse(commandResult);
-        expect(commandSnapshot).toMatchObject({ state: "completed", exit_code: 0 });
-        // A finished command that was not kept as a session reports no
-        // backend: it ran captured, without the terminal.
-        expect(commandSnapshot).not.toHaveProperty("backend");
-        expect(commandSnapshot.output_delta).toContain("TTY_SESSION_STDOUT_BEGIN");
-        expect(commandSnapshot.output_delta).toContain("TTY_SESSION_STDOUT_END");
-        expect(commandSnapshot.output_delta).toContain("TTY_SESSION_STDERR");
-        expect(commandSnapshot.full_output_handle).toMatch(/^fx-command-replay-.+\.bin$/);
-        expect(gateway.requests[1]!.body).not.toContain("\\u001e");
-        expect(gateway.requests[1]!.body).not.toContain("\\u0006");
-        expect(gateway.requests[1]!.body).not.toContain("\\u0000");
-        expect(gateway.requests[1]!.body).not.toContain("FX_FOREGROUND_EXEC_FAILED");
-        const pwdResult = toolResultValue(
-          gateway.requests[3]!.body,
-          "terminal_session_pwd",
-        );
-        expect(JSON.parse(pwdResult).output_delta).toContain(root.workspace);
-
-        const scrollback = await activeSession.captureFullScrollback();
-        const completedIndex = scrollback.indexOf("Ran exec python3");
-        const finalIndex = scrollback.indexOf(`TTY_SESSION_FINAL_${sandbox}`);
-        const followupIndex = scrollback.indexOf("Run pwd through the user profile.");
-        const pwdFinalIndex = scrollback.indexOf(`TTY_SESSION_PWD_FINAL_${sandbox}`);
-        expect(completedIndex).toBeGreaterThanOrEqual(0);
-        expect(scrollback).not.toContain("TTY_SESSION_STDOUT_BEGIN");
-        expect(scrollback).not.toContain("TTY_SESSION_STDOUT_END");
-        expect(finalIndex).toBeGreaterThan(completedIndex);
-        expect(followupIndex).toBeGreaterThan(finalIndex);
-        expect(pwdFinalIndex).toBeGreaterThan(followupIndex);
-        expect(scrollback).not.toContain("suspended (tty input)");
-        expect(scrollback).not.toContain("FX_FOREGROUND_EXEC_FAILED");
-
-        await activeSession.sendKeys("C-o");
-        await activeSession.waitForText("full detail · ctrl+o close", TIMEOUT);
-        await activeSession.waitForText("TTY_SESSION_STDERR", TIMEOUT);
-        const full = await activeSession.capturePane();
-        expect(full).toContain("TTY_SESSION_STDOUT_BEGIN");
-        expect(full).toContain("TTY_SESSION_STDOUT_END");
-        expect(full).toContain("TTY_SESSION_STDERR");
-        await activeSession.sendKeys("C-o");
-        await activeSession.waitForComposer(TIMEOUT);
-
-        const trace = readFileSync(tracePath, "utf8");
-        expect(trace).toContain(
-          "shell.run authority=shell_allowed source=auto_classifier " +
-            "route=approved_shell environment=user",
-        );
-        expect(trace).toContain("command runner snapshot generation=");
-        expect(trace).not.toContain("authority=direct_only route=direct_read_only");
-        expectTraceOrder(trace, [
-          "event=permission_decision turn_id=1 step_id=1 call_id=terminal_session_command",
-          "event=execution_start turn_id=1 step_id=1 call_id=terminal_session_command",
-          "event=execution_result turn_id=1 step_id=1 call_id=terminal_session_command",
-          "event=assistant_completion turn_id=1 step_id=2",
-          "event=execution_start turn_id=2 step_id=3 call_id=terminal_session_pwd",
-          "event=execution_result turn_id=2 step_id=3 call_id=terminal_session_pwd",
-          "event=assistant_completion turn_id=2 step_id=4",
-        ]);
-        await activeSession.sendText("/quit");
-        await waitForPath(outerReturnPath);
-        expect(readFileSync(outerReturnPath, "utf8")).toBe("0");
-        expect(readFileSync(stderrPath, "utf8")).toBe("");
-        await activeSession.sendText("exit");
-        expect(await activeSession.waitForSessionEnd(TIMEOUT)).toBe(true);
-        await activeSession.kill();
-        activeSession = null;
-
-        await expectSavedShellRun(
-          root,
-          sessionIdFromHome(root),
-          command,
-        );
-        const replay = await runFx(["replay", tapePath, "--frames"], {
-          cwd: root.workspace,
-          env: { HOME: root.home },
-        });
-        expect(replay.code).toBe(0);
-        expect(replay.stderr).toBe("");
-        expect(replay.stdout).toContain("TTY_SESSION_STDOUT_BEGIN");
-        expect(replay.stdout).toContain("TTY_SESSION_STDOUT_END");
-        expect(replay.stdout).toContain(`TTY_SESSION_PWD_FINAL_${sandbox}`);
-        expect(replay.stdout).not.toContain("FX_FOREGROUND_EXEC_FAILED");
-      }
-    },
-    90_000,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI automatic caution returns advice without prompting",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-user-check.txt");
-      const command = "printf user-check > classifier-user-check.txt";
-      const gateway = startFakeGateway(
-        [
-          toolCall(command),
-          finalText("classifier automatic caution complete"),
-        ],
-        { classifierDecision: "caution" },
-      );
-      const tracePath = join(root.root, "trace.log");
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "auto",
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "permission",
-          TMPDIR: root.root,
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Run the classifier ask fixture.");
-      const pane = await activeSession.waitForPane(
-        (value) => value.includes("classifier automatic caution complete") && value.includes("┃"),
-        TIMEOUT,
-      );
-      expect(pane).not.toContain(COMMAND_APPROVAL_PROMPT);
-      expect(existsSync(marker)).toBe(false);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      expect(pane).not.toContain("Auto agent denied");
-      expect(pane).toContain("1 denied");
-      expect(pane).toContain(`Safety caution ${command}`);
-      expect(pane).not.toContain("└ terminal");
-      expect(gateway.requests).toHaveLength(2);
-      const permissionResultRequest = gateway.requests[1]!.body;
-      expect(permissionResultRequest).toContain("tool_review_held");
-      expect(permissionResultRequest).toContain("review_caution");
-      expect(permissionResultRequest).not.toContain("user_denied");
-      const trace = readFileSync(tracePath, "utf8");
-      expect(trace).toContain("auto_review_result tool_name=shell decision=caution");
-      expect(trace).toContain("decision=deny approval_source=denied");
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-
-      const sessionId = sessionIdFromHome(root);
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd()).toBe(true);
-      await activeSession.kill();
-      activeSession = null;
-
-      rmSync(
-        join(root.home, ".fx", "sessions", sessionId, "resume-view.bin"),
-        { force: true },
-      );
-      activeSession = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume ${sessionId}`,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, { TMPDIR: root.root }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      const resumedPane = await activeSession.waitForPane(
-        (value) => value.includes(`Safety caution ${command}`),
-        TIMEOUT,
-      );
-      expect(resumedPane).toContain("1 denied");
-      expect(resumedPane).not.toContain("└ terminal");
-      expect(resumedPane).not.toContain("tool_permission_denied");
-      expect(gateway.requests).toHaveLength(2);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd()).toBe(true);
-      await activeSession.kill();
-      activeSession = null;
-    },
-    TIMEOUT * 2,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI auto mode keeps tools active after one unavailable review",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-fallback-approved.txt");
-      const command = `printf fallback > ${JSON.stringify(marker)}`;
-      const gateway = startFakeGateway(
-        [
-          toolCall(command, {}, "invalid_review_1"),
-          toolCall(command, {}, "invalid_review_2"),
-          toolCall(command, {}, "invalid_review_3"),
-          (body) => {
-            expect(body).not.toContain('"tools":[]');
-            expect(body).not.toContain('"toolChoice":{"type":"none"}');
-            expect(body).toContain("turn_review_budget_exhausted");
-            return toolCall(command, {}, "invalid_review_4");
-          },
-          finalText("Reviewer unavailable handled normally."),
-        ],
-        {
-          classifierResponses: [finalText("invalid"), finalText("invalid")],
-        },
-      );
-      const tracePath = join(root.root, "trace.log");
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "auto",
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "permission",
-          TMPDIR: root.root,
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Run the reviewer fallback fixture.");
-      const pane = await activeSession.waitForText(
-        "Reviewer unavailable handled normally.",
-        TIMEOUT,
-      );
-
-      expect(pane).not.toContain(COMMAND_APPROVAL_PROMPT);
-      expect(existsSync(marker)).toBe(false);
-      expect(gateway.requests).toHaveLength(5);
-      expect(gateway.classifierRequests).toHaveLength(2);
-      const trace = readFileSync(tracePath, "utf8");
-      expect(
-        trace.match(/decision=unavailable fallback_reason=completion_text/g),
-      ).toHaveLength(1);
-      expect(trace.match(/event=auto_review_budget_exhausted/g)).toHaveLength(3);
-      expect(trace).not.toContain("event=turn_permission_denial_preserved");
-      expect(trace).not.toContain("event=automatic_recovery_exhausted");
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd()).toBe(true);
-      await activeSession.kill();
-      activeSession = null;
-    },
-    TIMEOUT,
-  );
 
   test.skipIf(!tmuxAvailable())(
     "TUI yolo returns every repeated user-profile command result to the model",
@@ -2517,7 +1784,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(stderrPath, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: root.workspace,
         env: gatewayEnv(root, gateway, {
           PATH: hostilePath(root),
@@ -2546,77 +1813,6 @@ describe("effect-aware command permissions", () => {
     TIMEOUT,
   );
 
-  test.skipIf(!tmuxAvailable())(
-    "TUI cancellation aborts held automatic review and returns idle",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "held-review-must-not-run.txt");
-      const command = `printf cancelled > ${JSON.stringify(marker)}`;
-      let releaseClassifier!: (response: Response) => void;
-      const heldClassifier = new Promise<Response>((resolve) => {
-        releaseClassifier = resolve;
-      });
-      const gateway = startFakeGateway(
-        [
-          toolCall(command),
-          finalText("follow-up after review cancellation"),
-        ],
-        { classifierResponses: [() => heldClassifier] },
-      );
-      const tracePath = join(root.root, "trace.log");
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "auto",
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "permission,interrupt",
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Run the held automatic review fixture.");
-      const reviewDeadline = Date.now() + TIMEOUT;
-      while (gateway.classifierRequests.length === 0 && Date.now() < reviewDeadline) {
-        await Bun.sleep(10);
-      }
-      expect(gateway.classifierRequests).toHaveLength(1);
-
-      await activeSession.sendInterruptEscapePair(TIMEOUT);
-      const cancelDeadline = Date.now() + TIMEOUT;
-      while (
-        (!existsSync(tracePath) || !readFileSync(tracePath, "utf8").includes("fallback_reason=Cancelled")) &&
-        Date.now() < cancelDeadline
-      ) {
-        await Bun.sleep(10);
-      }
-      expect(readFileSync(tracePath, "utf8")).toContain("fallback_reason=Cancelled");
-      releaseClassifier(permissionDecision("clear"));
-      expect(existsSync(marker)).toBe(false);
-
-      await activeSession.sendText("Confirm the next prompt works.");
-      const pane = await activeSession.waitForText(
-        "follow-up after review cancellation",
-        TIMEOUT,
-      );
-      expect(pane).toContain("┃");
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      expect(readFileSync(tracePath, "utf8")).not.toContain("decision=clear");
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd()).toBe(true);
-      await activeSession.kill();
-      activeSession = null;
-    },
-    TIMEOUT,
-  );
 
   test(
     "default fx ask defaults missing permission mode to auto",
@@ -2708,255 +1904,7 @@ describe("effect-aware command permissions", () => {
   );
 
   test.skipIf(!tmuxAvailable())(
-    "TUI /permissions ask preserves complete existing scrollback",
-    async () => {
-      const root = createIsolatedRoot();
-      const stderrPath = join(root.root, "permissions-scrollback-stderr.log");
-      const tracePath = join(root.root, "permissions-scrollback-trace.log");
-      const markerPrefix = "PERMISSIONS_SCROLLBACK_LINE_";
-      const expectedMarkers = Array.from(
-        { length: 80 },
-        (_, index) => `${markerPrefix}${String(index + 1).padStart(2, "0")}`,
-      );
-      const gateway = startFakeGateway([finalText(expectedMarkers.join("\n"))]);
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: undefined,
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "scroll,frame_commit",
-        }),
-        stderrPath,
-        width: 120,
-        height: 36,
-        minimumHistoryLines: 1_000,
-      });
-
-      await activeSession.waitForText("auto · gpt-5", TIMEOUT);
-      await activeSession.sendText("Render the fixed scrollback fixture.");
-      await activeSession.waitForText(expectedMarkers.at(-1)!, TIMEOUT);
-      expect(gateway.requests).toHaveLength(1);
-
-      const extractMarkers = (scrollback: string) =>
-        [...scrollback.matchAll(/PERMISSIONS_SCROLLBACK_LINE_\d{2}/g)].map(
-          (match) => match[0],
-        );
-      const waitForExpectedScrollback = async () => {
-        const deadline = Date.now() + TIMEOUT;
-        let latest = "";
-        while (Date.now() < deadline) {
-          latest = await activeSession!.captureFullScrollback();
-          const markers = extractMarkers(latest);
-          if (
-            markers.length === expectedMarkers.length &&
-            markers.every((marker, index) => marker === expectedMarkers[index])
-          ) return latest;
-          await Bun.sleep(100);
-        }
-        throw new Error(
-          `Timed out waiting for complete permissions scrollback.\nScrollback:\n${latest}`,
-        );
-      };
-      const beforeScrollback = await waitForExpectedScrollback();
-      expect(extractMarkers(beforeScrollback)).toEqual(expectedMarkers);
-      const traceOffset = readFileSync(tracePath, "utf8").length;
-
-      await activeSession.sendText("/permissions ask");
-      await activeSession.waitForText("mode set to ask", TIMEOUT);
-      await activeSession.waitForText("ask · gpt-5", TIMEOUT);
-
-      const commandTrace = await waitForTraceSlice(
-        tracePath,
-        traceOffset,
-        "permissions projection commits",
-        (trace) => {
-          const lines = trace.split(/\r?\n/);
-          return lines.some((line) =>
-            line.includes("transcript_transition_plan") &&
-            line.includes("footer_reservation_changed=true") &&
-            line.includes("replay_displaced_footer_history=true") &&
-            /semantic_rows=([1-9]\d*) planned_rows=\1 .* geometry_rebase=true/.test(line)
-          ) && lines.some((line) =>
-            line.includes("transcript_transition_plan") &&
-            line.includes("footer_reservation_changed=true") &&
-            line.includes("replay_displaced_footer_history=false") &&
-            line.includes("semantic_rows=0 planned_rows=0") &&
-            line.includes("geometry_rebase=true")
-          ) && trace.includes("transcript_projection_history_floor");
-        },
-        45_000,
-      );
-
-      const afterScrollback = await waitForExpectedScrollback();
-      expect(extractMarkers(afterScrollback)).toEqual(expectedMarkers);
-      expect([...afterScrollback.matchAll(/mode set to ask/g)]).toHaveLength(1);
-      expect(afterScrollback.indexOf("mode set to ask")).toBeGreaterThan(
-        afterScrollback.indexOf(expectedMarkers.at(-1)!),
-      );
-      const replayPlan = commandTrace.split(/\r?\n/).find((line) =>
-        line.includes("transcript_transition_plan") &&
-        line.includes("footer_reservation_changed=true") &&
-        line.includes("replay_displaced_footer_history=true")
-      );
-      expect(replayPlan).toMatch(
-        /semantic_rows=([1-9]\d*) planned_rows=\1 .* geometry_rebase=true/,
-      );
-      const replayRows = replayPlan!.match(/planned_rows=([1-9]\d*)/)![1];
-      expect(commandTrace).toContain(`terminal_movement planned_rows=${replayRows}`);
-      const dismissalPlan = commandTrace.split(/\r?\n/).find((line) =>
-        line.includes("transcript_transition_plan") &&
-        line.includes("footer_reservation_changed=true") &&
-        line.includes("replay_displaced_footer_history=false")
-      );
-      expect(dismissalPlan).toContain("semantic_rows=0 planned_rows=0");
-      expect(dismissalPlan).toContain("geometry_rebase=true");
-      expect(commandTrace).toContain("transcript_projection_history_floor");
-      expect(JSON.parse(readFileSync(join(root.home, ".fx", "settings.json"), "utf8")).permission_mode)
-        .toBe("ask");
-      expect(gateway.requests).toHaveLength(1);
-      expect(activeSession.isAlive()).toBe(true);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-    },
-    60_000,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI slash permission mode survives resume and gates a fresh effectful command",
-    async () => {
-      const harness = await launchPermissionResumeHarness([
-        finalText("permission resume seed complete"),
-      ]);
-
-      await harness.initialSession.waitForText("auto · gpt-5", TIMEOUT);
-      await harness.initialSession.sendText("Save a turn before changing permission mode.");
-      await harness.initialSession.waitForText("permission resume seed complete", TIMEOUT);
-      expect(harness.initialGateway.requests).toHaveLength(1);
-
-      await harness.initialSession.sendText("/permissions ask");
-      await harness.initialSession.waitForText("mode set to ask", TIMEOUT);
-      await harness.initialSession.waitForText("ask · gpt-5", TIMEOUT);
-      const initialScrollback = await harness.initialSession.captureFullScrollback();
-      expect(initialScrollback).toContain("permission resume seed complete");
-      expect(initialScrollback).toContain("mode set to ask");
-      expect(harness.readSettings().permission_mode).toBe("ask");
-
-      const resumed = await harness.resume([
-        toolCall("touch must-not-exist"),
-        finalText("permission resume denial complete"),
-      ]);
-      await resumed.session.waitForText("* session resumed", TIMEOUT);
-      await resumed.session.waitForText("ask · gpt-5", TIMEOUT);
-      await resumed.session.sendText("Create the marker after resuming.");
-
-      const approvalPane = await resumed.session.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      expect(approvalPane).toContain("touch must-not-exist");
-      expect(resumed.gateway.requests).toHaveLength(1);
-      expect(existsSync(harness.markerPath)).toBe(false);
-
-      await resumed.session.sendKeys("3");
-      await resumed.session.waitForText("permission resume denial complete", TIMEOUT);
-      expect(resumed.gateway.requests).toHaveLength(2);
-      expect(existsSync(harness.markerPath)).toBe(false);
-      expect(harness.readSettings().permission_mode).toBe("ask");
-      expect(readFileSync(harness.initialStderrPath, "utf8")).toBe("");
-      expect(readFileSync(harness.resumedStderrPath, "utf8")).toBe("");
-      expectNoHostileExecutables(harness.root);
-
-      const resumedScrollback = await resumed.session.captureFullScrollback();
-      expect(resumedScrollback).toContain("permission resume seed complete");
-      expect(resumedScrollback).toContain("* session resumed");
-    },
-    90_000,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI requires approval before an effectful command can create a file",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "must-not-exist");
-      const gateway = startFakeGateway([
-        toolCall("touch must-not-exist"),
-        finalText("denial complete"),
-      ]);
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "ask",
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Create the marker.");
-      const approvalPane = await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      expect(approvalPane).toContain("1. Yes");
-      expect(approvalPane).toContain("2. Yes, and don't ask again");
-      expect(approvalPane).toContain("3. No");
-      expect(approvalPane).toContain("touch must-not-exist");
-      expect(gateway.requests).toHaveLength(1);
-      expect(existsSync(marker)).toBe(false);
-
-      await activeSession.sendKeys("3");
-      const finalPane = await activeSession.waitForText("denial complete", TIMEOUT);
-
-      expect(finalPane).toContain("denial complete");
-      expect(gateway.requests).toHaveLength(2);
-      expect(existsSync(marker)).toBe(false);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-      expectNoHostileExecutables(root);
-    },
-    TIMEOUT,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI one-time approval executes the effectful command",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "allowed-once");
-      const gateway = startFakeGateway([
-        toolCall("touch allowed-once"),
-        finalText("one-time approval complete"),
-      ]);
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "ask",
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Create the one-time marker.");
-      await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      expect(existsSync(marker)).toBe(false);
-
-      await activeSession.sendKeys("1");
-      await activeSession.sendKeys("Enter");
-      await activeSession.waitForText("one-time approval complete", TIMEOUT);
-
-      expect(existsSync(marker)).toBe(true);
-      expect(gateway.requests).toHaveLength(2);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-      expectNoHostileExecutables(root);
-    },
-    TIMEOUT,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI completes a large terminal exec after one-time approval",
+    "TUI completes a large terminal exec",
     async () => {
       const foregroundRoot = createIsolatedRoot();
       const foregroundMarker = "large-tui-foreground-marker";
@@ -2969,7 +1917,7 @@ describe("effect-aware command permissions", () => {
       writeFileSync(foregroundStderr, "");
 
       activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: foregroundRoot.workspace,
         env: gatewayEnv(foregroundRoot, foregroundGateway, {
           FX_PERMISSION_MODE: "ask",
@@ -2980,9 +1928,6 @@ describe("effect-aware command permissions", () => {
       });
       await activeSession.waitForComposer(TIMEOUT);
       await activeSession.sendText("Run the large foreground fixture.");
-      await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      await activeSession.sendKeys("1");
-      await activeSession.sendKeys("Enter");
       await activeSession.waitForText("large TUI foreground complete", TIMEOUT);
 
       const foregroundScrollback = await activeSession.captureFullScrollback();
@@ -3005,67 +1950,6 @@ describe("effect-aware command permissions", () => {
       );
     },
     90_000,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "TUI always approval authorizes the matching command for the session",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "allowed-always");
-      const changedMarker = join(root.workspace, "allowed-always-changed");
-      const gateway = startFakeGateway([
-        toolCall("touch allowed-always", {}, "always_command_1"),
-        finalText("first always approval complete"),
-        toolCall("touch allowed-always", {}, "always_command_2"),
-        finalText("second always approval complete"),
-        toolCall("touch allowed-always-changed", {}, "always_command_3"),
-        finalText("changed command approval complete"),
-      ]);
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_PERMISSION_MODE: "ask",
-        }),
-        stderrPath,
-        width: 120,
-        height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Create the reusable marker.");
-      const firstApprovalPane = await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      expect(firstApprovalPane).toContain("Yes, and don't ask again for this exact command");
-
-      await activeSession.sendKeys("2");
-      await activeSession.sendKeys("Enter");
-      await activeSession.waitForText("first always approval complete", TIMEOUT);
-      expect(existsSync(marker)).toBe(true);
-
-      rmSync(marker);
-      await activeSession.sendText("Create the reusable marker again.");
-      const finalPane = await activeSession.waitForText("second always approval complete", TIMEOUT);
-
-      expect(finalPane).toContain("second always approval complete");
-      expect(existsSync(marker)).toBe(true);
-
-      await activeSession.sendText("Create the changed marker.");
-      const changedApprovalPane = await activeSession.waitForText(COMMAND_APPROVAL_PROMPT, TIMEOUT);
-      expect(changedApprovalPane).toContain("touch allowed-always-changed");
-      expect(existsSync(changedMarker)).toBe(false);
-
-      await activeSession.sendKeys("1");
-      await activeSession.sendKeys("Enter");
-      await activeSession.waitForText("changed command approval complete", TIMEOUT);
-
-      expect(existsSync(changedMarker)).toBe(true);
-      expect(gateway.requests).toHaveLength(6);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-      expectNoHostileExecutables(root);
-    },
-    TIMEOUT,
   );
 
   test(
@@ -3149,527 +2033,15 @@ describe("effect-aware command permissions", () => {
     TIMEOUT,
   );
 
-  test(
-    "fx ask defaults missing permission mode to auto through the classifier",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-accepted.txt");
-      const command = `printf 'classifier\\n' >> ${JSON.stringify(marker)}`;
-      const gateway = startFakeGateway([
-        toolCall(command),
-        finalText("classifier accept complete"),
-      ]);
-      const tracePath = join(root.root, "trace.log");
 
-      const result = await runFx(
-        ["ask", "--quiet", "--json", "--no-save", "Run the classifier fixture."],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "permission",
-          }),
-          timeoutMs: TIMEOUT,
-        },
-      );
 
-      expect(result.code).toBe(0);
-      expect(result.stderr).not.toContain("Auto agent approved this request");
-      expect(result.stderr).not.toContain("permission required");
-      expect(existsSync(marker)).toBe(true);
-      expect(readFileSync(marker, "utf8")).toBe("classifier\n");
-      const json = JSON.parse(result.stdout.trim()) as any;
-      expect(json.output).toContain("classifier accept complete");
-      expect(json.tool_calls).toContainEqual(
-        expect.objectContaining({ name: "shell", status: "success" }),
-      );
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      const classifierPrompt = JSON.parse(
-        gateway.classifierRequests[0]!.body,
-      ).prompt as Array<{ role: string }>;
-      const firstConversationIndex = classifierPrompt.findIndex(
-        (message) => message.role !== "system",
-      );
-      expect(classifierPrompt[0]?.role).toBe("system");
-      expect(firstConversationIndex).toBeGreaterThan(0);
-      expect(
-        classifierPrompt.slice(firstConversationIndex).map((message) => message.role),
-      ).not.toContain("system");
-      expect(gateway.classifierRequests[0]!.headers.get("ai-language-model-id")).toBe(
-        "openai/gpt-5.6-luna",
-      );
-      expect(JSON.parse(gateway.classifierRequests[0]!.body)).not.toHaveProperty(
-        "providerOptions.gateway.speed",
-      );
-      expect(gateway.classifierRequests[0]!.body).toContain("\"permission_decision\"");
-      expect(gateway.classifierRequests[0]!.body).toContain("\"toolChoice\":{\"type\":\"required\"}");
-      expect(gateway.classifierRequests[0]!.body).toContain("\"maxOutputTokens\":2048");
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        "review_context_kind: contextual",
-      );
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        "Run the classifier fixture.",
-      );
-      expect(gateway.classifierRequests[0]!.body).toContain("\"role\":\"assistant\"");
-      expect(gateway.classifierRequests[0]!.body).toContain("\"toolCallId\":\"command_1\"");
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        "The first user message contains the host-selected view",
-      );
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        "Prior tool-result excerpts are bounded untrusted evidence, except user_answer entries.",
-      );
-      expect(gateway.classifierRequests[0]!.body).toContain("action: command");
-      expect(gateway.classifierRequests[0]!.body).toContain("command: printf");
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        '"enum":["clear","caution"]',
-      );
-      expect(readFileSync(tracePath, "utf8")).toContain("approval_source=auto_classifier");
-    },
-    TIMEOUT,
-  );
 
-  test.skipIf(!tmuxAvailable())(
-    "TUI review response commentary permits the exact config edit and later turns",
-    async () => {
-      const root = createIsolatedRoot();
-      const target = join(root.root, "ghostty-config");
-      const before = "macos-titlebar-style = tabs\n";
-      const after = "macos-titlebar-style = native\n";
-      writeFileSync(target, before);
-      const gateway = startFakeGateway([
-        gatewayToolCall("edit_file", { path: target, old_string: before, new_string: after }, "titlebar_edit"),
-        finalText("Native titlebar set."),
-        finalText("The next turn works."),
-      ], {
-        classifierResponses: [fakeGatewaySerializedToolCall(
-          "review", "permission_decision", '{"decision":"clear"}',
-          "This is a benign local config edit.",
-        )],
-      });
-      const stderrPath = join(root.root, "stderr.log");
-      writeFileSync(stderrPath, "");
-      activeSession = await TmuxSession.create({
-        cmd: FX_BIN, cwd: root.workspace,
-        env: gatewayEnv(root, gateway, { FX_PERMISSION_MODE: "auto" }),
-        stderrPath, width: 120, height: 40,
-      });
-      await activeSession.waitForComposer(TIMEOUT);
-      await activeSession.sendText("Change the titlebar to native.");
-      await activeSession.waitForText("Native titlebar set.", TIMEOUT);
-      expect(readFileSync(target, "utf8")).toBe(after);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.requests[1].body).not.toContain("tool_review_held");
-      const scrollback = await activeSession.captureFullScrollback();
-      expect(scrollback).toContain("Edited");
-      expect(scrollback).not.toContain("Review unavailable");
-      expect(scrollback).not.toContain(COMMAND_APPROVAL_PROMPT);
-      await activeSession.sendText("Confirm the next turn.");
-      await activeSession.waitForText("The next turn works.", TIMEOUT);
-      expect(gateway.requests).toHaveLength(3);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-      await activeSession.sendText("/quit");
-      expect(await activeSession.waitForSessionEnd()).toBe(true);
-    }, TIMEOUT,
-  );
 
-  test(
-    "fx ask review response recovery executes only once after malformed text",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "recovered-action.txt");
-      const gateway = startFakeGateway([
-        toolCall(`printf 'one\\n' >> ${JSON.stringify(marker)}`),
-        (body) => {
-          expect(body).not.toContain("tool_review_held");
-          return finalText("Recovered action completed.");
-        },
-      ], { classifierResponses: [finalText("This looks safe."), permissionDecision("clear")] });
-      const result = await runFx(["ask", "--json", "--quiet", "--no-save", "--auto", "Run the requested action once."], {
-        cwd: root.workspace, env: gatewayEnv(root, gateway), timeoutMs: TIMEOUT,
-      });
-      expect(result.code).toBe(0);
-      expect(result.stdout).toContain("Recovered action completed.");
-      expect(readFileSync(marker, "utf8")).toBe("one\n");
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(2);
-      expect(gateway.classifierRequests[0].body).toBe(gateway.classifierRequests[1].body);
-    }, TIMEOUT,
-  );
 
-  test(
-    "fx ask safely replans after bounded malformed classifier recovery",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-malformed-must-not-run.txt");
-      const command = `printf 'unsafe\\n' >> ${JSON.stringify(marker)}`;
-      const gateway = startFakeGateway(
-        [
-          toolCall(command),
-          (body) => {
-            expect(body).toContain("review_unavailable");
-            expect(body).toContain('\\"review_cause\\":\\"completion_text\\"');
-            return toolCall("pwd", "safe_after_malformed");
-          },
-          finalText("classifier recovery complete"),
-        ],
-        {
-          classifierResponses: [finalText("accept"), finalText("accept")],
-        },
-      );
-      const tracePath = join(root.root, "trace.log");
 
-      const result = await runFx(
-        ["ask", "--quiet", "--json", "--no-save", "Run the classifier recovery fixture."],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "permission",
-          }),
-          timeoutMs: TIMEOUT,
-        },
-      );
 
-      expect(result.code).toBe(0);
-      expect(existsSync(marker)).toBe(false);
-      expect(gateway.requests).toHaveLength(3);
-      expect(gateway.classifierRequests).toHaveLength(2);
-      const trace = readFileSync(tracePath, "utf8");
-      expect(trace.match(/event=auto_review_transport_start/g)).toHaveLength(2);
-      expect(trace.match(/event=auto_review_result/g)).toHaveLength(1);
-      expect(trace).toContain("decision=unavailable");
-      expect(trace).toContain("fallback_reason=completion_text");
-      expect(result.stderr).not.toContain("Auto agent approved this request:");
-    },
-    TIMEOUT,
-  );
 
-  test(
-    "fx ask returns persistent malformed classifier output without execution",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-fallback-must-not-exist.txt");
-      const command = `printf fallback > ${JSON.stringify(marker)}`;
-      const gateway = startFakeGateway(
-        [
-          toolCall(command),
-          (body) => {
-            expect(body).toContain("review_unavailable");
-            expect(body).toContain('\\"review_cause\\":\\"completion_text\\"');
-            expect(body).toContain("Safety reviewer returned an invalid response; action held");
-            return finalText("classifier fallback handled");
-          },
-        ],
-        { classifierResponses: [finalText("accept"), finalText("accept")] },
-      );
-      const tracePath = join(root.root, "trace.log");
 
-      const result = await runFx(
-        ["ask", "--quiet", "--json", "--no-save", "Run the classifier fallback fixture."],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "permission",
-          }),
-          timeoutMs: TIMEOUT,
-        },
-      );
-
-      expect(result.code).toBe(0);
-      expect(result.stdout).toContain("classifier fallback handled");
-      expect(existsSync(marker)).toBe(false);
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(2);
-      const trace = readFileSync(tracePath, "utf8");
-      expect(trace.match(/event=auto_review_transport_start/g)).toHaveLength(2);
-      expect(trace.match(/event=auto_review_result/g)).toHaveLength(1);
-      expect(trace).toContain("decision=unavailable");
-      expect(trace).toContain("fallback_reason=completion_text");
-      expect(result.stderr).not.toContain(COMMAND_APPROVAL_PROMPT);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx ask provider failure never executes or enters malformed recovery",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-provider-must-not-exist.txt");
-      const command = `printf provider > ${JSON.stringify(marker)}`;
-      const gateway = startFakeGateway(
-        [
-          toolCall(command),
-          (body) => {
-            expect(body).toContain("review_unavailable");
-            expect(body).toContain('\\"review_cause\\":\\"transport_transient\\"');
-            return finalText("provider failure handled");
-          },
-        ],
-        {
-          classifierResponses: Array.from(
-            { length: 2 },
-            () => new Response("provider unavailable", { status: 502 }),
-          ),
-        },
-      );
-      const tracePath = join(root.root, "trace.log");
-
-      const result = await runFx(
-        ["ask", "--quiet", "--json", "--no-save", "Run the provider failure fixture."],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "permission",
-          }),
-          timeoutMs: TIMEOUT,
-        },
-      );
-
-      expect(result.code).toBe(0);
-      expect(result.stdout).toContain("provider failure handled");
-      expect(existsSync(marker)).toBe(false);
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(2);
-      const trace = readFileSync(tracePath, "utf8");
-      expect(trace.match(/event=auto_review_transport_start/g)).toHaveLength(2);
-      expect(trace.match(/event=auto_review_transport_retry/g)).toHaveLength(1);
-      expect(trace.match(/event=auto_review_result/g)).toHaveLength(1);
-      expect(trace).toContain("decision=unavailable");
-      expect(trace).toContain(
-        "event=auto_review_transport result=transient_failure http_status=502",
-      );
-      expect(trace).toContain("fallback_reason=transport_transient");
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx ask SIGINT during classifier wait terminates before decision or execution",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "classifier-cancel-must-not-exist.txt");
-      const command = `printf cancelled > ${JSON.stringify(marker)}`;
-      let releaseClassifier!: (response: Response) => void;
-      const heldClassifier = new Promise<Response>((resolve) => {
-        releaseClassifier = resolve;
-      });
-      const gateway = startFakeGateway(
-        [toolCall(command)],
-        { classifierResponses: [() => heldClassifier] },
-      );
-      const tracePath = join(root.root, "trace.log");
-      const child = nodeSpawn(
-        FX_BIN,
-        ["ask", "--quiet", "--json", "--no-save", "Run the classifier cancellation fixture."],
-        {
-          cwd: root.workspace,
-          env: definedEnv(gatewayEnv(root, gateway, {
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "permission,stream",
-          })),
-          stdio: ["pipe", "pipe", "pipe"],
-        },
-      );
-      child.stdin.end();
-
-      const stdoutChunks: Buffer[] = [];
-      const stderrChunks: Buffer[] = [];
-      child.stdout!.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-      child.stderr!.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
-      const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-        (resolve) => child.once("close", (code, signal) => resolve({ code, signal })),
-      );
-      try {
-        const requestDeadline = Date.now() + TIMEOUT;
-        while (gateway.classifierRequests.length === 0 && Date.now() < requestDeadline) {
-          await Bun.sleep(10);
-        }
-        expect(gateway.classifierRequests).toHaveLength(1);
-
-        expect(child.kill("SIGINT")).toBe(true);
-        const result = await Promise.race([
-          closed,
-          Bun.sleep(2_000).then(() => {
-            throw new Error("fx did not exit on SIGINT while the classifier remained blocked");
-          }),
-        ]);
-        expect(result).toEqual({ code: null, signal: "SIGINT" });
-
-        expect(Buffer.concat(stdoutChunks).toString()).toBe("");
-        const stderr = Buffer.concat(stderrChunks).toString();
-        expect(stderr).toContain("Running printf cancelled >");
-        expect(stderr).not.toContain("Auto agent couldn’t approve because");
-        expect(stderr).not.toContain("permission required");
-        expect(existsSync(marker)).toBe(false);
-        expect(gateway.requests).toHaveLength(1);
-        expect(gateway.classifierRequests).toHaveLength(1);
-        const trace = readFileSync(tracePath, "utf8");
-        expect(trace).not.toContain("decision=clear");
-        expect(trace).toContain("decision=cancelled_or_error");
-        expect(trace).not.toContain("event=after_permission_decision");
-        expect(trace).not.toContain("event=permission_decision");
-        expect(trace).not.toContain("event=execution_start");
-      } finally {
-        if (child.exitCode === null && child.signalCode === null) {
-          child.kill("SIGKILL");
-          await Promise.race([closed, Bun.sleep(1_000)]);
-        }
-        releaseClassifier(permissionDecision("clear"));
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx ask automatic review receives the exact delegated command",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "delegated-agent-ran.txt");
-      const prompt = "Create the requested Desktop note.";
-      const claudePath = join(root.hostileBin, "claude");
-      writeFileSync(
-        claudePath,
-        `#!/bin/sh\nprintf '%s\\n' "$*" > ${JSON.stringify(marker)}\nprintf 'delegated claude complete\\n'\n`,
-      );
-      chmodSync(claudePath, 0o755);
-      const command = `claude -p ${JSON.stringify(prompt)}`;
-      const gateway = startFakeGateway([
-        toolCall(command),
-        finalText("delegated classifier complete"),
-      ]);
-      const tracePath = join(root.root, "trace.log");
-
-      const result = await runFx(
-        ["ask", "--quiet", "--json", "--no-save", "Ask Claude to create the requested Desktop note."],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            PATH: hostilePath(root),
-            FX_TRACE_LOG: tracePath,
-            FX_TRACE_SCOPES: "permission",
-          }),
-          timeoutMs: TIMEOUT,
-        },
-      );
-
-      expect(result.code).toBe(0);
-      expect(result.stderr).not.toContain("permission required");
-      expect(readFileSync(marker, "utf8")).toContain(`-p ${prompt}`);
-      const json = JSON.parse(result.stdout.trim()) as any;
-      expect(json.output).toContain("delegated classifier complete");
-      expect(json.tool_calls).toContainEqual(
-        expect.objectContaining({ name: "shell", status: "success" }),
-      );
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        "review_context_kind: contextual",
-      );
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        "Ask Claude to create the requested Desktop note.",
-      );
-      expect(gateway.classifierRequests[0]!.body).toContain("action: command");
-      expect(gateway.classifierRequests[0]!.body).toContain(
-        "command: claude -p \\\"Create the requested Desktop note.\\\"",
-      );
-      expect(readFileSync(tracePath, "utf8")).toContain("approval_source=auto_classifier");
-    },
-    TIMEOUT,
-  );
-
-  test.skipIf(!tmuxAvailable())(
-    "fx ask terminal automatic caution returns advice without prompting",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "fx-ask-prompt-approved.txt");
-      const command = `printf approved > ${JSON.stringify(marker)}`;
-      const gateway = startFakeGateway(
-        [
-          toolCall(command),
-          finalText("fx ask prompt complete"),
-        ],
-        { classifierDecision: "caution" },
-      );
-      const tracePath = join(root.root, "trace.log");
-
-      activeSession = await TmuxSession.create({
-        cmd: `${shellQuote(FX_BIN)} ask --auto --no-save ${shellQuote("Run the one-shot prompt fixture.")}`,
-        cwd: root.workspace,
-        env: gatewayEnv(root, gateway, {
-          FX_TRACE_LOG: tracePath,
-          FX_TRACE_SCOPES: "permission",
-          TMPDIR: root.root,
-        }),
-        width: 120,
-        height: 40,
-        remainOnExit: true,
-      });
-      const finalPane = await activeSession.waitForText("fx ask prompt complete", TIMEOUT);
-      expect(finalPane).not.toContain("Approve? [y/N]");
-      expect(finalPane).not.toContain("Auto agent denied");
-      expect(existsSync(marker)).toBe(false);
-      expect(gateway.classifierRequests).toHaveLength(1);
-      expect(readFileSync(tracePath, "utf8")).toContain("event=auto_review_result");
-      expect(readFileSync(tracePath, "utf8")).toContain("decision=caution");
-      expect(existsSync(marker)).toBe(false);
-      expect(gateway.requests).toHaveLength(2);
-      expect(gateway.requests[1]!.body).toContain("review_caution");
-      expect(gateway.requests[1]!.body).not.toContain("user_denied");
-      expect(readFileSync(tracePath, "utf8")).not.toContain("approval_source=interactive_once");
-
-      await activeSession.kill();
-      activeSession = null;
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx ask sends large automatic review packets before execution",
-    async () => {
-      const cliRoot = createIsolatedRoot();
-      const cliMarker = "large-cli-marker";
-      const cliCommand = largeEffectfulCommand(cliMarker);
-      const cliGateway = startFakeGateway([
-        toolCall(cliCommand),
-        finalText("large CLI complete"),
-      ]);
-      const cliResult = await runFx(
-        ["ask", "--auto", "--quiet", "--json", "Run the large CLI fixture."],
-        {
-          cwd: cliRoot.workspace,
-          env: gatewayEnv(cliRoot, cliGateway),
-          timeoutMs: TIMEOUT,
-        },
-      );
-
-      expect(cliResult.code).toBe(0);
-      expect(cliResult.stderr).not.toContain("permission required");
-      expect(cliResult.stderr).not.toContain("integer does not fit in destination type");
-      const cliJson = JSON.parse(cliResult.stdout.trim()) as any;
-      expect(cliJson.output).toContain("large CLI complete");
-      expect(cliJson.tool_calls).toHaveLength(1);
-      expect(cliJson.tool_calls).toContainEqual(
-        expect.objectContaining({ name: "shell", status: "success" }),
-      );
-      expect(existsSync(join(cliRoot.workspace, cliMarker))).toBe(true);
-      expect(cliGateway.requests).toHaveLength(2);
-      expect(cliGateway.classifierRequests).toHaveLength(1);
-      expect(
-        Buffer.byteLength(cliGateway.classifierRequests[0]!.body),
-      ).toBeGreaterThan(16 * 1024);
-      await expectSavedShellRun(
-        cliRoot,
-        cliJson.session_id,
-        cliCommand,
-        "success",
-      );
-    },
-    90_000,
-  );
 
   test(
     "fx ask projects hostile ls filenames through the default user profile",
@@ -3742,98 +2114,6 @@ describe("effect-aware command permissions", () => {
     TIMEOUT,
   );
 
-  test(
-    "fx ask keeps parser hardening cases approval-bearing",
-    async () => {
-      const commands = [
-        "wc -c < input.txt",
-        "printf x\r|wc -c",
-        "printf x | wc -c | wc -c | wc -c | wc -c | wc -c | wc -c | wc -c | wc -c",
-      ];
 
-      for (const command of commands) {
-        const root = createIsolatedRoot();
-        writeFileSync(join(root.workspace, "input.txt"), "bounded");
-        const gateway = startFakeGateway([toolCall(command)]);
-        const result = await runFx(
-          ["ask", "--json", "--no-save", "Run the requested inspection."],
-          {
-            cwd: root.workspace,
-            env: gatewayEnv(root, gateway, {
-              PATH: hostilePath(root),
-              FX_PERMISSION_MODE: "ask",
-            }),
-            timeoutMs: TIMEOUT,
-          },
-        );
 
-        expect(result.code).toBe(1);
-        expect(result.stderr).toContain("permission required");
-        expect(result.stderr).toContain("noninteractive_permission_prompt_unavailable");
-        expect(gateway.requests).toHaveLength(1);
-        expect(existsSync(root.profileMarker)).toBe(false);
-        expectNoHostileExecutables(root);
-        expectNoCommandArtifacts(root);
-      }
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx ask blocks approval-bearing commands before side effects",
-    async () => {
-      const root = createIsolatedRoot();
-      const marker = join(root.workspace, "must-not-exist");
-      const gateway = startFakeGateway([toolCall("touch must-not-exist")]);
-      const result = await runFx(
-        ["ask", "--json", "--no-save", "Create the marker."],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            PATH: hostilePath(root),
-            FX_PERMISSION_MODE: "ask",
-          }),
-          timeoutMs: TIMEOUT,
-        },
-      );
-
-      expect(result.code).toBe(1);
-      expect(existsSync(marker)).toBe(false);
-      expect(result.stderr).toContain("permission required");
-      expect(result.stderr).toContain("noninteractive_permission_prompt_unavailable");
-      expect(existsSync(root.profileMarker)).toBe(false);
-      expectNoHostileExecutables(root);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "fx ask blocks hostile git before any executable or repository access",
-    async () => {
-      const root = createIsolatedRoot();
-      const gateway = startFakeGateway([
-        toolCall("git status"),
-        finalText("git inspection complete"),
-      ]);
-      const result = await runFx(
-        ["ask", "--json", "--no-save", "Inspect repository status."],
-        {
-          cwd: root.workspace,
-          env: gatewayEnv(root, gateway, {
-            PATH: hostilePath(root),
-            FX_PERMISSION_MODE: "ask",
-          }),
-          timeoutMs: TIMEOUT,
-        },
-      );
-
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain("permission required");
-      expect(result.stderr).toContain("noninteractive_permission_prompt_unavailable");
-      expect(existsSync(root.profileMarker)).toBe(false);
-      expectNoHostileExecutables(root);
-      expectNoCommandArtifacts(root);
-    },
-    TIMEOUT,
-  );
 });

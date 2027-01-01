@@ -117,31 +117,6 @@ BENCHMARK_PLANS = (
         workloads=(Workload("ui-activity", ()),),
         microbenchmark=True,
     ),
-    BenchmarkPlan(
-        selector="approval_review",
-        profile_module="approval-review-bench",
-        function_prefixes=(
-            "core.output.diff.",
-            "core.permissions.approval_prompt.",
-            "ui.approval_screen.",
-            "ui.footer.approval_ui.",
-            "ui.render_engine.transcript_blocks.",
-            "ui.render_engine.transcript_measure.",
-            "core.terminal.vt_emulator.",
-        ),
-        training_argvs=(
-            ("transcript", "3", "1"),
-            ("diff", "3", "1"),
-            ("combined", "3", "1"),
-            ("payload", "3", "1"),
-        ),
-        workloads=(
-            Workload("approval-transcript", ("transcript", "1", "1")),
-            Workload("approval-diff", ("diff", "1", "1")),
-            Workload("approval-combined", ("combined", "1", "1")),
-            Workload("approval-payload", ("payload", "1", "1")),
-        ),
-    ),
 )
 
 

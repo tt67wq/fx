@@ -5,12 +5,10 @@ const debug_trace = @import("../../core/shared/debug_trace.zig");
 const diff_mod = @import("../../core/output/diff.zig");
 const io_mod = @import("../../core/shared/io.zig");
 const permission_request = @import("../../core/permissions/permission_request.zig");
-const approval_prompt = @import("../../core/permissions/approval_prompt.zig");
 const file_index = @import("../../core/workspace/file_index.zig");
 const types = @import("../../core/shared/types.zig");
 const activity_runtime = @import("../../core/output/activity_runtime.zig");
 const footer_viewport = @import("viewport.zig");
-const approval_ui = @import("approval_ui.zig");
 const compact_command_menu_presentation = @import("compact_command_menu_presentation.zig");
 const input_presentation = @import("input_presentation.zig");
 const interaction_state = @import("interaction_state.zig");
@@ -44,8 +42,6 @@ const ActivityPlacement = activity_overlay.ActivityPlacement;
 const FooterRows = footer_layout.FooterRows;
 const FrameInvalidationSet = paint_plan.FrameInvalidationSet;
 const PaintPlan = paint_plan.PaintPlan;
-const ApprovalPrompt = approval_prompt.ApprovalPrompt;
-const ApprovalProjection = approval_prompt.Projection;
 const InputRuntime = core_input_runtime.Runtime;
 const PickerKind = input_presentation.PickerKind;
 const RenderContext = render_input.RenderContext;
@@ -97,10 +93,9 @@ const FooterSurfaceActivity = struct {
     fn resolve(
         buf: []u8,
         shell: *TranscriptRuntime,
-        approval: ?ApprovalProjection,
         ctx: RenderContext,
     ) FooterSurfaceActivity {
-        const projection = render_input.frameOwnedActivityProjection(buf, shell, ctx, approval);
+        const projection = render_input.frameOwnedActivityProjection(buf, shell, ctx);
         return .{
             .projection = projection,
             .active_label = render_input.activityProjectionLabel(projection),
@@ -138,7 +133,6 @@ const FooterSurfaceProjection = struct {
     slash_menu_layout: ?picker_presentation.SlashMenuLayout,
     prepared_slash_menu: picker_presentation.PreparedSlashMenu,
     picker_start_col: u16,
-    file_approval_active: bool,
     allocated_rows: ?u16,
 
     fn deinit(self: *FooterSurfaceProjection, alloc: Allocator) void {
@@ -154,7 +148,6 @@ const FooterSurfaceProjection = struct {
     fn framePlannerInput(
         self: *const FooterSurfaceProjection,
         ctx: RenderContext,
-        approval: ?ApprovalProjection,
         place_mid_line_active: bool,
         applied_bottom_reserved_rows: u16,
         transcript_state: ?FooterTranscriptState,
@@ -174,7 +167,6 @@ const FooterSurfaceProjection = struct {
             .footer_extra_rows = self.footer_extra,
             .allocated_rows = self.allocated_rows,
             .applied_bottom_reserved_rows = applied_bottom_reserved_rows,
-            .approval = approval,
             .input_display = self.input_display,
             .input_cursor = self.input_cursor,
             .input_summary = self.input_summary,
@@ -371,7 +363,6 @@ pub fn clampSteeringBannerRows(
 fn buildFooterSurfaceProjection(
     alloc: Allocator,
     shell: *TranscriptRuntime,
-    approval: ?ApprovalProjection,
     ctx: RenderContext,
     activity: FooterSurfaceActivity,
     mode: FooterSurfaceProjectionMode,
@@ -379,19 +370,18 @@ fn buildFooterSurfaceProjection(
     const viewer_active = ctx.transcript_depth.active();
     const activity_projection: ActivityProjection = if (viewer_active) .none else activity.projection;
     const active_label = if (viewer_active) null else activity.active_label;
-    const approval_active = approval != null;
     const question_projection = switch (mode) {
         .reservation => null,
-        .measurement, .frame => if (!viewer_active and !approval_active) ctx.question else null,
+        .measurement, .frame => if (!viewer_active) ctx.question else null,
     };
-    const compact_command_menu = if (!viewer_active and !approval_active and question_projection == null)
+    const compact_command_menu = if (!viewer_active and question_projection == null)
         render_input.activeCompactCommandMenu(ctx)
     else
         null;
     const compact_command_active = compact_command_menu != null;
     const modal_active = !viewer_active and switch (mode) {
-        .reservation => approval_active or compact_command_active,
-        .measurement, .frame => approval_active or question_projection != null or compact_command_active,
+        .reservation => compact_command_active,
+        .measurement, .frame => question_projection != null or compact_command_active,
     };
     const input_visible = ctx.composer_visible and !modal_active and !viewer_active;
     const composer_top_chrome_rows = footer_paint_plan.composerTopChromeRows();
@@ -523,8 +513,6 @@ fn buildFooterSurfaceProjection(
         .file
     else
         .model_stage;
-    const sizing_request = if (approval) |value| value.request else null;
-    const file_request = if (sizing_request) |request| request.file else null;
     const banner_rows = if (viewer_active) 0 else steeringBannerRowsForLayout(
         ctx,
         shell.layout.cols,
@@ -594,17 +582,7 @@ fn buildFooterSurfaceProjection(
         banner_rows,
         agents_menu_presentation.max_inline_rows,
     );
-    const picker_rows: u16 = if (sizing_request) |request|
-        if (request.file) |request_file|
-            approval_ui.fileApprovalPickerRows(request_file)
-        else
-            try inlineApprovalPanelRowsForRequest(
-                alloc,
-                request,
-                shell.layout.cols,
-                shell.layout.rows,
-            )
-    else if (question_projection) |projection|
+    const picker_rows: u16 = if (question_projection) |projection|
         try question_ui.questionPanelRowsForLayout(alloc, projection, shell.layout.cols)
     else if (compact_command_menu) |menu|
         compact_command_menu_presentation.footerRowCount(menu, shell.layout.cols, shell.layout.rows)
@@ -662,13 +640,6 @@ fn buildFooterSurfaceProjection(
         list_picker_rows
     else
         0;
-    const allocated_rows: ?u16 = switch (mode) {
-        .measurement => null,
-        .reservation, .frame => if (file_request) |request|
-            approval_ui.fileApprovalDesiredRows(request.preview) +| banner_rows
-        else
-            null,
-    };
     const picker_extra: u16 = if (modal_active) picker_rows else if (show_picker) picker_rows + 1 else 0;
     return .{
         .active_label = active_label,
@@ -700,8 +671,7 @@ fn buildFooterSurfaceProjection(
         .slash_menu_layout = slash_menu_layout,
         .prepared_slash_menu = prepared_slash_menu,
         .picker_start_col = geometry.picker_start_col,
-        .file_approval_active = file_request != null,
-        .allocated_rows = allocated_rows,
+        .allocated_rows = null,
     };
 }
 
@@ -898,7 +868,6 @@ pub const SurfaceFooterMeasurement = struct {
     slash_menu_layout: ?picker_presentation.SlashMenuLayout = null,
     prepared_slash_menu: picker_presentation.PreparedSlashMenu = .{},
     picker_start_col: u16 = 1,
-    file_approval_active: bool = false,
 
     pub fn deinit(self: *SurfaceFooterMeasurement, alloc: Allocator) void {
         self.active_label.deinit(alloc);
@@ -967,11 +936,6 @@ pub const SurfaceFooterMeasurement = struct {
 
     pub noinline fn frameLayoutRows(self: *const SurfaceFooterMeasurement, terminal_rows: u16, top: u16) FooterRows {
         const banner_rows: u16 = if (self.banner_rows > 0) self.banner_rows else if (self.banner_active) 1 else 0;
-        const natural_rows = self.frameLayoutMeasurement().natural_rows;
-        const available_rows = if (top > 0 and top <= terminal_rows)
-            terminal_rows - top + 1
-        else
-            1;
         return footer_layout.resolve(.{
             .footer_top_for_extra = top,
             .terminal_rows = terminal_rows,
@@ -983,17 +947,13 @@ pub const SurfaceFooterMeasurement = struct {
             .picker_rows = self.picker_rows,
             .banner_active = self.banner_active,
             .banner_rows = banner_rows,
-            .allocated_rows = if (self.file_approval_active)
-                @min(natural_rows, available_rows)
-            else
-                null,
+            .allocated_rows = null,
         });
     }
 
     fn plannerInput(
         self: *const SurfaceFooterMeasurement,
         ctx: RenderContext,
-        approval: ?ApprovalProjection,
         place_mid_line_active: bool,
         applied_bottom_reserved_rows: u16,
         transcript_state: ?FooterTranscriptState,
@@ -1015,12 +975,8 @@ pub const SurfaceFooterMeasurement = struct {
             .banner_active = banner_active,
             .banner_rows = banner_rows,
             .footer_extra_rows = self.footer_extra,
-            .allocated_rows = if (self.file_approval_active)
-                self.frameLayoutMeasurement().natural_rows
-            else
-                null,
+            .allocated_rows = null,
             .applied_bottom_reserved_rows = applied_bottom_reserved_rows,
-            .approval = approval,
             .input_display = self.input_display,
             .input_cursor = self.input_cursor,
             .input_summary = self.input_summary,
@@ -1046,14 +1002,12 @@ pub const SurfaceFooterMeasurement = struct {
     fn actualPlannerInput(
         self: *const SurfaceFooterMeasurement,
         ctx: RenderContext,
-        approval: ?ApprovalProjection,
         place_mid_line_active: bool,
         applied_bottom_reserved_rows: u16,
         transcript_state: ?FooterTranscriptState,
     ) FooterPlannerInput {
         return self.plannerInput(
             ctx,
-            approval,
             place_mid_line_active,
             applied_bottom_reserved_rows,
             transcript_state,
@@ -1064,60 +1018,19 @@ pub const SurfaceFooterMeasurement = struct {
     }
 };
 
-pub fn commandApprovalFitsInline(
-    alloc: Allocator,
-    label: []const u8,
-    command: ?[]const u8,
-    layout: types.Layout,
-    banner_row_count: usize,
-) !bool {
-    const picker_rows = try approval_ui.inlineApprovalPanelRowsForCommand(
-        alloc,
-        label,
-        command,
-        layout.cols,
-        layout.rows,
-    );
-    const banner_rows: u16 = @intCast(@min(banner_row_count, std.math.maxInt(u16)));
-    const measurement = SurfaceFooterMeasurement{
-        .input_visible = false,
-        .picker_rows = picker_rows,
-        .banner_active = banner_rows > 0,
-        .banner_rows = banner_rows,
-    };
-    return measurement.frameLayoutMeasurement().natural_rows <= layout.rows;
-}
-
-fn inlineApprovalPanelRowsForRequest(
-    alloc: Allocator,
-    request: anytype,
-    width: u16,
-    terminal_rows: u16,
-) !u16 {
-    return approval_ui.inlineApprovalPanelRowsForCommand(
-        alloc,
-        request.label,
-        request.command,
-        width,
-        terminal_rows,
-    );
-}
-
 pub noinline fn measureSurfaceFooter(
     alloc: Allocator,
     shell: *TranscriptRuntime,
-    approval: ?ApprovalProjection,
     ctx: RenderContext,
 ) !SurfaceFooterMeasurement {
     var measurement = SurfaceFooterMeasurement{};
     errdefer measurement.deinit(alloc);
 
     var active_buf: [256]u8 = undefined;
-    const activity = FooterSurfaceActivity.resolve(&active_buf, shell, approval, ctx);
+    const activity = FooterSurfaceActivity.resolve(&active_buf, shell, ctx);
     var projection = try buildFooterSurfaceProjection(
         alloc,
         shell,
-        approval,
         ctx,
         activity,
         .measurement,
@@ -1165,7 +1078,6 @@ pub noinline fn measureSurfaceFooter(
     measurement.picker_failed = projection.picker_failed;
     measurement.picker_kind = projection.picker_kind;
     measurement.picker_start_col = projection.picker_start_col;
-    measurement.file_approval_active = projection.file_approval_active;
     measurement.picker_rows = projection.picker_rows;
     measurement.top_gap_rows = projection.top_gap_rows;
     measurement.footer_gap_active = projection.footer_gap_active;
@@ -1186,7 +1098,6 @@ pub noinline fn prepareMeasuredSurfaceFooterFrameForPlan(
     alloc: Allocator,
     shell: *TranscriptRuntime,
     force_redraw: *bool,
-    approval: ?ApprovalProjection,
     ctx: RenderContext,
     measurement: *const SurfaceFooterMeasurement,
     plan: PaintPlan,
@@ -1216,7 +1127,6 @@ pub noinline fn prepareMeasuredSurfaceFooterFrameForPlan(
         .paint = paint,
         .planner_input = measurement.actualPlannerInput(
             ctx,
-            approval,
             false,
             0,
             null,
@@ -1270,19 +1180,17 @@ pub noinline fn resolveSurfaceFooterReservation(
     alloc: Allocator,
     shell: *TranscriptRuntime,
     force_redraw: *bool,
-    approval: ?ApprovalProjection,
     ctx: RenderContext,
     transcript_state: FooterTranscriptState,
 ) !SurfaceFooterReservation {
     var active_buf: [256]u8 = undefined;
-    const activity = FooterSurfaceActivity.resolve(&active_buf, shell, approval, ctx);
+    const activity = FooterSurfaceActivity.resolve(&active_buf, shell, ctx);
     const activity_projection = activity.projection;
     const active_label = activity.active_label;
     const trace = bottomReservationTraceAnchorFromTranscript(transcript_state);
 
     var bottom_reservation = BottomReservationState{};
-    const input_visible_for_transient =
-        ctx.composer_visible and approval == null;
+    const input_visible_for_transient = ctx.composer_visible;
     const composer_top_chrome_rows_for_transient = footer_paint_plan.composerTopChromeRows();
     const banner_rows_for_transient = steeringBannerRowsForLayout(
         ctx,
@@ -1292,7 +1200,7 @@ pub noinline fn resolveSurfaceFooterReservation(
         composer_top_chrome_rows_for_transient,
         0,
     );
-    const banner_active_for_transient = approval != null or banner_rows_for_transient > 0;
+    const banner_active_for_transient = banner_rows_for_transient > 0;
     var frame_plan = footer_paint_plan.planFooterPaint(shell, .{
         .active_label = active_label,
         .activity_projection = activity_projection,
@@ -1311,7 +1219,6 @@ pub noinline fn resolveSurfaceFooterReservation(
     var projection = try buildFooterSurfaceProjection(
         alloc,
         shell,
-        approval,
         ctx,
         activity,
         .reservation,
@@ -1349,12 +1256,11 @@ pub noinline fn prepareSurfaceFooterFrameWithReservation(
     shell: *TranscriptRuntime,
     metrics: *Metrics,
     force_redraw: *bool,
-    approval: ?ApprovalProjection,
     ctx: RenderContext,
     reservation: SurfaceFooterReservation,
     attempt_invalidations: FrameInvalidationSet,
 ) !SurfaceFooterFrame {
-    return prepareSurfaceFooterFrameInternal(alloc, shell, metrics, force_redraw, approval, ctx, reservation, attempt_invalidations);
+    return prepareSurfaceFooterFrameInternal(alloc, shell, metrics, force_redraw, ctx, reservation, attempt_invalidations);
 }
 
 fn prepareSurfaceFooterFrameInternal(
@@ -1362,14 +1268,13 @@ fn prepareSurfaceFooterFrameInternal(
     shell: *TranscriptRuntime,
     metrics: *Metrics,
     force_redraw: *bool,
-    approval: ?ApprovalProjection,
     ctx: RenderContext,
     reservation: SurfaceFooterReservation,
     attempt_invalidations: FrameInvalidationSet,
 ) !SurfaceFooterFrame {
     _ = metrics;
     var active_buf: [256]u8 = undefined;
-    const activity = FooterSurfaceActivity.resolve(&active_buf, shell, approval, ctx);
+    const activity = FooterSurfaceActivity.resolve(&active_buf, shell, ctx);
     const activity_projection = activity.projection;
     const active_label = activity.active_label;
     const trace = bottomReservationTraceAnchorFromShell(shell);
@@ -1381,8 +1286,7 @@ fn prepareSurfaceFooterFrameInternal(
     var frame_plan: footer_paint_plan.FooterFramePlan = undefined;
 
     if (!reservation.precomputed) {
-        const input_visible_for_transient =
-            ctx.composer_visible and approval == null;
+        const input_visible_for_transient = ctx.composer_visible;
         const composer_top_chrome_rows_for_transient = footer_paint_plan.composerTopChromeRows();
         const banner_rows_for_transient = steeringBannerRowsForLayout(
             ctx,
@@ -1392,7 +1296,7 @@ fn prepareSurfaceFooterFrameInternal(
             composer_top_chrome_rows_for_transient,
             0,
         );
-        const banner_active_for_transient = approval != null or banner_rows_for_transient > 0;
+        const banner_active_for_transient = banner_rows_for_transient > 0;
         const visible_banner_active_for_transient = banner_rows_for_transient > 0;
         frame_plan = footer_paint_plan.planFooterPaint(shell, .{
             .active_label = active_label,
@@ -1414,7 +1318,6 @@ fn prepareSurfaceFooterFrameInternal(
     var projection = try buildFooterSurfaceProjection(
         alloc,
         shell,
-        approval,
         ctx,
         activity,
         .frame,
@@ -1435,7 +1338,6 @@ fn prepareSurfaceFooterFrameInternal(
 
     const frame_input = projection.framePlannerInput(
         ctx,
-        null,
         bottom_reservation.place_mid_line_active,
         bottom_reservation.applied_bottom_reserved_rows,
         reservation.transcript_state,
@@ -1465,7 +1367,6 @@ fn prepareSurfaceFooterFrameInternal(
         .paint = frame_plan.paint,
         .planner_input = projection.framePlannerInput(
             ctx,
-            approval,
             bottom_reservation.place_mid_line_active,
             bottom_reservation.applied_bottom_reserved_rows,
             null,
@@ -1502,23 +1403,6 @@ fn surfaceTestContext(input: *InputRuntime) RenderContext {
     };
 }
 
-// The permission wave made ApprovalPrompt.projection() constantly null at
-// runtime. These sizing tests still cover the surface functions the PGSO
-// approval-review benchmark compiles against, so they build the projection
-// from the prompt the way the retired runtime did.
-fn testProjection(prompt: *const ApprovalPrompt) approval_prompt.Projection {
-    return .{
-        .request = prompt.request.?.view(),
-        .choice_index = prompt.decision.choice_index,
-        .amendment_choice = prompt.decision.amendmentChoice(),
-        .allow_draft = prompt.decision.draftForChoice(0),
-        .allow_draft_cursor = prompt.decision.draftCursorForChoice(0),
-        .deny_draft = prompt.decision.draftForChoice(2),
-        .deny_draft_cursor = prompt.decision.draftCursorForChoice(2),
-        .review = prompt.currentReview(),
-    };
-}
-
 test "surface footer frame snapshots manual compaction blink with an inactive stream" {
     const alloc = std.testing.allocator;
     var input = InputRuntime{};
@@ -1536,7 +1420,7 @@ test "surface footer frame snapshots manual compaction blink with an inactive st
         .started_at_ms = 1_000,
     } };
     ctx.now_ms = 1_500;
-    var frame = try prepareSurfaceFooterFrameWithReservation(alloc, &shell, &metrics, &force_redraw, null, ctx, .{}, FrameInvalidationSet.empty());
+    var frame = try prepareSurfaceFooterFrameWithReservation(alloc, &shell, &metrics, &force_redraw, ctx, .{}, FrameInvalidationSet.empty());
     defer frame.deinit(alloc);
     try std.testing.expectEqual(@as(?bool, false), frame.thinking_blink);
     try std.testing.expect(std.mem.find(u8, frame.activity_label.items, "Compacting (0s)") != null);
@@ -1547,7 +1431,6 @@ test "surface footer frame snapshots the thinking blink from the frame clock" {
     const alloc = std.testing.allocator;
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    const approval = ApprovalPrompt{};
 
     const cases = [_]struct {
         now_ms: i64,
@@ -1570,7 +1453,6 @@ test "surface footer frame snapshots the thinking blink from the frame clock" {
             &shell,
             &metrics,
             &force_redraw,
-            approval.projection(),
             ctx,
             .{},
             FrameInvalidationSet.empty(),
@@ -1602,12 +1484,11 @@ fn surfaceTestShell(rows: u16, cols: u16) TranscriptRuntime {
 fn expectMeasuredPickerRows(
     alloc: Allocator,
     shell: *TranscriptRuntime,
-    approval: ?ApprovalProjection,
     ctx: RenderContext,
     expected_kind: PickerKind,
     expected_rows: u16,
 ) !void {
-    var measurement = try measureSurfaceFooter(alloc, shell, approval, ctx);
+    var measurement = try measureSurfaceFooter(alloc, shell, ctx);
     defer measurement.deinit(alloc);
 
     try std.testing.expect(measurement.show_picker);
@@ -1634,7 +1515,6 @@ test "surface footer measurement preserves the narrow tool activity projection" 
     };
     defer shell.deinit(alloc);
 
-    const approval = ApprovalPrompt{};
     const ctx: RenderContext = .{
         .stream = .{ .active = true, .last_activity_kind = .read, .read_count = 1 },
         .has_api_key = true,
@@ -1648,7 +1528,7 @@ test "surface footer measurement preserves the narrow tool activity projection" 
         .input = &input,
     };
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
 
     try std.testing.expect(measurement.active_label_present);
@@ -1669,7 +1549,6 @@ test "surface footer measurement preserves route recovery status tone" {
     var shell = TranscriptRuntime{};
     defer shell.deinit(alloc);
 
-    const approval = ApprovalPrompt{};
     const ctx = RenderContext{
         .stream = .{},
         .has_api_key = true,
@@ -1681,7 +1560,7 @@ test "surface footer measurement preserves route recovery status tone" {
         .input = &input,
     };
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
 
     try std.testing.expect(measurement.active_label_present);
@@ -1727,7 +1606,6 @@ test "surface footer measurement keeps clipped command status transcript-owned" 
     };
     try std.testing.expect(shell.rowForEntryId(status_id) == null);
 
-    const approval = ApprovalPrompt{};
     const ctx: RenderContext = .{
         .stream = .{
             .active = true,
@@ -1746,7 +1624,7 @@ test "surface footer measurement keeps clipped command status transcript-owned" 
         .input = &input,
     };
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
 
     try std.testing.expect(measurement.active_label_present);
@@ -1766,8 +1644,6 @@ test "surface footer measurement reserves rows for vertical slash completions" {
     try input.edit_state.input.appendSlice(alloc, "/");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 24,
@@ -1785,7 +1661,7 @@ test "surface footer measurement reserves rows for vertical slash completions" {
     };
     defer shell.deinit(alloc);
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), surfaceTestContext(&input));
+    var measurement = try measureSurfaceFooter(alloc, &shell, surfaceTestContext(&input));
     defer measurement.deinit(alloc);
 
     try std.testing.expect(measurement.show_picker);
@@ -1810,8 +1686,6 @@ test "surface footer measurement reserves six inline skill choices" {
     try input.edit_state.input.appendSlice(alloc, "$");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var shell = surfaceTestShell(24, 80);
     defer shell.deinit(alloc);
     var ctx = surfaceTestContext(&input);
@@ -1820,7 +1694,7 @@ test "surface footer measurement reserves six inline skill choices" {
         .items = &skills,
     };
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
     try std.testing.expect(measurement.show_picker);
     try std.testing.expectEqual(PickerKind.skills, measurement.picker_kind);
@@ -1834,12 +1708,10 @@ test "surface footer omits the picker for zero slash results" {
     try input.edit_state.input.appendSlice(alloc, "/not-a-command");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var shell = surfaceTestShell(24, 80);
     defer shell.deinit(alloc);
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), surfaceTestContext(&input));
+    var measurement = try measureSurfaceFooter(alloc, &shell, surfaceTestContext(&input));
     defer measurement.deinit(alloc);
 
     try std.testing.expect(!measurement.show_picker);
@@ -1851,8 +1723,6 @@ test "surface footer omits the picker for zero slash results" {
 
 test "surface footer measurement reserves capped picker rows for active list pickers" {
     const alloc = std.testing.allocator;
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     const expected_rows = input_presentation.max_model_picker_rows;
 
@@ -1865,7 +1735,6 @@ test "surface footer measurement reserves capped picker rows for active list pic
     try expectMeasuredPickerRows(
         alloc,
         &slash_shell,
-        approval.projection(),
         surfaceTestContext(&slash_input),
         .slash,
         input_presentation.max_model_picker_rows + 2,
@@ -1878,13 +1747,13 @@ test "surface footer measurement reserves capped picker rows for active list pic
     var model_ctx = surfaceTestContext(&model_input);
     model_ctx.model_query_active = true;
     model_ctx.model_completions = &.{"gpt-test-model"};
-    try expectMeasuredPickerRows(alloc, &model_shell, approval.projection(), model_ctx, .model_stage, expected_rows);
+    try expectMeasuredPickerRows(alloc, &model_shell, model_ctx, .model_stage, expected_rows);
 
     var model_empty_shell = surfaceTestShell(24, 80);
     defer model_empty_shell.deinit(alloc);
     model_ctx.model_completions = &.{};
     model_ctx.model_completions_loading = true;
-    try expectMeasuredPickerRows(alloc, &model_empty_shell, approval.projection(), model_ctx, .model_stage, expected_rows);
+    try expectMeasuredPickerRows(alloc, &model_empty_shell, model_ctx, .model_stage, expected_rows);
 
     var file_input = InputRuntime{};
     defer file_input.deinit(alloc);
@@ -1895,19 +1764,17 @@ test "surface footer measurement reserves capped picker rows for active list pic
     file_ctx.file_completions = &.{.{ .path = "src/main.zig", .kind = .file, .matched_spans = &.{} }};
     // The file picker grows to ten rows on a 24-row terminal.
     const file_rows: u16 = 10;
-    try expectMeasuredPickerRows(alloc, &file_shell, approval.projection(), file_ctx, .file, file_rows);
+    try expectMeasuredPickerRows(alloc, &file_shell, file_ctx, .file, file_rows);
 
     var file_empty_shell = surfaceTestShell(24, 80);
     defer file_empty_shell.deinit(alloc);
     file_ctx.file_completions = &.{};
     file_ctx.file_completions_failed = true;
-    try expectMeasuredPickerRows(alloc, &file_empty_shell, approval.projection(), file_ctx, .file, file_rows);
+    try expectMeasuredPickerRows(alloc, &file_empty_shell, file_ctx, .file, file_rows);
 }
 
 test "surface footer exposes file picker while a response streams" {
     const alloc = std.testing.allocator;
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var input = InputRuntime{};
     defer input.deinit(alloc);
     var shell = surfaceTestShell(24, 80);
@@ -1917,7 +1784,7 @@ test "surface footer exposes file picker while a response streams" {
     ctx.file_query_active = true;
     ctx.file_completions = &.{.{ .path = "src/main.zig", .kind = .file, .matched_spans = &.{} }};
 
-    var visible = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var visible = try measureSurfaceFooter(alloc, &shell, ctx);
     defer visible.deinit(alloc);
     try std.testing.expect(visible.show_picker);
     try std.testing.expectEqual(PickerKind.file, visible.picker_kind);
@@ -1926,8 +1793,6 @@ test "surface footer exposes file picker while a response streams" {
 
 test "surface footer exposes model picker while a response streams" {
     const alloc = std.testing.allocator;
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var input = InputRuntime{};
     defer input.deinit(alloc);
     var shell = surfaceTestShell(24, 80);
@@ -1937,7 +1802,7 @@ test "surface footer exposes model picker while a response streams" {
     ctx.model_query_active = true;
     ctx.model_completions = &.{"provider/visible-model"};
 
-    var visible = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var visible = try measureSurfaceFooter(alloc, &shell, ctx);
     defer visible.deinit(alloc);
     try std.testing.expect(visible.show_picker);
     try std.testing.expectEqual(PickerKind.model_stage, visible.picker_kind);
@@ -1947,8 +1812,6 @@ test "surface footer exposes model picker while a response streams" {
 test "surface footer measurement reserves only the compact auth picker rows" {
     const auth_runtime = @import("../../core/auth/auth_runtime.zig");
     const alloc = std.testing.allocator;
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var input = InputRuntime{};
     defer input.deinit(alloc);
     var shell = surfaceTestShell(24, 80);
@@ -1964,7 +1827,6 @@ test "surface footer measurement reserves only the compact auth picker rows" {
     try expectMeasuredPickerRows(
         alloc,
         &shell,
-        approval.projection(),
         ctx,
         .auth,
         picker_presentation.authPickerReservedRows(ctx.auth_picker, 24, 0, 0),
@@ -1975,8 +1837,6 @@ test "surface footer places the cursor after the Vercel team query" {
     const auth_runtime = @import("../../core/auth/auth_runtime.zig");
     const login_flow = @import("../../core/auth/login_flow.zig");
     const alloc = std.testing.allocator;
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var input = InputRuntime{};
     defer input.deinit(alloc);
     var shell = surfaceTestShell(24, 80);
@@ -2008,7 +1868,6 @@ test "surface footer places the cursor after the Vercel team query" {
         &shell,
         &metrics,
         &force_redraw,
-        approval.projection(),
         ctx,
         .{},
         FrameInvalidationSet.empty(),
@@ -2023,8 +1882,6 @@ test "surface footer places the cursor after the Vercel team query" {
 test "surface footer keeps the Vercel team query and cursor visible at minimum height" {
     const auth_runtime = @import("../../core/auth/auth_runtime.zig");
     const alloc = std.testing.allocator;
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var input = InputRuntime{};
     defer input.deinit(alloc);
     var shell = surfaceTestShell(5, 80);
@@ -2040,7 +1897,7 @@ test "surface footer keeps the Vercel team query and cursor visible at minimum h
         .team_query = "play",
     };
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
     try std.testing.expectEqual(@as(u16, 1), measurement.picker_rows);
 
@@ -2050,7 +1907,6 @@ test "surface footer keeps the Vercel team query and cursor visible at minimum h
         alloc,
         &shell,
         &force_redraw,
-        approval.projection(),
         ctx,
         currentSurfaceFooterTranscriptState(&shell),
     );
@@ -2059,7 +1915,6 @@ test "surface footer keeps the Vercel team query and cursor visible at minimum h
         &shell,
         &metrics,
         &force_redraw,
-        approval.projection(),
         ctx,
         reservation,
         FrameInvalidationSet.empty(),
@@ -2082,8 +1937,6 @@ test "surface footer keeps the Vercel team query and cursor visible at minimum h
 test "surface footer keeps the selected auth source visible at minimum height" {
     const auth_runtime = @import("../../core/auth/auth_runtime.zig");
     const alloc = std.testing.allocator;
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var input = InputRuntime{};
     defer input.deinit(alloc);
     var ctx = surfaceTestContext(&input);
@@ -2099,7 +1952,7 @@ test "surface footer keeps the selected auth source visible at minimum height" {
     defer shell.deinit(alloc);
     shell.cursor_row = 1;
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
     try std.testing.expectEqual(@as(u16, 1), measurement.picker_rows);
 
@@ -2109,7 +1962,6 @@ test "surface footer keeps the selected auth source visible at minimum height" {
         alloc,
         &shell,
         &force_redraw,
-        approval.projection(),
         ctx,
         currentSurfaceFooterTranscriptState(&shell),
     );
@@ -2118,7 +1970,6 @@ test "surface footer keeps the selected auth source visible at minimum height" {
         &shell,
         &metrics,
         &force_redraw,
-        approval.projection(),
         ctx,
         reservation,
         FrameInvalidationSet.empty(),
@@ -2138,12 +1989,10 @@ test "surface footer measurement caps active picker reservation in tiny terminal
     try input.edit_state.input.appendSlice(alloc, "/");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var shell = surfaceTestShell(8, 80);
     defer shell.deinit(alloc);
 
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), surfaceTestContext(&input));
+    var measurement = try measureSurfaceFooter(alloc, &shell, surfaceTestContext(&input));
     defer measurement.deinit(alloc);
 
     try std.testing.expect(measurement.show_picker);
@@ -2172,7 +2021,6 @@ test "footer reservation traces stale off-screen external clear" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    const approval = ApprovalPrompt{};
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 6,
@@ -2198,7 +2046,6 @@ test "footer reservation traces stale off-screen external clear" {
         alloc,
         &shell,
         &force_redraw,
-        approval.projection(),
         surfaceTestContext(&input),
         currentSurfaceFooterTranscriptState(&shell),
     );
@@ -2222,7 +2069,6 @@ test "measured footer preparation skips stale off-screen invalidation and stays 
     try input.edit_state.input.appendSlice(alloc, "a\nb");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    const approval = ApprovalPrompt{};
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 6,
@@ -2244,7 +2090,7 @@ test "measured footer preparation skips stale off-screen invalidation and stays 
     shell.footer_viewport.geometry.top = 9;
 
     const ctx = surfaceTestContext(&input);
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
     try std.testing.expectEqual(@as(u16, 0), measurement.footer_extra);
     try std.testing.expectEqual(@as(u16, 2), measurement.footerReservedBaseRows());
@@ -2269,7 +2115,6 @@ test "measured footer preparation skips stale off-screen invalidation and stays 
         alloc,
         &shell,
         &force_redraw,
-        approval.projection(),
         ctx,
         &measurement,
         plan,
@@ -2290,7 +2135,6 @@ test "measured footer preparation propagates invalid zero geometry" {
     try input.edit_state.input.appendSlice(alloc, "a\nb");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    const approval = ApprovalPrompt{};
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 6,
@@ -2312,7 +2156,7 @@ test "measured footer preparation propagates invalid zero geometry" {
     shell.footer_viewport.geometry.top = 0;
 
     const ctx = surfaceTestContext(&input);
-    var measurement = try measureSurfaceFooter(alloc, &shell, approval.projection(), ctx);
+    var measurement = try measureSurfaceFooter(alloc, &shell, ctx);
     defer measurement.deinit(alloc);
     try std.testing.expectEqual(@as(u16, 0), measurement.footer_extra);
     try std.testing.expectEqual(@as(u16, 2), measurement.footerReservedBaseRows());
@@ -2338,7 +2182,6 @@ test "measured footer preparation propagates invalid zero geometry" {
             alloc,
             &shell,
             &force_redraw,
-            approval.projection(),
             ctx,
             &measurement,
             plan,
@@ -2357,7 +2200,6 @@ test "surface footer reservation rejects zero invalidation geometry before mutat
     var input = InputRuntime{};
     defer input.deinit(alloc);
 
-    const approval = ApprovalPrompt{};
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 6,
@@ -2386,7 +2228,6 @@ test "surface footer reservation rejects zero invalidation geometry before mutat
             alloc,
             &shell,
             &force_redraw,
-            approval.projection(),
             ctx,
             currentSurfaceFooterTranscriptState(&shell),
         ),
@@ -2404,7 +2245,6 @@ test "surface footer preparation rejects zero invalidation geometry before mutat
     var input = InputRuntime{};
     defer input.deinit(alloc);
 
-    const approval = ApprovalPrompt{};
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 6,
@@ -2433,7 +2273,6 @@ test "surface footer preparation rejects zero invalidation geometry before mutat
         &shell,
         &metrics,
         &force_redraw,
-        approval.projection(),
         ctx,
         .{ .precomputed = true },
         FrameInvalidationSet.empty(),
@@ -2458,7 +2297,6 @@ test "surface footer preparation retains stale and current footer invalidations"
     var input = InputRuntime{};
     defer input.deinit(alloc);
 
-    const approval = ApprovalPrompt{};
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 24,
@@ -2486,7 +2324,6 @@ test "surface footer preparation retains stale and current footer invalidations"
         &shell,
         &metrics,
         &force_redraw,
-        approval.projection(),
         surfaceTestContext(&input),
         .{ .precomputed = true },
         FrameInvalidationSet.empty(),
@@ -2589,158 +2426,6 @@ test "surface footer measurement collapses tint top chrome only for visible inpu
     try std.testing.expectEqual(@as(u16, 14), modal_rows.top_divider);
     try std.testing.expectEqual(@as(u16, 14), modal_rows.input_base);
     try std.testing.expectEqual(@as(u16, 15), modal_rows.picker_start);
-}
-
-test "approval surface footer measurement accounts for both divider rails" {
-    const measurement = SurfaceFooterMeasurement{
-        .input_visible = false,
-        .picker_rows = interaction_state.approval_panel_rows_spacious,
-    };
-
-    const neutral = measurement.frameLayoutMeasurement();
-
-    try std.testing.expectEqual(interaction_state.approval_panel_rows_spacious + 3, neutral.natural_rows);
-    try std.testing.expectEqual(@as(u16, 1), neutral.min_rows);
-    try std.testing.expectEqual(interaction_state.approval_panel_rows_spacious + 3, neutral.max_rows);
-    try std.testing.expectEqual(@as(u16, 0), neutral.input_rows);
-    try std.testing.expectEqual(interaction_state.approval_panel_rows_spacious, neutral.picker_rows);
-}
-
-test "command approval fit includes the steering banner" {
-    const layout: types.Layout = .{
-        .rows = 11,
-        .cols = 20,
-        .content_bottom = 7,
-        .divider_top_row = 8,
-        .input_row = 9,
-        .divider_bottom_row = 10,
-        .hint_row = 11,
-    };
-    const label = "shell.run 12345678901234567";
-
-    try std.testing.expect(try commandApprovalFitsInline(
-        std.testing.allocator,
-        label,
-        null,
-        layout,
-        0,
-    ));
-    try std.testing.expect(!try commandApprovalFitsInline(
-        std.testing.allocator,
-        label,
-        null,
-        layout,
-        1,
-    ));
-}
-
-test "command approval footer sizing paths use the complete command" {
-    const alloc = std.testing.allocator;
-    const command = "printf 'SURFACE_COMMAND_START_" ++ text_utils.repeat("x", 88) ++ "_SURFACE_COMMAND_END'";
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "shell.run printf 'SURFACE_COMMAND_START...",
-        .command = command,
-    }));
-
-    var shell = TranscriptRuntime{
-        .layout = .{
-            .rows = 30,
-            .cols = 80,
-            .content_bottom = 26,
-            .divider_top_row = 27,
-            .input_row = 28,
-            .divider_bottom_row = 29,
-            .hint_row = 30,
-        },
-        .owned_top_row = 1,
-        .viewport_top_row = 1,
-        .cursor_row = 10,
-        .cursor_col = 1,
-    };
-    defer shell.deinit(alloc);
-
-    const request = prompt.request.?.view();
-    const label_only_rows = try approval_ui.inlineApprovalPanelRows(
-        alloc,
-        request.label,
-        shell.layout.cols,
-        shell.layout.rows,
-    );
-    const expected_rows = try approval_ui.inlineApprovalPanelRowsForCommand(
-        alloc,
-        request.label,
-        request.command,
-        shell.layout.cols,
-        shell.layout.rows,
-    );
-    try std.testing.expect(expected_rows > label_only_rows);
-
-    try std.testing.expect(try commandApprovalFitsInline(
-        alloc,
-        request.label,
-        request.command,
-        shell.layout,
-        0,
-    ));
-
-    const ctx = surfaceTestContext(&input);
-    var measured = try measureSurfaceFooter(
-        alloc,
-        &shell,
-        testProjection(&prompt),
-        ctx,
-    );
-    defer measured.deinit(alloc);
-    try std.testing.expect(!measured.input_visible);
-    try std.testing.expectEqual(@as(u16, 3), measured.footerReservedBaseRows());
-    try std.testing.expectEqual(expected_rows + 3, measured.frameLayoutMeasurement().natural_rows);
-    try std.testing.expectEqual(expected_rows, measured.picker_rows);
-
-    var force_redraw = false;
-    _ = try resolveSurfaceFooterReservation(
-        alloc,
-        &shell,
-        &force_redraw,
-        testProjection(&prompt),
-        ctx,
-        currentSurfaceFooterTranscriptState(&shell),
-    );
-    try std.testing.expectEqual(expected_rows, shell.extra_input_rows);
-    try std.testing.expectEqual(@as(u16, 3), shell.footer_reserved_base_rows);
-
-    shell.extra_input_rows = 0;
-    shell.footer_viewport.has_frame = true;
-    shell.footer_viewport.geometry = .{
-        .top = 27,
-        .top_divider = 27,
-        .input_base = 28,
-        .bottom_divider = 29,
-        .hint = 30,
-    };
-    var metrics = Metrics{};
-    var frame = try prepareSurfaceFooterFrameWithReservation(
-        alloc,
-        &shell,
-        &metrics,
-        &force_redraw,
-        testProjection(&prompt),
-        ctx,
-        .{ .precomputed = true },
-        FrameInvalidationSet.empty(),
-    );
-    defer frame.deinit(alloc);
-
-    try std.testing.expectEqual(expected_rows, shell.extra_input_rows);
-    try std.testing.expectEqual(@as(u16, 3), shell.footer_reserved_base_rows);
-    var saw_end = false;
-    for (frame.composed.rows.items) |row| {
-        saw_end = saw_end or std.mem.find(u8, row.text.items, "SURFACE_COMMAND_END") != null;
-    }
-    try std.testing.expect(saw_end);
 }
 
 test "surface footer measurement rows do not reserve activity space" {
@@ -2921,8 +2606,6 @@ test "transcript viewer reserves a blank row above its navigation footer" {
     const alloc = std.testing.allocator;
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
     var shell = TranscriptRuntime{
         .layout = .{
             .rows = 24,
@@ -2942,12 +2625,12 @@ test "transcript viewer reserves a blank row above its navigation footer" {
 
     var ctx = surfaceTestContext(&input);
     ctx.transcript_depth = .full;
-    var review = try measureSurfaceFooter(alloc, &shell, prompt.projection(), ctx);
+    var review = try measureSurfaceFooter(alloc, &shell, ctx);
     defer review.deinit(alloc);
     try std.testing.expectEqual(@as(u16, 1), review.frameLayoutMeasurement().top_gap_rows);
 
     ctx.transcript_depth = .full;
-    var full = try measureSurfaceFooter(alloc, &shell, prompt.projection(), ctx);
+    var full = try measureSurfaceFooter(alloc, &shell, ctx);
     defer full.deinit(alloc);
     try std.testing.expectEqual(@as(u16, 1), full.frameLayoutMeasurement().top_gap_rows);
 }
@@ -2995,153 +2678,4 @@ fn surfaceTestRetargetPaintPlan(top: u16) PaintPlan {
         .bottom_reserved_rows = 0,
         .preserve_scrollback = true,
     };
-}
-
-fn surfaceTestApprovalProfilePreview() diff_mod.FileChangePreview {
-    return .{
-        .path = "src/profile.txt",
-        .lines = &.{
-            .{ .op = .deletion, .old_line = 1, .text = "old one" },
-            .{ .op = .addition, .new_line = 1, .text = "new one" },
-            .{ .op = .deletion, .old_line = 2, .text = "old two" },
-            .{ .op = .addition, .new_line = 2, .text = "new two" },
-            .{ .op = .deletion, .old_line = 3, .text = "old three" },
-            .{ .op = .addition, .new_line = 3, .text = "new three" },
-        },
-        .additions = 3,
-        .deletions = 3,
-        .truncated = false,
-    };
-}
-
-fn surfaceTestApprovalFileRequest(
-    preview: diff_mod.FileChangePreview,
-) permission_request.FileApprovalRequest {
-    return .{
-        .kind = .edit,
-        .intent = .mutation,
-        .preview = preview,
-        .scope = .workspace_files,
-    };
-}
-
-test "file approval reservation-only sizing matches measured footer view" {
-    const alloc = std.testing.allocator;
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "ignored",
-        .file = surfaceTestApprovalFileRequest(surfaceTestApprovalProfilePreview()),
-    }));
-
-    var shell = TranscriptRuntime{
-        .layout = .{
-            .rows = 24,
-            .cols = 96,
-            .content_bottom = 20,
-            .divider_top_row = 21,
-            .input_row = 22,
-            .divider_bottom_row = 23,
-            .hint_row = 24,
-        },
-        .owned_top_row = 1,
-        .viewport_top_row = 1,
-        .cursor_row = 10,
-        .cursor_col = 1,
-    };
-    defer shell.deinit(alloc);
-
-    const ctx = surfaceTestContext(&input);
-
-    var measured = try measureSurfaceFooter(
-        alloc,
-        &shell,
-        testProjection(&prompt),
-        ctx,
-    );
-    defer measured.deinit(alloc);
-    var force_redraw = false;
-    _ = try resolveSurfaceFooterReservation(
-        alloc,
-        &shell,
-        &force_redraw,
-        testProjection(&prompt),
-        ctx,
-        currentSurfaceFooterTranscriptState(&shell),
-    );
-    try std.testing.expectEqual(
-        measured.footer_extra,
-        shell.extra_input_rows,
-    );
-    try std.testing.expectEqual(
-        approval_ui.fileApprovalPickerRows(prompt.request.?.file.?),
-        measured.picker_rows,
-    );
-}
-
-test "file approval preparation over an active footer keeps a valid footer invalidation" {
-    const alloc = std.testing.allocator;
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-    var prompt = ApprovalPrompt{};
-    defer prompt.deinit(alloc);
-    try std.testing.expect(try prompt.syncRequest(alloc, .{
-        .label = "ignored",
-        .file = surfaceTestApprovalFileRequest(surfaceTestApprovalProfilePreview()),
-    }));
-
-    var shell = TranscriptRuntime{
-        .layout = .{
-            .rows = 40,
-            .cols = 120,
-            .content_bottom = 36,
-            .divider_top_row = 37,
-            .input_row = 38,
-            .divider_bottom_row = 39,
-            .hint_row = 40,
-        },
-        .owned_top_row = 1,
-        .viewport_top_row = 1,
-        .cursor_row = 41,
-        .cursor_col = 121,
-    };
-    defer shell.deinit(alloc);
-    shell.footer_viewport.has_frame = true;
-    shell.footer_viewport.geometry = .{
-        .top = 37,
-        .top_divider = 37,
-        .input_base = 38,
-        .bottom_divider = 39,
-        .hint = 40,
-    };
-
-    const ctx = surfaceTestContext(&input);
-
-    var metrics = Metrics{};
-    var force_redraw = false;
-    var frame = try prepareSurfaceFooterFrameWithReservation(
-        alloc,
-        &shell,
-        &metrics,
-        &force_redraw,
-        testProjection(&prompt),
-        ctx,
-        .{ .precomputed = true },
-        FrameInvalidationSet.empty(),
-    );
-    defer frame.deinit(alloc);
-
-    try frame.paint.validate();
-    try std.testing.expect(surfaceHasInvalidation(
-        frame.paint.invalidation,
-        .reserved_gap_clear,
-        37,
-        40,
-    ));
-    try std.testing.expectEqual(
-        approval_ui.fileApprovalPickerRows(prompt.request.?.file.?),
-        shell.extra_input_rows,
-    );
 }

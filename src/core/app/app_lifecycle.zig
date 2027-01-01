@@ -1178,7 +1178,6 @@ pub fn suspendToJobControl(
 fn leaveAlternateScreens(terminal: *TerminalState, shell: *TranscriptRuntime, metrics: *Metrics) void {
     switch (terminal.alternate_screen_owner) {
         .none => {},
-        .file_approval => _ = leaveApprovalScreen(terminal, shell, metrics) catch {},
         .full_transcript => _ = leaveFullTranscriptScreen(terminal, shell, metrics) catch {},
         .catalog_menu => _ = leaveCatalogMenuScreen(terminal, shell, metrics) catch {},
     }
@@ -1262,19 +1261,13 @@ fn normalExitRestoreSequence(tmux: ?[]const u8) []const u8 {
 
 /// Full transcript steady state is `active`: the terminal owns the
 /// full-transcript alternate screen and the shell projection is active.
-/// The drift states exist only while a recovery or approval handoff path
-/// is resolving a partially transitioned screen.
+/// The drift states exist only while a recovery path is resolving a
+/// partially transitioned screen.
 const FullTranscriptLifecycleState = enum {
     inactive,
     active,
     terminal_only,
     projection_only,
-};
-
-pub const FullTranscriptApprovalTransition = enum {
-    inactive,
-    closed,
-    handed_off,
 };
 
 fn fullTranscriptLifecycleState(
@@ -1337,58 +1330,6 @@ pub fn recoverFullTranscriptDriftBeforeRender(
     return true;
 }
 
-pub fn transitionFullTranscriptForApproval(
-    alloc: Allocator,
-    terminal: *TerminalState,
-    shell: *TranscriptRuntime,
-    metrics: *Metrics,
-    approval_screen_active: bool,
-) !FullTranscriptApprovalTransition {
-    const state = fullTranscriptLifecycleState(terminal, shell);
-    if (!fullTranscriptStateIsActive(state)) return .inactive;
-
-    if (approval_screen_active and fullTranscriptStateOwnsAlternateScreen(state)) {
-        try handoffFullTranscriptToApproval(alloc, terminal, shell, metrics);
-        return .handed_off;
-    }
-
-    try closeFullTranscript(alloc, terminal, shell, metrics);
-    return .closed;
-}
-
-pub fn enterApprovalScreen(terminal: *TerminalState, shell: *TranscriptRuntime, metrics: *Metrics) !void {
-    try enterAlternateScreen(terminal, shell, metrics, .file_approval);
-}
-
-pub fn leaveApprovalScreen(terminal: *TerminalState, shell: *TranscriptRuntime, metrics: *Metrics) !void {
-    try leaveAlternateScreen(terminal, shell, metrics, .file_approval);
-}
-
-pub fn approvalInlineRestoreTransition(
-    terminal: *const TerminalState,
-) terminal_diff.FrameTerminalTransition {
-    if (!terminal.fileApprovalScreenActive()) return .none;
-    return .{ .restore_normal_screen = .{
-        .mouse_tracking_active = terminal.alternate_mouse_tracking_active,
-    } };
-}
-
-pub fn commitApprovalInlineRestore(terminal: *TerminalState) void {
-    if (!terminal.fileApprovalScreenActive()) return;
-    terminal.alternate_mouse_tracking_active = false;
-    terminal.alternate_screen_owner = .none;
-    terminal.alternate_frame_layout = .{};
-}
-
-pub fn setApprovalScreenMouseTracking(
-    terminal: *TerminalState,
-    shell: *TranscriptRuntime,
-    metrics: *Metrics,
-    enabled: bool,
-) !void {
-    try setAlternateScreenMouseTracking(terminal, shell, metrics, .file_approval, enabled);
-}
-
 pub fn enterCatalogMenuScreen(terminal: *TerminalState, shell: *TranscriptRuntime, metrics: *Metrics) !void {
     try enterAlternateScreen(terminal, shell, metrics, .catalog_menu);
 }
@@ -1439,30 +1380,6 @@ pub fn closeFullTranscript(
         .exact => shell.retainRestoredPrimaryTranscript(),
         .resized => shell.repaintRestoredPrimaryTranscriptAfterResize(),
     }
-}
-
-pub fn handoffFullTranscriptToApproval(
-    alloc: Allocator,
-    terminal: *TerminalState,
-    shell: *TranscriptRuntime,
-    metrics: *Metrics,
-) !void {
-    if (!fullTranscriptStateOwnsAlternateScreen(fullTranscriptLifecycleState(terminal, shell))) {
-        return error.FullTranscriptScreenNotActive;
-    }
-    try setFullTranscriptScreenMouseTracking(terminal, shell, metrics, true);
-    const from = shell.transcriptPresentationDepth();
-    try setFullTranscriptProjection(alloc, shell, .inline_mode);
-    debug_trace.logf(
-        "full_transcript",
-        "depth_transition from={s} to=inline route=root trigger=approval_handoff",
-        .{switch (from) {
-            .inline_mode => "inline",
-            .full => "full",
-        }},
-    );
-    terminal.alternate_screen_owner = .file_approval;
-    terminal.alternate_frame_layout = .{};
 }
 
 fn setFullTranscriptProjection(
@@ -1990,84 +1907,6 @@ test "lifecycle terminal writer updates bytes metrics and shadow" {
     try std.testing.expectEqual(@as(u21, 'x'), shell.shadow_vt.?.cellAt(1, 1).?.codepoint);
 }
 
-test "approval alternate screen lifecycle restores the shadow terminal once" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const out_path = "approval-screen.out";
-    const out_file = try tmp.dir.createFile(io_mod.getIo(), out_path, .{ .truncate = true });
-    var shell = TranscriptRuntime{
-        .stdout_file = out_file,
-        .layout = .{
-            .rows = 4,
-            .cols = 16,
-            .content_bottom = 1,
-            .divider_top_row = 1,
-            .input_row = 2,
-            .divider_bottom_row = 3,
-            .hint_row = 4,
-        },
-    };
-    defer shell.deinit(alloc);
-    try shell.enableShadowVt(alloc);
-
-    var metrics = Metrics{};
-    var terminal = TerminalState{};
-    try writeLifecycleTerminalBytes(&shell, &metrics, "normal");
-
-    try enterApprovalScreen(&terminal, &shell, &metrics);
-    try enterApprovalScreen(&terminal, &shell, &metrics);
-    try setApprovalScreenMouseTracking(&terminal, &shell, &metrics, true);
-    try setApprovalScreenMouseTracking(&terminal, &shell, &metrics, true);
-    try writeLifecycleTerminalBytes(&shell, &metrics, "approval");
-    try leaveApprovalScreen(&terminal, &shell, &metrics);
-    try leaveApprovalScreen(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
-
-    var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
-    defer read_file.close(io_mod.getIo());
-    const bytes = try io_mod.readFileToEnd(alloc, &read_file, 256);
-    defer alloc.free(bytes);
-
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1049h"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1049l"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1000h"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1006h"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1000l"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1006l"));
-    try std.testing.expect(!terminal.fileApprovalScreenActive());
-    try std.testing.expect(!terminal.alternate_mouse_tracking_active);
-    try std.testing.expectEqual(@as(u21, 'n'), shell.shadow_vt.?.cellAt(1, 1).?.codepoint);
-}
-
-test "approval inline restore keeps ownership armed until frame commit" {
-    var terminal = TerminalState{
-        .alternate_screen_owner = .file_approval,
-        .alternate_mouse_tracking_active = true,
-        .alternate_frame_layout = .{ .layout_id = 51 },
-    };
-
-    switch (approvalInlineRestoreTransition(&terminal)) {
-        .none => return error.TestExpectedApprovalRestore,
-        .restore_normal_screen => |restore| {
-            try std.testing.expect(restore.mouse_tracking_active);
-        },
-    }
-    try std.testing.expect(terminal.fileApprovalScreenActive());
-    try std.testing.expect(terminal.alternate_mouse_tracking_active);
-    try std.testing.expectEqual(@as(u64, 51), terminal.alternate_frame_layout.layout_id);
-
-    commitApprovalInlineRestore(&terminal);
-    try std.testing.expect(!terminal.fileApprovalScreenActive());
-    try std.testing.expect(!terminal.alternate_mouse_tracking_active);
-    try std.testing.expectEqual(@as(u64, 0), terminal.alternate_frame_layout.layout_id);
-    try std.testing.expectEqual(
-        terminal_diff.FrameTerminalTransition.none,
-        approvalInlineRestoreTransition(&terminal),
-    );
-}
-
 test "full transcript alternate screen preserves native selection and restores the shadow terminal once" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2161,60 +2000,6 @@ test "skills menu alternate screen lifecycle restores the shadow terminal once" 
     try std.testing.expectEqual(@as(u21, ' '), shell.shadow_vt.?.cellAt(1, 1).?.codepoint);
 }
 
-test "full transcript handoff to approval reuses the alternate screen" {
-    const alloc = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-
-    const out_path = "full-transcript-to-approval-screen.out";
-    const out_file = try tmp.dir.createFile(io_mod.getIo(), out_path, .{ .truncate = true });
-    var shell = TranscriptRuntime{
-        .stdout_file = out_file,
-        .layout = .{
-            .rows = 4,
-            .cols = 16,
-            .content_bottom = 1,
-            .divider_top_row = 1,
-            .input_row = 2,
-            .divider_bottom_row = 3,
-            .hint_row = 4,
-        },
-    };
-    defer shell.deinit(alloc);
-    try shell.enableShadowVt(alloc);
-
-    var metrics = Metrics{};
-    var terminal = TerminalState{};
-    try writeLifecycleTerminalBytes(&shell, &metrics, "normal");
-    try openFullTranscript(alloc, &terminal, &shell, &metrics);
-    try writeLifecycleTerminalBytes(&shell, &metrics, "viewer");
-    try std.testing.expect(shell.fullTranscriptActive());
-    terminal.alternate_frame_layout.layout_id = 43;
-    try handoffFullTranscriptToApproval(alloc, &terminal, &shell, &metrics);
-    try std.testing.expectEqual(@as(u64, 0), terminal.alternate_frame_layout.layout_id);
-    try std.testing.expect(terminal.fileApprovalScreenActive());
-    try std.testing.expect(!shell.fullTranscriptActive());
-    try std.testing.expect(terminal.alternate_mouse_tracking_active);
-    try writeLifecycleTerminalBytes(&shell, &metrics, "approval");
-    try leaveApprovalScreen(&terminal, &shell, &metrics);
-    shell.stdout_file.close(io_mod.getIo());
-
-    var read_file = try tmp.dir.openFile(io_mod.getIo(), out_path, .{});
-    defer read_file.close(io_mod.getIo());
-    const bytes = try io_mod.readFileToEnd(alloc, &read_file, 256);
-    defer alloc.free(bytes);
-
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1049h"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1049l"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1000h"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1006h"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1000l"));
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, bytes, "\x1b[?1006l"));
-    try std.testing.expect(!terminal.fileApprovalScreenActive());
-    try std.testing.expect(!terminal.alternate_mouse_tracking_active);
-    try std.testing.expectEqual(@as(u21, 'n'), shell.shadow_vt.?.cellAt(1, 1).?.codepoint);
-}
-
 test "full transcript transitions own terminal and projection together" {
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -2248,18 +2033,6 @@ test "full transcript transitions own terminal and projection together" {
     );
     try std.testing.expect(terminal.fullTranscriptScreenActive());
     try std.testing.expect(shell.fullTranscriptActive());
-    try std.testing.expect(!terminal.alternate_mouse_tracking_active);
-
-    try handoffFullTranscriptToApproval(alloc, &terminal, &shell, &metrics);
-    try std.testing.expectEqual(
-        FullTranscriptLifecycleState.inactive,
-        fullTranscriptLifecycleState(&terminal, &shell),
-    );
-    try std.testing.expect(terminal.fileApprovalScreenActive());
-    try std.testing.expect(!shell.fullTranscriptActive());
-    try std.testing.expect(terminal.alternate_mouse_tracking_active);
-    try leaveApprovalScreen(&terminal, &shell, &metrics);
-    try std.testing.expect(!terminal.fileApprovalScreenActive());
     try std.testing.expect(!terminal.alternate_mouse_tracking_active);
 
     try openFullTranscript(alloc, &terminal, &shell, &metrics);

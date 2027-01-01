@@ -36,16 +36,13 @@ type ScenarioName =
   | "idle-composer"
   | "streaming-assistant"
   | "markdown"
-  | "file-approval"
   | "question"
   | "resize"
   | "thinking-shimmer"
   | "thinking-running"
   | "thinking-final"
   | "thinking-failed"
-  | "thinking-none"
-  | "tool-denied"
-  | "tool-cancelled";
+  | "thinking-none";
 
 type ArmKind = "normal" | "alternate_screen";
 type ActivityKind = "none" | "turn_thinking" | "tool_slot";
@@ -134,16 +131,13 @@ function isScenarioName(value: string | undefined): value is ScenarioName {
   return value === "idle-composer" ||
     value === "streaming-assistant" ||
     value === "markdown" ||
-    value === "file-approval" ||
     value === "question" ||
     value === "resize" ||
     value === "thinking-shimmer" ||
     value === "thinking-running" ||
     value === "thinking-final" ||
     value === "thinking-failed" ||
-    value === "thinking-none" ||
-    value === "tool-denied" ||
-    value === "tool-cancelled";
+    value === "thinking-none";
 }
 
 function createFixtureRoot(autoPermissions = false) {
@@ -383,29 +377,6 @@ async function setupScenario(
       expected = (record) => recordContains(record, "FOOTNOTE_DONE");
       break;
     }
-    case "file-approval": {
-      const gate = deferred();
-      gateway = startFakeGateway([
-        async () => {
-          await gate.promise;
-          return fakeGatewayToolCall("observer_write", "write_file", {
-            path: "observer-full-diff.txt",
-            content: Array.from(
-              { length: 32 },
-              (_, index) => `observer-diff-line-${index + 1}`,
-            ).join("\n") + "\n",
-          });
-        },
-      ]);
-      checkpoint = "approval";
-      armKind = "alternate_screen";
-      trigger = async () => gate.release();
-      expected = (record) =>
-        record.kind === "alternate_screen" &&
-        record.file_identity_visible === true &&
-        record.all_decision_controls_visible === true;
-      break;
-    }
     case "question": {
       const gate = deferred();
       gateway = startFakeGateway([
@@ -546,58 +517,6 @@ async function setupScenario(
         recordContains(record, "OBSERVER_THINKING_NONE");
       break;
     }
-    case "tool-denied": {
-      const gate = deferred();
-      gateway = startFakeGateway([
-        async () => {
-          await gate.promise;
-          return fakeGatewayToolCall("observer_denied", "write_file", {
-            path: "observer-denied.txt",
-            content: "denied\n",
-          });
-        },
-        () => fakeGatewayFinalText("OBSERVER_TOOL_DENIED_COMPLETE"),
-      ]);
-      checkpoint = "denied";
-      activityKind = "none";
-      contains = "⊘";
-      trigger = async () => {
-        gate.release();
-        await session.waitForText("Apply this change?", TIMEOUT_MS);
-        await session.sendKeys("3");
-        await session.sendKeys("Enter");
-      };
-      expected = (record) =>
-        hasActivityKind(record, "none") &&
-        recordContains(record, "⊘") &&
-        recordContains(record, "Denied");
-      break;
-    }
-    case "tool-cancelled": {
-      const gate = deferred();
-      gateway = startFakeGateway([
-        async () => {
-          await gate.promise;
-          return fakeGatewayToolCall("observer_cancelled", "write_file", {
-            path: "observer-cancelled.txt",
-            content: "cancelled\n",
-          });
-        },
-      ]);
-      checkpoint = "cancelled";
-      activityKind = "none";
-      contains = "▪";
-      trigger = async () => {
-        gate.release();
-        await session.waitForText("Apply this change?", TIMEOUT_MS);
-        await session.sendKeys("Escape");
-      };
-      expected = (record) =>
-        hasActivityKind(record, "none") &&
-        recordContains(record, "▪") &&
-        recordContains(record, "Cancelled");
-      break;
-    }
   }
 
   const session = await TmuxSession.create({
@@ -613,14 +532,11 @@ async function setupScenario(
   if (
     scenario === "streaming-assistant" ||
     scenario === "markdown" ||
-    scenario === "file-approval" ||
     scenario === "question" ||
     scenario === "thinking-shimmer" ||
     scenario === "thinking-running" ||
     scenario === "thinking-final" ||
-    scenario === "thinking-failed" ||
-    scenario === "tool-denied" ||
-    scenario === "tool-cancelled"
+    scenario === "thinking-failed"
   ) {
     await session.sendText(`start ${scenario}`);
     await waitFor(() => gateway.requests.length === 1, `${scenario} gateway request`);
@@ -649,15 +565,12 @@ async function run() {
       "idle-composer",
       "streaming-assistant",
       "markdown",
-      "file-approval",
       "question",
       "thinking-shimmer",
       "thinking-running",
       "thinking-final",
       "thinking-failed",
       "thinking-none",
-      "tool-denied",
-      "tool-cancelled",
       "resize",
     ] satisfies ScenarioName[]) {
       console.log(scenario);

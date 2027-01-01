@@ -21,7 +21,6 @@ const builtin_commands = @import("../builtins/commands.zig");
 const surface_frame = @import("footer/surface_frame.zig");
 const surface_invalidation = @import("footer/surface_invalidation.zig");
 const interaction_state = @import("footer/interaction_state.zig");
-const approval_prompt = @import("../core/permissions/approval_prompt.zig");
 const render_input = @import("footer/render_input.zig");
 const footer_viewport = @import("footer/viewport.zig");
 const activity_runtime = @import("../core/output/activity_runtime.zig");
@@ -257,7 +256,6 @@ pub const Harness = struct {
 
     pub fn renderFooterFrame(
         self: *Harness,
-        approval: *const approval_prompt.ApprovalPrompt,
         force_redraw: *bool,
         ctx: render_input.RenderContext,
     ) !void {
@@ -267,7 +265,7 @@ pub const Harness = struct {
         const snapshot = attempt.snapshot;
         var invalidations = snapshot.invalidations;
         self.shell.normalizeFrameInvalidations(&invalidations);
-        var measurement = try surface_frame.measureSurfaceFooter(self.alloc, &self.shell, approval.projection(), ctx);
+        var measurement = try surface_frame.measureSurfaceFooter(self.alloc, &self.shell, ctx);
         defer measurement.deinit(self.alloc);
         const footer_reservation_changed = measurement.changesFooterReservation(&self.shell);
         const replay_displaced_footer_history =
@@ -349,7 +347,6 @@ pub const Harness = struct {
             self.alloc,
             &self.shell,
             force_redraw,
-            approval.projection(),
             ctx,
             &measurement,
             plan,
@@ -896,12 +893,11 @@ fn layoutFor(cols: u16, rows: u16, footer_rows: u16) Layout {
 fn renderTestFooter(
     h: *Harness,
     input: *const InputRuntime,
-    approval: *const approval_prompt.ApprovalPrompt,
     force_redraw: *bool,
 ) !void {
     var ctx = defaultFooterContext(input);
     ctx.transcript_depth = h.shell.transcriptPresentationDepth();
-    try renderTestFooterWithContext(h, approval, force_redraw, ctx);
+    try renderTestFooterWithContext(h, force_redraw, ctx);
 }
 
 fn defaultFooterContext(input: *const InputRuntime) render_input.RenderContext {
@@ -945,11 +941,10 @@ fn appendCompletedToolStatus(h: *Harness, label: []const u8) !u32 {
 
 fn renderTestFooterWithContext(
     h: *Harness,
-    approval: *const approval_prompt.ApprovalPrompt,
     force_redraw: *bool,
     ctx: render_input.RenderContext,
 ) !void {
-    try h.renderFooterFrame(approval, force_redraw, ctx);
+    try h.renderFooterFrame(force_redraw, ctx);
 }
 
 fn expectRowPrefix(h: *Harness, row: u16, prefix: []const u8) !void {
@@ -1036,8 +1031,6 @@ test "responsive compact menus stay inline across the VT width matrix" {
         defer h.deinit();
         var input = InputRuntime{};
         defer input.deinit(alloc);
-        var approval = approval_prompt.ApprovalPrompt{};
-        defer approval.deinit(alloc);
         try h.shell.initViewport(&h.metrics, 1);
         try h.shell.writeTranscript(
             alloc,
@@ -1056,7 +1049,7 @@ test "responsive compact menus stay inline across the VT width matrix" {
                 .statusline_workspace = false,
             },
         };
-        try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+        try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
         try h.flush();
         try expectGridContains(&h, "compact menu transcript remains visible");
         try expectGridContains(&h, "Status line");
@@ -1071,7 +1064,7 @@ test "responsive compact menus stay inline across the VT width matrix" {
             .snapshot = &usage_snapshot,
         };
         h.frame_redraw = true;
-        try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+        try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
         try h.flush();
         try expectGridContains(&h, "model (month)");
         try std.testing.expectEqual(
@@ -1087,7 +1080,7 @@ test "responsive compact menus stay inline across the VT width matrix" {
             .entries = &entries,
         };
         h.frame_redraw = true;
-        try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+        try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
         try h.flush();
         try expectGridContains(&h, "Workspace");
         try expectGridContains(&h, "Additional directories");
@@ -1331,14 +1324,11 @@ fn expectActiveInputSurvivesResize(
     try input.edit_state.input.appendSlice(alloc, input_text);
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
     try h.shell.initViewport(&h.metrics, 15);
     // Tiny targets require the committed frame to own the full terminal.
     h.shell.owned_top_row = 1;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(expected_pre_resize_extra, h.shell.extra_input_rows);
@@ -1352,7 +1342,7 @@ fn expectActiveInputSurvivesResize(
         true,
     );
 
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "test-mod");
 }
@@ -1388,13 +1378,11 @@ test "double trailing newline renders one blank row before footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 15);
     try h.shell.writeTranscript(h.alloc, &h.metrics, "hello\n\n", true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const hello_row = try findRowContaining(&h, "hello");
@@ -1408,13 +1396,11 @@ test "bottom blank assistant row remains visible before footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "one\ntwo\nthree\nfour\nfive\nsix\n\n");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const tail_row = try findRowContaining(&h, "six");
@@ -1428,20 +1414,18 @@ test "dirty assistant repaint preserves reserved footer gap" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "one\ntwo\nthree\nfour\nfive\nsix");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, " plus");
     try h.renderTranscriptFrameIfDirty();
 
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const tail_row = try findRowContaining(&h, "six plus");
@@ -1455,8 +1439,6 @@ test "semantic notice tail keeps one block gap before footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.appendSemanticNotice(h.alloc, .{ .topic = "system", .tone = .information, .body = "one" });
@@ -1464,7 +1446,7 @@ test "semantic notice tail keeps one block gap before footer" {
     _ = try h.shell.appendSemanticNotice(h.alloc, .{ .topic = "system", .tone = .information, .body = "three" });
     _ = try h.shell.appendSemanticNotice(h.alloc, .{ .topic = "system", .tone = .information, .body = "four" });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const content_row = try findRowContaining(&h, "four");
@@ -1478,14 +1460,12 @@ test "tool status update keeps surrounding row geometry stable" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     try h.shell.writeTranscript(h.alloc, &h.metrics, "prompt\n\n", true);
     const status_id = try h.shell.appendRawTranscriptEntry(h.alloc, "running tests\n");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const before_rows = try firstNonEmptyRows(&h, h.alloc);
@@ -1495,7 +1475,7 @@ test "tool status update keeps surrounding row geometry stable" {
 
     _ = try h.shell.updateRawBytesEntry(h.alloc, status_id, "tests passed\n");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const after_rows = try firstNonEmptyRows(&h, h.alloc);
@@ -1517,10 +1497,6 @@ test "assistant chunking does not change final row geometry" {
     defer one_input.deinit(one.alloc);
     var many_input = InputRuntime{};
     defer many_input.deinit(many.alloc);
-    var one_approval: approval_prompt.ApprovalPrompt = .{};
-    defer one_approval.deinit(one.alloc);
-    var many_approval: approval_prompt.ApprovalPrompt = .{};
-    defer many_approval.deinit(many.alloc);
 
     try one.shell.initViewport(&one.metrics, 10);
     try many.shell.initViewport(&many.metrics, 10);
@@ -1538,8 +1514,8 @@ test "assistant chunking does not change final row geometry" {
     try many.renderTranscriptFrame();
     one.frame_redraw = true;
     many.frame_redraw = true;
-    try renderTestFooter(&one, &one_input, &one_approval, &one.frame_redraw);
-    try renderTestFooter(&many, &many_input, &many_approval, &many.frame_redraw);
+    try renderTestFooter(&one, &one_input, &one.frame_redraw);
+    try renderTestFooter(&many, &many_input, &many.frame_redraw);
     try one.flush();
     try many.flush();
 
@@ -2000,8 +1976,6 @@ test "streamed depth-three markdown blockquotes reflow through shrink and grow" 
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
     var frame_redraw = true;
 
     var processor = assistant_presentation.MarkdownProcessor{};
@@ -2046,7 +2020,7 @@ test "streamed depth-three markdown blockquotes reflow through shrink and grow" 
     try expectRowPrefix(&h, wide_lazy, "  \xe2\x94\x82 \xe2\x94\x82 \xe2\x94\x82 lazy-");
     try expectRowPrefix(&h, wide_lazy + 1, "  \xe2\x94\x82 \xe2\x94\x82 \xe2\x94\x82 ");
 
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
     try h.flush();
     _ = try findFirstDividerRowAfter(&h, wide);
 }
@@ -2299,8 +2273,6 @@ test "semantic code block colors source and keeps current footer rail styled thr
     defer h.deinit();
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
     var frame_redraw = true;
     try h.shell.initViewport(&h.metrics, 1);
 
@@ -2321,7 +2293,7 @@ test "semantic code block colors source and keeps current footer rail styled thr
         _ = try h.shell.appendAssistantCodeBlockOwned(h.alloc, block);
     }
     try h.renderTranscriptFrame();
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
     try h.flush();
 
     var code_row = try findRowContaining(&h, "const hook");
@@ -2339,7 +2311,7 @@ test "semantic code block colors source and keeps current footer rail styled thr
 
     try h.driveResize(20, 40, 4, true);
     frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
     try h.flush();
 
     code_row = try findRowContaining(&h, "const hook");
@@ -2445,14 +2417,12 @@ test "entry-bound shimmer resolves to the painted status row without moving foot
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     _ = try h.shell.appendRawTranscriptEntry(h.alloc, "first\n\n");
     const status_id = try h.shell.appendRawTranscriptEntry(h.alloc, "Writing index.html\n");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const painted_status_row = try findRowContaining(&h, "Writing index.html");
@@ -2462,7 +2432,7 @@ test "entry-bound shimmer resolves to the painted status row without moving foot
     var ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, status_id, "Writing index.html");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const shimmer_row = try findRowContaining(&h, "Writing index.html");
@@ -2477,13 +2447,11 @@ test "entry-bound shimmer overlays status row without moving footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     const status_id = try appendCompletedToolStatus(&h, "running tests");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const footer_before = try findFirstDividerRowAfter(&h, 1);
@@ -2491,7 +2459,7 @@ test "entry-bound shimmer overlays status row without moving footer" {
     var ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, status_id, "running tests");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const footer_during = try findFirstDividerRowAfter(&h, 1);
@@ -2504,14 +2472,12 @@ test "moving entry-bound shimmer restores the previous transcript row" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     const first_id = try appendCompletedToolStatus(&h, "status-one complete");
     const second_id = try appendCompletedToolStatus(&h, "status-two pending");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const first_row = try findRowContaining(&h, "status-one complete");
@@ -2520,14 +2486,14 @@ test "moving entry-bound shimmer restores the previous transcript row" {
     var ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, first_id, "Reading alpha");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try std.testing.expectEqual(first_row, try findRowContaining(&h, "status-one complete"));
     try expectGridNotContains(&h, "Reading alpha");
 
     setToolActivity(&ctx, second_id, "Reading beta");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try std.testing.expectEqual(first_row, try findRowContaining(&h, "status-one complete"));
@@ -2541,13 +2507,11 @@ test "clearing entry-bound shimmer restores the transcript row" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     const status_id = try appendCompletedToolStatus(&h, "status survives overlay");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const status_row = try findRowContaining(&h, "status survives overlay");
@@ -2555,14 +2519,14 @@ test "clearing entry-bound shimmer restores the transcript row" {
     var ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, status_id, "Loading overlay");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try std.testing.expectEqual(status_row, try findRowContaining(&h, "status survives overlay"));
     try expectGridNotContains(&h, "Loading overlay");
 
     ctx.activity = .none;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try std.testing.expectEqual(status_row, try findRowContaining(&h, "status survives overlay"));
@@ -2575,13 +2539,11 @@ test "entry-bound shimmer is suppressed when footer banner covers its row" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, h.shell.layout.content_bottom);
     const status_id = try appendCompletedToolStatus(&h, "bottom status row");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const status_row = try findRowContaining(&h, "bottom status row");
@@ -2590,7 +2552,7 @@ test "entry-bound shimmer is suppressed when footer banner covers its row" {
     var ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, status_id, "Overlay should fit");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try std.testing.expectEqual(status_row, try findRowContaining(&h, "bottom status row"));
     try expectGridNotContains(&h, "Overlay should fit");
@@ -2598,7 +2560,7 @@ test "entry-bound shimmer is suppressed when footer banner covers its row" {
     ctx.steering_messages = &.{"pending steering"};
     ctx.steering_waits_for_boundary = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try expectGridContains(&h, "pending steering");
@@ -2612,8 +2574,6 @@ test "footer banner keeps a gap after entry-bound activity" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     const status_id = try appendCompletedToolStatus(&h, "Opening file");
@@ -2624,7 +2584,7 @@ test "footer banner keeps a gap after entry-bound activity" {
     ctx.steering_messages = &.{"pending steering"};
     ctx.steering_waits_for_boundary = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const activity_row = try findRowContaining(&h, "Opening file");
@@ -2640,8 +2600,6 @@ test "footer banner reserves blank row after bottom entry-bound activity" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     var filler: std.ArrayList(u8) = .empty;
@@ -2663,7 +2621,7 @@ test "footer banner reserves blank row after bottom entry-bound activity" {
     ctx.steering_messages = &.{"pending steering"};
     ctx.steering_waits_for_boundary = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const activity_row = try findRowContaining(&h, "Creating project");
@@ -2672,7 +2630,7 @@ test "footer banner reserves blank row after bottom entry-bound activity" {
     try std.testing.expect(!h.shell.shimmer_active);
 
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const activity_row_after = try findRowContaining(&h, "Creating project");
@@ -2687,8 +2645,6 @@ test "banner-suppressed overlay restore keeps reserved footer gap" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     var filler: std.ArrayList(u8) = .empty;
@@ -2705,14 +2661,14 @@ test "banner-suppressed overlay restore keeps reserved footer gap" {
     var ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, status_id, "Creating project");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try std.testing.expect(!h.shell.shimmer_active);
 
     ctx.steering_messages = &.{"pending steering"};
     ctx.steering_waits_for_boundary = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const activity_row = try findRowContaining(&h, "Creating project");
@@ -2727,13 +2683,11 @@ test "thinking shimmer reserves assistant-gap rows and clears back to stable foo
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     try h.shell.writeTranscriptClassified(h.alloc, &h.metrics, "prompt\n", true, .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const footer_idle = try findFirstDividerRowAfter(&h, 1);
@@ -2741,7 +2695,7 @@ test "thinking shimmer reserves assistant-gap rows and clears back to stable foo
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     const footer_thinking = try findFirstDividerRowAfter(&h, 1);
     const thinking_row = try findRowContaining(&h, "Thinking");
@@ -2750,7 +2704,7 @@ test "thinking shimmer reserves assistant-gap rows and clears back to stable foo
 
     ctx.stream.active = false;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     const footer_after = try findFirstDividerRowAfter(&h, 1);
     try std.testing.expectEqual(footer_idle, footer_after);
@@ -2762,8 +2716,6 @@ test "completed presentation tail keeps activity slot until turn summary" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 4);
     const prompt = try h.alloc.dupe(u8, "explain the renderer");
@@ -2773,7 +2725,7 @@ test "completed presentation tail keeps activity slot until turn summary" {
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const user_row = try findRowContaining(&h, "explain the renderer");
@@ -2787,7 +2739,7 @@ test "completed presentation tail keeps activity slot until turn summary" {
     ctx.stream.active = false;
     ctx.completed_assistant_presentation_tail = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const assistant_row = try findRowContaining(&h, "assistant starts here");
@@ -2807,7 +2759,7 @@ test "completed presentation tail keeps activity slot until turn summary" {
     try expectGridContains(&h, "  4s (↑200 ↓118)");
     ctx.completed_assistant_presentation_tail = false;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try expectGridNotContains(&h, "Thinking");
@@ -2822,8 +2774,6 @@ test "thinking shimmer keeps a gap after completed tool status" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     _ = try appendCompletedToolStatus(&h, "Listed src");
@@ -2832,7 +2782,7 @@ test "thinking shimmer keeps a gap after completed tool status" {
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const status_row = try findRowContaining(&h, "Listed src");
@@ -2846,8 +2796,6 @@ test "active tool status stays above the thinking slot" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     const status_id = try appendCompletedToolStatus(&h, "Running read_file");
@@ -2857,7 +2805,7 @@ test "active tool status stays above the thinking slot" {
     ctx.stream.active = true;
     setToolActivity(&ctx, status_id, "Running read_file");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const status_row = try findRowContaining(&h, "Running read_file");
@@ -2874,14 +2822,12 @@ test "assistant paragraph keeps a gap after completed tool status" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     _ = try appendCompletedToolStatus(&h, "Listed project");
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "assistant paragraph");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const status_row = try findRowContaining(&h, "Listed project");
@@ -2895,8 +2841,6 @@ test "assistant paragraph replaces thinking gap after completed tool status" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     _ = try appendCompletedToolStatus(&h, "Inspected file");
@@ -2905,7 +2849,7 @@ test "assistant paragraph replaces thinking gap after completed tool status" {
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const status_row = try findRowContaining(&h, "Inspected file");
@@ -2917,7 +2861,7 @@ test "assistant paragraph replaces thinking gap after completed tool status" {
 
     ctx.stream.active = false;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const status_after = try findRowContaining(&h, "Inspected file");
@@ -2932,8 +2876,6 @@ test "assistant paragraph and next tool keep one gap after inspected tool" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     _ = try appendCompletedToolStatus(&h, "Inspected file");
@@ -2942,7 +2884,7 @@ test "assistant paragraph and next tool keep one gap after inspected tool" {
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const inspected_row = try findRowContaining(&h, "Inspected file");
@@ -2960,7 +2902,7 @@ test "assistant paragraph and next tool keep one gap after inspected tool" {
     ctx.stream.active = false;
     setToolActivity(&ctx, creating_id, "Creating project");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const inspected_after = try findRowContaining(&h, "Inspected file");
@@ -2979,8 +2921,6 @@ test "thinking shimmer keeps a gap after assistant text" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     const assistant_id = try h.shell.appendAssistantTurnEntry(h.alloc);
@@ -2991,7 +2931,7 @@ test "thinking shimmer keeps a gap after assistant text" {
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const assistant_row = try findRowContaining(&h, "assistant text");
@@ -3005,8 +2945,6 @@ test "thinking shimmer appears after bottom assistant text ending mid-row" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     var body: std.ArrayList(u8) = .empty;
@@ -3024,7 +2962,7 @@ test "thinking shimmer appears after bottom assistant text ending mid-row" {
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const final_row = try findRowContaining(&h, "final assistant tail");
@@ -3040,12 +2978,10 @@ test "thinking shimmer does not erase user row reclaimed from stale footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 6);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const prompt = try h.alloc.dupe(u8, "stale footer row repro");
@@ -3057,7 +2993,7 @@ test "thinking shimmer does not erase user row reclaimed from stale footer" {
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const user_row_after = try findRowContaining(&h, "stale footer row repro");
@@ -3072,8 +3008,6 @@ test "thinking shimmer reserves space when submitted user card ends at viewport 
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.appendRawTranscriptEntryClassified(
@@ -3084,7 +3018,7 @@ test "thinking shimmer reserves space when submitted user card ends at viewport 
     const prompt = try h.alloc.dupe(u8, "bottom prompt");
     _ = try h.shell.appendUserTurnOwned(h.alloc, .{ .text = prompt, .images = &.{} });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const user_row_before = try findRowContaining(&h, "bottom prompt");
@@ -3093,7 +3027,7 @@ test "thinking shimmer reserves space when submitted user card ends at viewport 
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const user_row_after = try findRowContaining(&h, "bottom prompt");
@@ -3108,20 +3042,18 @@ test "footer repaint is not skipped after transcript repaint clears footer rows"
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     const body_id = try h.shell.appendRawTranscriptEntryClassified(h.alloc, "body\n", .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const first_footer_row = try findFirstDividerRowAfter(&h, 1);
     try expectGridContains(&h, "test-model");
 
     try std.testing.expect(try h.shell.updateRawBytesEntry(h.alloc, body_id, "copy\n"));
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const second_footer_row = try findFirstDividerRowAfter(&h, 1);
@@ -3136,17 +3068,15 @@ test "footer clean path repaints when external invalidation is set" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 12);
     try h.shell.writeTranscriptClassified(h.alloc, &h.metrics, "body\n", true, .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     h.shell.footer_viewport.invalidateAfterExternalClear();
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(!h.shell.footer_viewport.externally_invalidated);
@@ -3159,8 +3089,6 @@ test "image badge stays inside user card block without extra gap" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     const text = try h.alloc.dupe(u8, "describe this [Image #1]");
     var turn_handed_off = false;
@@ -3186,7 +3114,7 @@ test "image badge stays inside user card block without extra gap" {
     turn_handed_off = true;
     _ = try h.shell.appendRawTranscriptEntryClassified(h.alloc, "assistant follows\n", .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const prompt_row = try findRowContaining(&h, "describe this");
@@ -3220,21 +3148,19 @@ test "user card image badges keep their ids across a resize" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 10);
     try appendImageTurn(&h, 1, "/tmp/one.png", "first turn");
     try appendImageTurn(&h, 2, "/tmp/two.png", "second turn");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "[Image 1] first turn");
     try expectGridContains(&h, "[Image 2] second turn");
 
     try h.driveResize(88, 24, 4, true);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "[Image 1] first turn");
@@ -3247,8 +3173,6 @@ test "subagent background and error notices use one normalized gap each" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 8);
     _ = try h.shell.appendRawTranscriptEntryClassified(h.alloc, "subagent started\n", .subagent_status);
@@ -3264,7 +3188,7 @@ test "subagent background and error notices use one normalized gap each" {
     });
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "assistant recovered");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const subagent = try findRowContaining(&h, "subagent started");
@@ -3283,8 +3207,6 @@ test "subagent result keeps one blank row before idle footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 4);
     _ = try h.shell.appendRawTranscriptEntryClassified(
@@ -3293,7 +3215,7 @@ test "subagent result keeps one blank row before idle footer" {
         .subagent_status,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const result_row = try findRowContaining(&h, "subagent done");
@@ -3307,13 +3229,11 @@ test "completed subagent tool status keeps one blank row before idle footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 4);
     _ = try appendCompletedToolStatus(&h, "Ran subagent: Verify 3d-world-10 code correctness");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const result_row = try findRowContaining(&h, "Ran subagent:");
@@ -3327,8 +3247,6 @@ test "subagent status sequence stays contiguous before idle footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 4);
     _ = try h.shell.appendRawTranscriptEntryClassified(
@@ -3347,7 +3265,7 @@ test "subagent status sequence stays contiguous before idle footer" {
         .subagent_status,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const started_row = try findRowContaining(&h, "subagent started");
@@ -3366,14 +3284,12 @@ test "cancel notice keeps one blank row before idle footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 4);
     _ = try h.shell.appendRawTranscriptEntryClassified(h.alloc, "before cancel\n", .subagent_status);
     _ = try h.shell.appendRawTranscriptEntryClassified(h.alloc, "\x1b[2mcancelled\x1b[0m\n", .question_resolution);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const before_row = try findRowContaining(&h, "before cancel");
@@ -3389,8 +3305,6 @@ test "settled cancel projection keeps the retained transcript aligned with the f
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.appendRawTranscriptEntryClassified(
@@ -3404,7 +3318,7 @@ test "settled cancel projection keeps the retained transcript aligned with the f
     );
     try input.textReplacementState().replace(h.alloc, "/");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     _ = try h.shell.appendRawTranscriptEntryClassified(
@@ -3415,7 +3329,7 @@ test "settled cancel projection keeps the retained transcript aligned with the f
     input.picker.dismissInlinePicker(.slash);
     input.inputResetState().clearCurrent(h.alloc);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const cancel_row = try findRowContaining(&h, "cancelled");
@@ -3423,7 +3337,7 @@ test "settled cancel projection keeps the retained transcript aligned with the f
     try expectExactlyOneBlankRowBetween(&h, cancel_row, initial_footer_row);
 
     h.shell.render_requests.request(.footer);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const settled_footer_row = try findFirstDividerRowAfter(&h, cancel_row);
@@ -3438,8 +3352,6 @@ test "question prompt footer state does not mutate transcript gaps" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 10);
     _ = try h.shell.appendSemanticNotice(h.alloc, .{
@@ -3461,7 +3373,7 @@ test "question prompt footer state does not mutate transcript gaps" {
         .entry_count = 0,
     };
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const before = try findRowContaining(&h, "before question");
@@ -3470,7 +3382,7 @@ test "question prompt footer state does not mutate transcript gaps" {
 
     ctx.question = null;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const before_after_clear = try findRowContaining(&h, "before question");
@@ -3485,8 +3397,6 @@ test "question modal replays displaced transcript rows into history" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var question = question_prompt.QuestionPrompt{};
     defer question.deinit(alloc);
 
@@ -3513,13 +3423,13 @@ test "question modal replays displaced transcript rows into history" {
             "question context 17\nquestion context 18\nquestion context 19\nquestion context 20\n" ++
             "question context 21\nquestion context 22\nquestion context 23\nquestion context 24\n",
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     var ctx = defaultFooterContext(&input);
     ctx.question = question.projection();
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const displaced_rows = h.last_frame.planned_scroll_rows;
@@ -3542,8 +3452,6 @@ test "resized question cancellation keeps the idle footer bottom anchored" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
     var question = question_prompt.QuestionPrompt{};
     defer question.deinit(alloc);
 
@@ -3568,7 +3476,7 @@ test "resized question cancellation keeps the idle footer bottom anchored" {
     var ctx = defaultFooterContext(&input);
     ctx.question = question.projection();
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try h.vt.resize(60, 12);
@@ -3579,7 +3487,7 @@ test "resized question cancellation keeps the idle footer bottom anchored" {
         true,
     );
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     _ = try h.shell.appendReplaceableTranscriptLineClassified(
@@ -3591,7 +3499,7 @@ test "resized question cancellation keeps the idle footer bottom anchored" {
     question.discard(alloc, "test_cleanup");
     ctx.question = null;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     h.shell.render_requests.requestInvalidation(.{
@@ -3600,7 +3508,7 @@ test "resized question cancellation keeps the idle footer bottom anchored" {
         .bottom = h.shell.layout.rows,
     });
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const cancelled_row = try findRowContaining(&h, "▪ Cancelled");
@@ -3614,7 +3522,7 @@ test "resized question cancellation keeps the idle footer bottom anchored" {
 
     try input.insertionState().insertByte(alloc, 'x', .clear);
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try std.testing.expectEqual(
@@ -3630,8 +3538,6 @@ test "live command output chunks remain one block outside the compact transcript
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 8);
     try h.shell.writeCommandOutputChunk(h.alloc, &h.metrics, commandOutputStyles(), .stdout, "one\n", true);
@@ -3639,7 +3545,7 @@ test "live command output chunks remain one block outside the compact transcript
     try h.shell.flushCommandOutputSummary(h.alloc, &h.metrics, commandOutputStyles(), true);
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "assistant after command");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     _ = try findRowContaining(&h, "assistant after command");
@@ -3873,8 +3779,6 @@ test "closed tool group finality flows through fixed point resolution and sealin
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 8);
     for (0..4) |index| {
@@ -3882,7 +3786,7 @@ test "closed tool group finality flows through fixed point resolution and sealin
         const text = try std.mem.print(&line, "startup row {d}\n", .{index});
         _ = try h.shell.appendRawTranscriptEntry(alloc, text);
     }
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const group_a = types.ToolPresentationGroupId{ .turn_id = 92, .anchor_step_id = 1 };
@@ -3896,7 +3800,7 @@ test "closed tool group finality flows through fixed point resolution and sealin
         try applyCompletedReadForGroupFinalityResizeTest(&h, 92, call_id, group_a);
     }
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     var held_source = try h.shell.prepareTranscriptSource(alloc, null);
@@ -3909,7 +3813,7 @@ test "closed tool group finality flows through fixed point resolution and sealin
     const group_b = types.ToolPresentationGroupId{ .turn_id = 92, .anchor_step_id = 2 };
     try applyCompletedReadForGroupFinalityResizeTest(&h, 92, "fixed-b-1", group_b);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(h.last_frame.planned_scroll_rows > 0);
@@ -3932,8 +3836,6 @@ test "completed tool group lets streamed assistant hard lines enter history" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 8);
     for (0..4) |index| {
@@ -3941,7 +3843,7 @@ test "completed tool group lets streamed assistant hard lines enter history" {
         const text = try std.mem.print(&line, "startup row {d}\n", .{index});
         _ = try h.shell.appendRawTranscriptEntry(alloc, text);
     }
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const group = types.ToolPresentationGroupId{ .turn_id = 93, .anchor_step_id = 1 };
@@ -3968,7 +3870,7 @@ test "completed tool group lets streamed assistant hard lines enter history" {
         .activity_kind = .read,
     } });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     var held_source = try h.shell.prepareTranscriptSource(alloc, null);
@@ -3983,7 +3885,7 @@ test "completed tool group lets streamed assistant hard lines enter history" {
         "FINAL_LINE_01\nFINAL_LINE_02\nFINAL_LINE_03\npartial tail",
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
@@ -3994,7 +3896,7 @@ test "completed tool group lets streamed assistant hard lines enter history" {
         .outcome = .{ .kind = .completed, .summary = "Read fixed-point fixture" },
     } });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(h.last_frame.planned_scroll_rows > 0);
@@ -4116,8 +4018,6 @@ test "completed replay tool entries fit a constrained terminal" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 4);
     _ = try appendCompletedToolStatus(&h, "Ran pwd");
@@ -4137,7 +4037,7 @@ test "completed replay tool entries fit a constrained terminal" {
     );
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "TOOL_REPLAY_FINISHED");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Ran pwd");
@@ -4147,7 +4047,7 @@ test "completed replay tool entries fit a constrained terminal" {
 
     try std.testing.expect(try h.shell.setTranscriptPresentationDepth(h.alloc, .full));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "/workspace");
 }
@@ -4158,8 +4058,6 @@ test "long live command output keeps running tool visible with stable footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     const prompt = try h.alloc.dupe(u8, "run the streaming command");
@@ -4178,7 +4076,7 @@ test "long live command output keeps running tool visible with stable footer" {
     setToolActivity(&ctx, status_id, "Running python stream");
     ctx.activity.tool_slot.kind = .command;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try expectGridContains(&h, "Thinking");
@@ -4194,7 +4092,7 @@ test "long live command output keeps running tool visible with stable footer" {
     }
 
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try expectGridContains(&h, "Thinking");
@@ -4209,8 +4107,6 @@ test "resize keeps transcript-owned active command above output and thinking" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     const prompt = try h.alloc.dupe(u8, "resize the active tool");
@@ -4239,7 +4135,7 @@ test "resize keeps transcript-owned active command above output and thinking" {
     setToolActivity(&ctx, status_id, "Resize activity active");
     ctx.activity.tool_slot.kind = .command;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try expectGridOccurrenceCount(&h, "Thinking", 1);
@@ -4253,7 +4149,7 @@ test "resize keeps transcript-owned active command above output and thinking" {
 
     try h.driveResize(80, 40, 4, true);
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     const resized_status_row = try findRowContaining(&h, "Resize activity active");
@@ -4272,20 +4168,18 @@ test "resize preserves normalized gaps across mixed block types" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 8);
     _ = try appendCompletedToolStatus(&h, "tool done");
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, "assistant response with enough words to wrap when the terminal gets narrow");
     _ = try h.shell.appendRawTranscriptEntryClassified(h.alloc, "system notice\n", .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try h.driveResize(50, 24, 4, true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const tool = try findRowContaining(&h, "tool done");
@@ -4303,8 +4197,6 @@ test "bottom assistant line ending mid-row keeps one blank row before footer" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     var body: std.ArrayList(u8) = .empty;
@@ -4318,7 +4210,7 @@ test "bottom assistant line ending mid-row keeps one blank row before footer" {
     try body.appendSlice(h.alloc, "final assistant tail");
     _ = try h.shell.streamAssistantChunk(h.alloc, &h.metrics, body.items);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const final_row = try findRowContaining(&h, "final assistant tail");
@@ -4332,8 +4224,6 @@ test "welcome logo stays pinned while middle transcript rows overflow" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewportWithReservedRows(&h.metrics, 6, ui_render.welcome_message_reserved_rows);
     const welcome = try ui_render.welcomeMessage(h.alloc);
@@ -4350,7 +4240,7 @@ test "welcome logo stays pinned while middle transcript rows overflow" {
     }
     try h.shell.writeTranscriptClassified(h.alloc, &h.metrics, body.items, true, .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Run /help for commands");
@@ -4395,8 +4285,6 @@ test "welcome pinning does not hide submitted user prompt" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewportWithReservedRows(&h.metrics, 10, ui_render.welcome_message_reserved_rows);
     const welcome = try ui_render.welcomeMessage(h.alloc);
@@ -4416,7 +4304,7 @@ test "welcome pinning does not hide submitted user prompt" {
     }
     try h.shell.writeTranscriptClassified(h.alloc, &h.metrics, body.items, true, .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(!h.shell.last_visible_transcript_split_active);
@@ -4431,8 +4319,6 @@ test "render engine preserves transcript footer activity behavior" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewportWithReservedRows(&h.metrics, 6, ui_render.welcome_message_reserved_rows);
     const welcome = try ui_render.welcomeMessage(alloc);
@@ -4443,7 +4329,7 @@ test "render engine preserves transcript footer activity behavior" {
     _ = try h.shell.streamAssistantChunk(alloc, &h.metrics, "The renderer should preserve exactly one paragraph gap after tools.");
     _ = try appendCompletedToolStatus(&h, "Ran subagent: Verify render behavior");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const welcome_row = try findRowContaining(&h, "Run /help");
@@ -4469,7 +4355,7 @@ test "render engine preserves transcript footer activity behavior" {
     else
         0;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     const thinking_row = try findRowContaining(&h, "Thinking");
     const thinking_footer_row = try findFirstDividerRowAfter(&h, thinking_row);
@@ -4479,7 +4365,7 @@ test "render engine preserves transcript footer activity behavior" {
 
     ctx.stream.active = false;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try expectGridNotContains(&h, "Thinking");
     const restored_footer_row = try findFirstDividerRowAfter(&h, subagent_row);
@@ -4505,7 +4391,7 @@ test "render engine preserves transcript footer activity behavior" {
 
     const status_id = try appendCompletedToolStatus(&h, "Writing render-engine-plan");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const status_only_row = try findRowContaining(&h, "Writing render-engine-plan");
@@ -4533,7 +4419,7 @@ test "render engine preserves transcript footer activity behavior" {
         true,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const subagent_done_row = try findRowContaining(&h, "subagent done");
@@ -4549,7 +4435,7 @@ test "render engine preserves transcript footer activity behavior" {
     ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, status_id, "Overlay writing render-engine-plan");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try std.testing.expect(!h.shell.shimmer_active);
     try expectGridNotContains(&h, "Overlay writing render-engine-plan");
@@ -4559,7 +4445,7 @@ test "render engine preserves transcript footer activity behavior" {
     ctx.steering_waits_for_boundary = true;
     setToolActivity(&ctx, status_id, "Overlay hidden by banner");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try expectGridNotContains(&h, "Overlay hidden by banner");
     try expectGridNotContains(&h, "Overlay writing render-engine-plan");
@@ -4575,7 +4461,7 @@ test "render engine preserves transcript footer activity behavior" {
     try h.renderTranscriptFrame();
     h.frame_redraw = true;
     ctx = defaultFooterContext(&input);
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try std.testing.expect(h.shell.cursor_row >= h.shell.viewport_top_row);
@@ -4591,8 +4477,6 @@ test "runtime decomposition preserves command output state and replaceable paint
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 4);
     try h.shell.writeTranscriptClassified(h.alloc, &h.metrics, "header\n", true, .subagent_status);
@@ -4602,7 +4486,7 @@ test "runtime decomposition preserves command output state and replaceable paint
     const status_id = try h.shell.appendReplaceableTranscriptLineClassified(h.alloc, &h.metrics, "Running tests\n", .subagent_status);
     try std.testing.expect(try h.shell.replaceTrailingTranscriptLine(h.alloc, &h.metrics, "Tests passed\n"));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Tests passed");
@@ -4614,7 +4498,7 @@ test "runtime decomposition preserves command output state and replaceable paint
 
     try std.testing.expect(try h.shell.setTranscriptPresentationDepth(h.alloc, .full));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Tests passed");
@@ -4625,7 +4509,7 @@ test "runtime decomposition preserves command output state and replaceable paint
     try h.driveResize(72, 24, 4, false);
     try h.driveResize(96, 36, 4, true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Tests passed");
@@ -4635,7 +4519,7 @@ test "runtime decomposition preserves command output state and replaceable paint
 
     try std.testing.expect(try h.shell.setTranscriptPresentationDepth(h.alloc, .inline_mode));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Tests passed");
@@ -4656,8 +4540,6 @@ fn checkNextPromptAdmissionPreservesCommittedHistory(resize_before_cancel: bool)
     defer h.deinit();
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(alloc);
 
     const response =
         "SCROLLBACK_LINE_01\nSCROLLBACK_LINE_02\nSCROLLBACK_LINE_03\n" ++
@@ -4674,28 +4556,28 @@ fn checkNextPromptAdmissionPreservesCommittedHistory(resize_before_cancel: bool)
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.streamAssistantChunk(alloc, &h.metrics, response);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try input.edit_state.input.appendSlice(alloc, draft);
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(try h.shell.setTranscriptPresentationDepth(alloc, .full));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expect(try h.shell.setTranscriptPresentationDepth(alloc, .inline_mode));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     if (resize_before_cancel) {
         try h.driveResize(68, 18, 4, true);
         h.frame_redraw = true;
-        try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+        try renderTestFooter(&h, &input, &h.frame_redraw);
         try h.flush();
     }
 
@@ -4729,7 +4611,7 @@ fn checkNextPromptAdmissionPreservesCommittedHistory(resize_before_cancel: bool)
         return error.TestExpectedStableTranscript;
     }
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(h.last_frame.transcript_history_floor_respected);
@@ -4760,8 +4642,6 @@ test "long context notice survives full transcript growth and later compact resi
     defer h.deinit();
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     const notice_body = text_utils.repeat("x", 377) ++ "\n";
@@ -4800,14 +4680,14 @@ test "long context notice survives full transcript growth and later compact resi
         .subagent_status,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "compact marker");
     try expectGridNotContains(&h, "xxxxxxxx");
 
     try std.testing.expect(try h.shell.setTranscriptPresentationDepth(alloc, .full));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "xxxxxxxx");
 
@@ -4822,7 +4702,7 @@ test "long context notice survives full transcript growth and later compact resi
     var ctx = defaultFooterContext(&input);
     ctx.stream.active = true;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
     try expectGridContains(&h, "Thinking");
 
@@ -4836,7 +4716,7 @@ test "long context notice survives full transcript growth and later compact resi
     );
     _ = try h.shell.streamAssistantChunk(alloc, &h.metrics, "second response\n");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "second response");
     try expectGridNotContains(&h, "xxxxxxxx");
@@ -4854,8 +4734,6 @@ test "folded command output survives canonical resize repaint" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(alloc);
     const styles = commandOutputStyles();
 
     try h.shell.initViewport(&h.metrics, 1);
@@ -4909,7 +4787,7 @@ test "folded command output survives canonical resize repaint" {
         true,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try h.vt.resize(54, 20);
@@ -4921,7 +4799,7 @@ test "folded command output survives canonical resize repaint" {
     );
     h.shell.resize_history_row_delta = 4;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     h.shell.resize_history_row_delta = null;
     try std.testing.expectEqual(@as(u16, 1), h.shell.viewport_top_row);
@@ -4934,7 +4812,7 @@ test "folded command output survives canonical resize repaint" {
         "compatible-live-output\n",
         true,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try h.vt.resize(96, 30);
@@ -4946,7 +4824,7 @@ test "folded command output survives canonical resize repaint" {
     );
     h.shell.resize_history_row_delta = 0;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(@as(u16, 1), h.shell.viewport_top_row);
     try std.testing.expect(!h.shell.terminal_reset_pending);
@@ -4971,7 +4849,7 @@ test "folded command output survives canonical resize repaint" {
         "post-restore-output\n",
         true,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expect(
         h.last_frame.document_append_bytes > 0 or
@@ -5013,8 +4891,6 @@ test "entry-bound shimmer resolves inside pinned welcome tail selection" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewportWithReservedRows(&h.metrics, 6, ui_render.welcome_message_reserved_rows);
     const welcome = try ui_render.welcomeMessage(h.alloc);
@@ -5032,7 +4908,7 @@ test "entry-bound shimmer resolves inside pinned welcome tail selection" {
     try h.shell.writeTranscriptClassified(h.alloc, &h.metrics, body.items, true, .subagent_status);
     const status_id = try appendCompletedToolStatus(&h, "tail status line");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const status_row = try findRowContaining(&h, "tail status line");
@@ -5041,7 +4917,7 @@ test "entry-bound shimmer resolves inside pinned welcome tail selection" {
     var ctx = defaultFooterContext(&input);
     setToolActivity(&ctx, status_id, "Reading pinned tail");
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, ctx);
     try h.flush();
 
     try std.testing.expectEqual(status_row, try findRowContaining(&h, "tail status line"));
@@ -5054,8 +4930,6 @@ test "long transcript overflow does not start or end on orphan gap rows" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(h.alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     var i: usize = 0;
@@ -5069,7 +4943,7 @@ test "long transcript overflow does not start or end on orphan gap rows" {
         });
     }
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const footer_row = try findFirstDividerRowAfter(&h, 1);
@@ -5249,17 +5123,15 @@ test "clean footer frame skips repaint when nothing is dirty" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(h.alloc);
 
     var frame_redraw = true;
     try h.shell.initViewport(&h.metrics, 15);
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
 
     const bytes_after_first = try h.file.length(io_mod.getIo());
     const updates_after_first = h.metrics.footer_line_updates;
 
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
 
     try std.testing.expectEqual(bytes_after_first, try h.file.length(io_mod.getIo()));
     try std.testing.expectEqual(updates_after_first, h.metrics.footer_line_updates);
@@ -5280,14 +5152,12 @@ test "clean footer frame does not spam trace on idle ticks" {
 
     var input = InputRuntime{};
     defer input.deinit(h.alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(h.alloc);
 
     var frame_redraw = true;
     try h.shell.initViewport(&h.metrics, 15);
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
-    try renderTestFooter(&h, &input, &approval, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
+    try renderTestFooter(&h, &input, &frame_redraw);
 
     const zio = io_mod.getIo();
     var trace_file = try std.Io.Dir.openFileAbsolute(zio, trace_path, .{});
@@ -5577,11 +5447,9 @@ test "empty pre-paint defers scrolling until first content frame" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
     const before_frame = try h.file.length(io_mod.getIo());
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const emitted = try readEmittedSince(&h, before_frame);
@@ -5600,8 +5468,6 @@ test "slash picker dismissal releases reserved picker rows" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(
@@ -5612,14 +5478,14 @@ test "slash picker dismissal releases reserved picker rows" {
         true,
     );
 
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const idle_footer_top = h.shell.committed_frame_layout.footer_area.top;
 
     try input.edit_state.input.appendSlice(alloc, "/");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(h.last_frame.planned_scroll_rows > 0);
@@ -5642,7 +5508,7 @@ test "slash picker dismissal releases reserved picker rows" {
         .clear,
     ));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
@@ -5671,15 +5537,13 @@ test "slash picker dismissal releases reserved picker rows" {
     );
     var tall_input = InputRuntime{};
     defer tall_input.deinit(alloc);
-    var tall_approval = approval_prompt.ApprovalPrompt{};
-    defer tall_approval.deinit(alloc);
 
-    try renderTestFooter(&tall, &tall_input, &tall_approval, &tall.frame_redraw);
+    try renderTestFooter(&tall, &tall_input, &tall.frame_redraw);
     try tall.flush();
     try tall_input.edit_state.input.appendSlice(alloc, "/");
     tall_input.edit_state.cursor = tall_input.edit_state.input.items.len;
     tall.frame_redraw = true;
-    try renderTestFooter(&tall, &tall_input, &tall_approval, &tall.frame_redraw);
+    try renderTestFooter(&tall, &tall_input, &tall.frame_redraw);
     try tall.flush();
     try std.testing.expectEqual(@as(u16, 0), tall.last_frame.committed_scroll_rows);
     try std.testing.expect(tall_input.deletionState(null).delete(
@@ -5688,7 +5552,7 @@ test "slash picker dismissal releases reserved picker rows" {
         .clear,
     ));
     tall.frame_redraw = true;
-    try renderTestFooter(&tall, &tall_input, &tall_approval, &tall.frame_redraw);
+    try renderTestFooter(&tall, &tall_input, &tall.frame_redraw);
     try tall.flush();
     try std.testing.expectEqual(@as(u16, 0), tall.last_frame.committed_scroll_rows);
     try expectRowPrefix(&tall, 15, "line 15");
@@ -5702,8 +5566,6 @@ test "slash picker dismissal resolves transcript extent before layout convergenc
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     var transcript: std.ArrayList(u8) = .empty;
     defer transcript.deinit(alloc);
@@ -5725,20 +5587,20 @@ test "slash picker dismissal resolves transcript extent before layout convergenc
     });
     _ = try h.shell.streamAssistantChunk(alloc, &h.metrics, transcript.items);
     h.shell.notebook.transcript_release = h.shell.notebook.transcript_release.with_assistant_tail_writable(false);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(@as(u16, 71), h.shell.last_visible_transcript_last_row);
 
     try input.textReplacementState().replace(alloc, "/");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(@as(u16, 62), h.shell.last_visible_transcript_last_row);
     try std.testing.expectEqual(@as(u16, 64), try findRowContaining(&h, "┃ /"));
 
     input.picker.dismissInlinePicker(.slash);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.unplanned_scroll_rows);
@@ -5757,7 +5619,7 @@ test "slash picker dismissal resolves transcript extent before layout convergenc
 
     try input.insertionState().insertByte(alloc, 'x', .clear);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 62), h.shell.last_visible_transcript_last_row);
@@ -5781,8 +5643,6 @@ test "slash picker dismissal after resize restores the short transcript boundary
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(
@@ -5794,25 +5654,25 @@ test "slash picker dismissal after resize restores the short transcript boundary
             "is recorded\n",
         true,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try h.driveResize(60, 12, 4, true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const resized_footer_top = h.shell.committed_frame_layout.footer_area.top;
     const resized_transcript_last_row = h.shell.last_visible_transcript_last_row;
 
     try input.textReplacementState().replace(alloc, "/mod");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expect(h.shell.extra_input_rows > 0);
 
     input.picker.dismissInlinePicker(.slash);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
@@ -5834,8 +5694,6 @@ test "footer reservation release and cleanup invalidation keep the held transcri
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(
@@ -5844,12 +5702,12 @@ test "footer reservation release and cleanup invalidation keep the held transcri
         "line 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\n",
         true,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try input.textReplacementState().replace(alloc, "/");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try h.shell.writeNotice(
@@ -5863,12 +5721,12 @@ test "footer reservation release and cleanup invalidation keep the held transcri
         true,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     input.picker.dismissInlinePicker(.slash);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     h.shell.render_requests.requestInvalidation(.{
         .reason = .external_clear,
@@ -5876,13 +5734,13 @@ test "footer reservation release and cleanup invalidation keep the held transcri
         .bottom = h.shell.layout.rows,
     });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const released_footer_top = h.shell.committed_frame_layout.footer_area.top;
 
     try input.insertionState().insertByte(alloc, 'x', .clear);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(h.shell.committed_frame_layout.footer_area.top, released_footer_top);
@@ -5895,8 +5753,6 @@ test "compact picker dismissal preserves committed history floor" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(
@@ -5906,12 +5762,12 @@ test "compact picker dismissal preserves committed history floor" {
             "startup 05\nstartup 06\nstartup 07\n",
         true,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try input.textReplacementState().replace(alloc, "/status");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const picker_anchor = h.shell.stableTranscriptProjectionForFlow(
         h.shell.notebook.transcript.items,
@@ -5940,7 +5796,7 @@ test "compact picker dismissal preserves committed history floor" {
     );
     input.inputResetState().clearCurrent(alloc);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(h.last_frame.planned_scroll_rows > 0);
@@ -5969,8 +5825,6 @@ test "short notice after picker selection keeps footer compact" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     var transcript: std.ArrayList(u8) = .empty;
     defer transcript.deinit(alloc);
@@ -5982,13 +5836,13 @@ test "short notice after picker selection keeps footer compact" {
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(alloc, &h.metrics, transcript.items, true);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const idle_footer_top = h.shell.committed_frame_layout.footer_area.top;
 
     try input.textReplacementState().replace(alloc, "/");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expect(h.shell.committed_frame_layout.footer_area.top < idle_footer_top);
 
@@ -6005,7 +5859,7 @@ test "short notice after picker selection keeps footer compact" {
     );
     input.inputResetState().clearCurrent(alloc);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
@@ -6025,8 +5879,6 @@ test "long transcript picker filtering keeps footer anchored and close releases 
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(
@@ -6039,7 +5891,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
         true,
     );
 
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const idle_footer_top = h.shell.committed_frame_layout.footer_area.top;
     try std.testing.expectEqual(h.shell.layout.rows, h.shell.committed_frame_layout.footer_area.bottom);
@@ -6047,7 +5899,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
     try input.edit_state.input.appendSlice(alloc, "/");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const open_footer_top = h.shell.committed_frame_layout.footer_area.top;
     try std.testing.expect(open_footer_top < idle_footer_top);
@@ -6056,7 +5908,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
     try input.edit_state.input.appendSlice(alloc, "/fe");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(open_footer_top, h.shell.committed_frame_layout.footer_area.top);
 
@@ -6068,7 +5920,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
         true,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(h.shell.committed_frame_layout.footer_area.top < idle_footer_top);
@@ -6090,7 +5942,7 @@ test "long transcript picker filtering keeps footer anchored and close releases 
         true,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "Starting Vercel sign-in");
 }
@@ -6102,8 +5954,6 @@ test "picker growth advances history while shrink and dismissal do not" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     var transcript: std.ArrayList(u8) = .empty;
     defer transcript.deinit(alloc);
@@ -6115,13 +5965,13 @@ test "picker growth advances history while shrink and dismissal do not" {
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(alloc, &h.metrics, transcript.items, true);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const idle_footer_top = h.shell.committed_frame_layout.footer_area.top;
 
     try input.textReplacementState().replace(alloc, "/");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const slash_footer_top = h.shell.committed_frame_layout.footer_area.top;
     try std.testing.expect(slash_footer_top < idle_footer_top);
@@ -6144,7 +5994,7 @@ test "picker growth advances history while shrink and dismissal do not" {
     model_ctx.model_completions_failed = true;
     model_ctx.model_completion_anchor = "/model ".len;
     h.frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &h.frame_redraw, model_ctx);
+    try renderTestFooterWithContext(&h, &h.frame_redraw, model_ctx);
     try h.flush();
 
     try std.testing.expectEqual(
@@ -6155,7 +6005,7 @@ test "picker growth advances history while shrink and dismissal do not" {
 
     input.picker.dismissInlinePicker(.model);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
@@ -6183,11 +6033,8 @@ test "slash main page renders header categories selection range and contextual c
     try input.edit_state.input.appendSlice(alloc, "/");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
     try h.shell.initViewport(&h.metrics, 15);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Commands 36 · type to filter");
@@ -6198,7 +6045,7 @@ test "slash main page renders header categories selection range and contextual c
 
     input.picker.slash_completion_index = 6;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "2–7");
 
@@ -6206,7 +6053,7 @@ test "slash main page renders header categories selection range and contextual c
     try input.edit_state.input.appendSlice(alloc, "/statusline ");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "context");
@@ -6225,11 +6072,8 @@ test "slash main page drops categories and ellipsizes descriptions when narrow" 
     try input.edit_state.input.appendSlice(alloc, "/mo");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
     try h.shell.initViewport(&h.metrics, 12);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try expectGridContains(&h, "Commands 1");
@@ -6248,15 +6092,12 @@ test "footer renders slash completions while stream is active" {
     try input.edit_state.input.appendSlice(alloc, "/mo");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
     var frame_redraw = true;
     var ctx = defaultFooterContext(&input);
     ctx.stream = .{ .active = true, .command_count = 1, .last_activity_kind = .command };
 
     try h.shell.initViewport(&h.metrics, 15);
-    try renderTestFooterWithContext(&h, &approval, &frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &frame_redraw, ctx);
     try h.flush();
 
     try expectGridContains(&h, "/mo");
@@ -6273,9 +6114,6 @@ test "footer renders model picker while stream is active" {
     try input.edit_state.input.appendSlice(alloc, "/model g");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
     var frame_redraw = true;
     var ctx = defaultFooterContext(&input);
     ctx.stream = .{ .active = true, .command_count = 1, .last_activity_kind = .command };
@@ -6284,7 +6122,7 @@ test "footer renders model picker while stream is active" {
     ctx.model_completion_anchor = "/model ".len;
 
     try h.shell.initViewport(&h.metrics, 15);
-    try renderTestFooterWithContext(&h, &approval, &frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &frame_redraw, ctx);
     try h.flush();
 
     try expectGridContains(&h, "/model g");
@@ -6308,9 +6146,6 @@ test "footer suppresses slash skill rows for streaming model-shaped input" {
     try input.edit_state.input.appendSlice(alloc, "/model ");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
     var frame_redraw = true;
     var ctx = defaultFooterContext(&input);
     ctx.stream = .{ .active = true, .command_count = 1, .last_activity_kind = .command };
@@ -6318,7 +6153,7 @@ test "footer suppresses slash skill rows for streaming model-shaped input" {
     ctx.skills_menu = .{ .items = &skills };
 
     try h.shell.initViewport(&h.metrics, 15);
-    try renderTestFooterWithContext(&h, &approval, &frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &frame_redraw, ctx);
     try h.flush();
 
     try expectGridContains(&h, "/model");
@@ -6335,9 +6170,6 @@ test "footer renders file picker while stream is active" {
     try input.edit_state.input.appendSlice(alloc, "@sr");
     input.edit_state.cursor = input.edit_state.input.items.len;
 
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
-
     var frame_redraw = true;
     var ctx = defaultFooterContext(&input);
     ctx.stream = .{ .active = true, .command_count = 1, .last_activity_kind = .command };
@@ -6346,7 +6178,7 @@ test "footer renders file picker while stream is active" {
     ctx.file_completion_anchor = 0;
 
     try h.shell.initViewport(&h.metrics, 15);
-    try renderTestFooterWithContext(&h, &approval, &frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &frame_redraw, ctx);
     try h.flush();
 
     try expectGridContains(&h, "@sr");
@@ -6362,9 +6194,6 @@ test "typed file picker survives one hundred tiny and wide resize oscillations w
     defer input.deinit(alloc);
     try input.edit_state.input.appendSlice(alloc, "@tail");
     input.edit_state.cursor = input.edit_state.input.items.len;
-
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     const file_index = @import("../core/workspace/file_index.zig");
     const combining_path = "docs/Cafe\u{0301}-tail.txt";
@@ -6397,7 +6226,7 @@ test "typed file picker survives one hundred tiny and wide resize oscillations w
         };
         try h.driveResize(dims.cols, dims.rows, 4, true);
         frame_redraw = true;
-        try renderTestFooterWithContext(&h, &approval, &frame_redraw, ctx);
+        try renderTestFooterWithContext(&h, &frame_redraw, ctx);
         try h.flush();
         try expectGridContains(&h, "@tail");
         try expectGridContains(&h, "tail");
@@ -6405,7 +6234,7 @@ test "typed file picker survives one hundred tiny and wide resize oscillations w
 
     try h.driveResize(160, 60, 4, true);
     frame_redraw = true;
-    try renderTestFooterWithContext(&h, &approval, &frame_redraw, ctx);
+    try renderTestFooterWithContext(&h, &frame_redraw, ctx);
     try h.flush();
     try expectGridContains(&h, "deep/尾-tail-dir/");
     try std.testing.expectEqual(@as(usize, 3), ctx.file_completion_index);
@@ -6435,15 +6264,13 @@ test "footer reflow rebases a same-height transcript rewrite without history scr
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.appendRawTranscriptEntry(
         alloc,
         approval_scrollback_transcript,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     var source = try h.shell.prepareTranscriptSource(alloc, null);
@@ -6475,15 +6302,13 @@ test "footer reflow replays an unchanged displaced prefix across a later rewrite
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.appendRawTranscriptEntry(
         alloc,
         approval_scrollback_transcript,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     var source = try h.shell.prepareTranscriptSource(alloc, null);
@@ -6543,8 +6368,6 @@ test "slash picker release keeps concurrent transcript progress single-painted" 
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     _ = try h.shell.streamAssistantChunk(
@@ -6552,14 +6375,14 @@ test "slash picker release keeps concurrent transcript progress single-painted" 
         &h.metrics,
         approval_scrollback_transcript,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const idle_footer_top = h.shell.committed_frame_layout.footer_area.top;
 
     try input.edit_state.input.appendSlice(alloc, "/");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expect(h.shell.committed_frame_layout.footer_area.top < idle_footer_top);
     const picker_anchor = h.shell.stableTranscriptProjectionForFlow(
@@ -6575,7 +6398,7 @@ test "slash picker release keeps concurrent transcript progress single-painted" 
     );
     input.inputResetState().clearCurrent(alloc);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
@@ -6604,18 +6427,16 @@ test "slash picker release does not scroll transcript growth that still fits" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscriptBytes(alloc, &h.metrics, "FIT_RELEASE_BASE\n", true);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try input.edit_state.input.appendSlice(alloc, "/");
     input.edit_state.cursor = input.edit_state.input.items.len;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const append_one = "FIT_RELEASE_APPEND_01";
@@ -6628,7 +6449,7 @@ test "slash picker release does not scroll transcript growth that still fits" {
     );
     input.inputResetState().clearCurrent(alloc);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
@@ -6700,15 +6521,13 @@ test "large transcript preserves direct append across shrink grow and footer set
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
     const fixture = try buildLargeSkillListFixture(alloc, 72);
     defer alloc.free(fixture);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(alloc, &h.metrics, fixture, true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(
         transcript_runtime.TranscriptCommitDiagnosticState.stable,
@@ -6724,7 +6543,7 @@ test "large transcript preserves direct append across shrink grow and footer set
     );
     h.shell.resize_history_row_delta = 6;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(@as(u16, 0), h.last_frame.planned_scroll_rows);
     try std.testing.expect(h.last_frame.committed_scroll_rows > 0);
@@ -6743,7 +6562,7 @@ test "large transcript preserves direct append across shrink grow and footer set
     );
     h.shell.resize_history_row_delta = 0;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     h.shell.resize_history_row_delta = null;
 
@@ -6752,7 +6571,7 @@ test "large transcript preserves direct append across shrink grow and footer set
     ) orelse return error.TestExpectedStableTranscript;
     const before_layout_id = h.shell.transcriptCommitDiagnostic().layout_id;
     h.shell.render_requests.request(.footer);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expectEqual(TestBodyDisposition.retain, h.last_frame.body_disposition);
@@ -6782,7 +6601,7 @@ test "large transcript preserves direct append across shrink grow and footer set
     try std.testing.expect(h.shell.transcriptCommitDiagnostic().layout_id >= before_layout_id);
 
     try h.shell.writeTranscript(alloc, &h.metrics, fixture, true);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try std.testing.expect(h.last_frame.document_append_bytes > 0);
@@ -6810,8 +6629,6 @@ test "rapid settled resizes retain the four-skill transcript" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
     const fixture = try buildLargeSkillListFixture(alloc, 4);
     defer alloc.free(fixture);
 
@@ -6826,7 +6643,7 @@ test "rapid settled resizes retain the four-skill transcript" {
     );
     try h.shell.writeTranscript(alloc, &h.metrics, fixture, true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     try h.vt.resize(70, 24);
@@ -6838,7 +6655,7 @@ test "rapid settled resizes retain the four-skill transcript" {
     );
     h.shell.resize_history_row_delta = 3;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(@as(u16, 1), h.shell.viewport_top_row);
     try std.testing.expect(!h.shell.terminal_reset_pending);
@@ -6852,14 +6669,14 @@ test "rapid settled resizes retain the four-skill transcript" {
     );
     h.shell.resize_history_row_delta = 0;
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expectEqual(@as(u16, 1), h.shell.viewport_top_row);
     try std.testing.expect(!h.shell.terminal_reset_pending);
 
     h.shell.resize_history_row_delta = null;
     try h.shell.writeTranscript(alloc, &h.metrics, fixture, true);
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     if (h.last_frame.document_append_bytes == 0) {
         return error.TestExpectedDirectDocumentAppend;
@@ -6952,13 +6769,11 @@ test "visual epoch reset reanchors at row one and preserves viewport reservation
     defer h.deinit();
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewportWithReservedRows(&h.metrics, 6, 7);
     try h.shell.writeTranscript(alloc, &h.metrics, "old visual epoch\n", true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const min_rows = h.shell.min_visible_viewport_rows;
     const before = try h.file.length(io_mod.getIo());
@@ -6966,7 +6781,7 @@ test "visual epoch reset reanchors at row one and preserves viewport reservation
     try h.shell.resetVisualEpoch(alloc, "welcome after clear\n");
     try h.shell.requestTerminalReset(&h.metrics);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const emitted = try readEmittedSince(&h, before);
@@ -7000,7 +6815,7 @@ test "visual epoch reset reanchors at row one and preserves viewport reservation
     try expectGridNotContains(&h, "old visual epoch");
     _ = try h.shell.appendRawTranscriptEntryClassified(alloc, "new visual epoch\n", .subagent_status);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "new visual epoch");
     try expectGridNotContains(&h, "old visual epoch");
@@ -7197,8 +7012,6 @@ test "large tabbed user turn keeps frame scroll plan aligned" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     const raw_prompt =
         "\tTAB_START_0001\tquoted=\"value 1\"\tansi_like=\\x1b[32mgreen\\x1b[0m\n" ++
@@ -7218,14 +7031,14 @@ test "large tabbed user turn keeps frame scroll plan aligned" {
     try h.shell.initViewport(&h.metrics, 12);
     try h.shell.writeTranscript(alloc, &h.metrics, "What would you like fx to do?\n", true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     const owned_prompt = try alloc.dupe(u8, std.mem.trim(u8, raw_prompt, " \t\r\n"));
     _ = try h.shell.appendUserTurnOwned(alloc, .{ .text = owned_prompt, .images = &.{} });
 
     h.frame_redraw = true;
-    renderTestFooter(&h, &input, &approval, &h.frame_redraw) catch |err| {
+    renderTestFooter(&h, &input, &h.frame_redraw) catch |err| {
         std.debug.print("large tabbed user turn frame failed: {s}\n", .{@errorName(err)});
         return err;
     };
@@ -7439,8 +7252,6 @@ pub fn testReconstructiveFullTranscriptReplay() !void {
     defer h.deinit();
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     var transcript: std.ArrayList(u8) = .empty;
@@ -7454,7 +7265,7 @@ pub fn testReconstructiveFullTranscriptReplay() !void {
     }
     try h.shell.writeTranscript(alloc, &h.metrics, transcript.items, true);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try std.testing.expect(h.shell.last_viewport_selection.?.start_line > 0);
 
@@ -7467,7 +7278,7 @@ pub fn testReconstructiveFullTranscriptReplay() !void {
         true,
     );
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     const emitted = try readEmittedSince(&h, before);
     defer alloc.free(emitted);
@@ -8076,8 +7887,6 @@ test "fresh session publishes the last visible transcript rows before clearing" 
     defer probe.deinit();
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(
@@ -8088,11 +7897,11 @@ test "fresh session publishes the last visible transcript rows before clearing" 
             "workspace=/tmp/fx\nhistory_turns=0\nagent_step_limit=0\n",
         true,
     );
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try capturePhysicalFrame(&h, &probe);
     try input.textReplacementState().replace(alloc, "/new");
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try capturePhysicalFrame(&h, &probe);
     try expectGridContains(&h, "agent_step_limit=0");
     try std.testing.expect(std.mem.find(u8, probe.history.items, "agent_step_limit=0") == null);
@@ -8107,7 +7916,7 @@ test "fresh session publishes the last visible transcript rows before clearing" 
     try h.shell.writeTranscript(alloc, &h.metrics, "new session header\n", true);
     try shell_runtime.requestRedraw(&h.shell, &h.metrics, .replay_viewport);
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try capturePhysicalFrame(&h, &probe);
     try expectGridContains(&h, "new session header");
     try expectGridOccurrenceCount(&h, "agent_step_limit=0", 0);
@@ -8465,9 +8274,9 @@ fn expectRetentionRows(self: *PhysicalHistoryProbe, h: *Harness, count: usize) !
         previous = position;
     }
 }
-fn paintRetentionFrame(h: *Harness, probe: *PhysicalHistoryProbe, input: *InputRuntime, approval: *approval_prompt.ApprovalPrompt) !void {
+fn paintRetentionFrame(h: *Harness, probe: *PhysicalHistoryProbe, input: *InputRuntime) !void {
     for (0..3) |_| {
-        try renderTestFooter(h, input, approval, &h.frame_redraw);
+        try renderTestFooter(h, input, &h.frame_redraw);
         try captureRetentionFrame(h, probe);
     }
 }
@@ -8484,18 +8293,16 @@ fn expectDroppedPrefixPreservesHistory(retention: bool) !void {
     defer probe.deinit();
     var input: InputRuntime = .{};
     defer input.deinit(alloc);
-    var approval: approval_prompt.ApprovalPrompt = .{};
-    defer approval.deinit(alloc);
     try h.shell.initViewport(&h.metrics, 1);
     h.frame_redraw = true;
-    try paintRetentionFrame(&h, &probe, &input, &approval);
+    try paintRetentionFrame(&h, &probe, &input);
     var old_id: ?u32 = null;
     for (0..120) |id| {
         const text = try retentionRow(alloc, id);
         defer alloc.free(text);
         const entry_id = try h.shell.streamAssistantChunk(alloc, &h.metrics, text);
         if (old_id) |expected| try std.testing.expectEqual(expected, entry_id) else old_id = entry_id;
-        if (id % 4 == 3 or id == 0) try paintRetentionFrame(&h, &probe, &input, &approval);
+        if (id % 4 == 3 or id == 0) try paintRetentionFrame(&h, &probe, &input);
         if (id == 0) try expectGridContains(&h, "ROW_0000");
     }
     _ = try h.shell.appendRawTranscriptEntry(alloc, "\n");
@@ -8503,9 +8310,9 @@ fn expectDroppedPrefixPreservesHistory(retention: bool) !void {
         const text = try retentionRow(alloc, id);
         defer alloc.free(text);
         _ = try h.shell.appendRawTranscriptEntry(alloc, text);
-        if (id % 4 == 3) try paintRetentionFrame(&h, &probe, &input, &approval);
+        if (id % 4 == 3) try paintRetentionFrame(&h, &probe, &input);
     }
-    try paintRetentionFrame(&h, &probe, &input, &approval);
+    try paintRetentionFrame(&h, &probe, &input);
     try expectRetentionRows(&probe, &h, 240);
     try std.testing.expect(std.mem.find(u8, probe.history.items, "ROW_0000") != null);
     const published = try alloc.dupe(u8, probe.history.items);
@@ -8523,16 +8330,16 @@ fn expectDroppedPrefixPreservesHistory(retention: bool) !void {
         try std.testing.expectEqual(@as(u32, 167), rebased.visual_offset);
     }
     try std.testing.expectEqual(!retention, h.shell.lookupAssistantSegments(old_id.?) != null);
-    try paintRetentionFrame(&h, &probe, &input, &approval);
+    try paintRetentionFrame(&h, &probe, &input);
     try expectRetentionRows(&probe, &h, 241);
     try expectGridContains(&h, "ROW_0240");
     for (241..331) |id| {
         const text = try retentionRow(alloc, id);
         defer alloc.free(text);
         _ = try h.shell.appendRawTranscriptEntry(alloc, text);
-        if (id % 4 == 2) try paintRetentionFrame(&h, &probe, &input, &approval);
+        if (id % 4 == 2) try paintRetentionFrame(&h, &probe, &input);
     }
-    try paintRetentionFrame(&h, &probe, &input, &approval);
+    try paintRetentionFrame(&h, &probe, &input);
     try expectRetentionRows(&probe, &h, 331);
     try std.testing.expect(std.mem.startsWith(u8, probe.history.items, published));
     try std.testing.expectEqual(@as(u16, 73), h.vt.cursor_row);
@@ -8768,8 +8575,6 @@ test "command tool rows reclip to live width across lifecycle states" {
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
     try h.shell.initViewport(&h.metrics, 1);
 
     // A 152-byte command: past the 120-byte compact activity bound, so its
@@ -8797,7 +8602,7 @@ test "command tool rows reclip to live width across lifecycle states" {
         .text = "● Running " ++ frozen_command,
     } });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     // The active row reclips to the live width and keeps its own label.
@@ -8810,7 +8615,7 @@ test "command tool rows reclip to live width across lifecycle states" {
         .outcome = .{ .kind = .completed, .summary = "Ran " ++ frozen_command },
     } });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "Ran " ++ command);
     try expectGridNotContains(&h, frozen_command);
@@ -8831,7 +8636,7 @@ test "command tool rows reclip to live width across lifecycle states" {
         .outcome = .{ .kind = .completed, .summary = "Exited 1 " ++ frozen_command },
     } });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "Exited 1 " ++ command);
     try expectGridNotContains(&h, frozen_command);
@@ -8852,8 +8657,6 @@ test "full transcript shows terminal session launch commands in full across widt
 
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
     try h.shell.initViewport(&h.metrics, 1);
 
     // `interact` has no command argument: the session's launch command is
@@ -8876,7 +8679,7 @@ test "full transcript shows terminal session launch commands in full across widt
         .outcome = .{ .kind = .completed, .summary = "Observed " ++ frozen },
     } });
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
 
     // The main view still trails a row that does not fit.
@@ -8886,7 +8689,7 @@ test "full transcript shows terminal session launch commands in full across widt
     // Ctrl+O shows the whole launch command at every width.
     try std.testing.expect(try h.shell.setTranscriptPresentationDepth(alloc, .full));
     h.frame_redraw = true;
-    try renderTestFooter(&h, &input, &approval, &h.frame_redraw);
+    try renderTestFooter(&h, &input, &h.frame_redraw);
     try h.flush();
     try expectGridContains(&h, "Observed cd . && python3");
     try expectGridContains(&h, "LAUNCH_COMMAND_TAIL");
@@ -9065,9 +8868,9 @@ test "the kept presentation state follows a window drop and a rewrite of earlier
     try std.testing.expect(kept >= 20);
 }
 
-fn paintSlotTestFrame(h: *Harness, input: *InputRuntime, approval: *approval_prompt.ApprovalPrompt) !void {
+fn paintSlotTestFrame(h: *Harness, input: *InputRuntime) !void {
     h.frame_redraw = true;
-    try renderTestFooter(h, input, approval, &h.frame_redraw);
+    try renderTestFooter(h, input, &h.frame_redraw);
     try h.flush();
 }
 
@@ -9077,12 +8880,10 @@ test "a hidden transcript slot takes an agent's writes without touching the atta
     defer h.deinit();
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(alloc, &h.metrics, "main first\n", true);
-    try paintSlotTestFrame(&h, &input, &approval);
+    try paintSlotTestFrame(&h, &input);
     try expectGridContains(&h, "main first");
 
     // A hidden agent's event is handled with its slot swapped in, and the
@@ -9094,7 +8895,7 @@ test "a hidden transcript slot takes an agent's writes without touching the atta
     h.shell.swapSlot(&hidden);
 
     try h.shell.writeTranscript(alloc, &h.metrics, "main second\n", true);
-    try paintSlotTestFrame(&h, &input, &approval);
+    try paintSlotTestFrame(&h, &input);
     try expectGridContains(&h, "main first");
     try expectGridContains(&h, "main second");
     try expectGridNotContains(&h, "child first");
@@ -9109,12 +8910,10 @@ test "attaching a transcript slot and resetting the terminal shows only that tra
     defer h.deinit();
     var input = InputRuntime{};
     defer input.deinit(alloc);
-    var approval = approval_prompt.ApprovalPrompt{};
-    defer approval.deinit(alloc);
 
     try h.shell.initViewport(&h.metrics, 1);
     try h.shell.writeTranscript(alloc, &h.metrics, "main first\nmain second\n", true);
-    try paintSlotTestFrame(&h, &input, &approval);
+    try paintSlotTestFrame(&h, &input);
 
     var hidden: transcript_runtime.TranscriptSlot = .{};
     defer TranscriptRuntime.deinitSlot(&hidden, alloc);
@@ -9125,19 +8924,19 @@ test "attaching a transcript slot and resetting the terminal shows only that tra
     // Switch to the child: attach its slot and reprint.
     h.shell.swapSlot(&hidden);
     try h.shell.requestTerminalReset(&h.metrics);
-    try paintSlotTestFrame(&h, &input, &approval);
+    try paintSlotTestFrame(&h, &input);
     try expectGridContains(&h, "child first");
     try expectGridNotContains(&h, "main first");
 
     // The child streams more while it is on screen.
     try h.shell.writeTranscript(alloc, &h.metrics, "child second\n", true);
-    try paintSlotTestFrame(&h, &input, &approval);
+    try paintSlotTestFrame(&h, &input);
     try expectGridContains(&h, "child second");
 
     // Switch back to main: its transcript returns exactly as it was.
     h.shell.swapSlot(&hidden);
     try h.shell.requestTerminalReset(&h.metrics);
-    try paintSlotTestFrame(&h, &input, &approval);
+    try paintSlotTestFrame(&h, &input);
     try expectGridContains(&h, "main first");
     try expectGridContains(&h, "main second");
     try expectGridNotContains(&h, "child");

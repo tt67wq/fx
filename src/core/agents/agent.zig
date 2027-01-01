@@ -7,7 +7,6 @@ const managed_execution = @import("../execution/managed_execution.zig");
 const change_tracker = @import("../workspace/change_tracker.zig");
 const context_contract = @import("../workspace/context_contract.zig");
 const diff = @import("../output/diff.zig");
-const approval_prompt = @import("../permissions/approval_prompt.zig");
 const question_prompt = @import("../agent/question_prompt.zig");
 const submission_state = @import("../app/submission_state.zig");
 const session_runtime = @import("../session/session.zig");
@@ -33,7 +32,6 @@ pub const Agent = struct {
     worker_thread: ?std.Thread = null,
     worker: worker_runtime.WorkerRuntime = .{},
     stream: types.StreamState = .{},
-    approval_prompt: approval_prompt.ApprovalPrompt = .{},
     question_prompt: question_prompt.QuestionPrompt = .{},
     /// This agent's own permission mode, always set: at startup or launch,
     /// then from its screen. Written under the app's permission authority

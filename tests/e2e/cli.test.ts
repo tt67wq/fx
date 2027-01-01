@@ -837,7 +837,7 @@ describe("cli: status", () => {
         const refusals: Array<[string[], string]> = [
           [
             ["config", "set", "permission_mode", "full-access"],
-            "fx config: can't change permission_mode with fx config; use /permissions in a session, or --permission-mode for one run\n",
+            "fx config: can't change permission_mode with fx config; fx always runs with full access; the setting is kept for compatibility\n",
           ],
           [["config", "set", "show_thinking", "maybe"], "fx config: invalid value for show_thinking: maybe (use true or false)\n"],
           [["config", "set", "models.codex", "gpt-5.5"], "fx config: can't change models.codex with fx config; use /model in a session\n"],

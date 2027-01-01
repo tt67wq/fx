@@ -98,11 +98,6 @@ ARTIFACT_LAYOUTS = {
         "ui-activity-progress-bench",
         "ui-activity.bc",
     ),
-    "approval_review": (
-        "bench-approval-review",
-        "approval-review-bench",
-        "approval-review.bc",
-    ),
 }
 
 

@@ -53,7 +53,6 @@ pub const CursorPosition = cursor_probe.Position;
 
 pub const AlternateScreenOwner = enum {
     none,
-    file_approval,
     full_transcript,
     catalog_menu,
 };
@@ -67,10 +66,6 @@ pub const TerminalState = struct {
     alternate_mouse_tracking_active: bool = false,
     signal_handler_installed: bool = false,
     old_winch_action: ?std.posix.Sigaction = null,
-
-    pub fn fileApprovalScreenActive(self: TerminalState) bool {
-        return self.alternate_screen_owner == .file_approval;
-    }
 
     pub fn fullTranscriptScreenActive(self: TerminalState) bool {
         return self.alternate_screen_owner == .full_transcript;

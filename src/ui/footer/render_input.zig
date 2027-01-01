@@ -1,6 +1,5 @@
 const std = @import("std");
 const question_prompt = @import("../../core/agent/question_prompt.zig");
-const approval_prompt = @import("../../core/permissions/approval_prompt.zig");
 const auth_runtime = @import("../../core/auth/auth_runtime.zig");
 const activity_status = @import("../../core/output/activity_status.zig");
 const model_cache_runtime = @import("../../core/app/model_cache_runtime.zig");
@@ -675,9 +674,8 @@ pub fn frameOwnedActivityProjection(
     buf: []u8,
     shell: *TranscriptRuntime,
     ctx: RenderContext,
-    approval: ?approval_prompt.Projection,
 ) ActivityProjection {
-    if (approval != null or ctx.question != null) return .none;
+    if (ctx.question != null) return .none;
     const compaction = activity_status.compactionProjection(buf, ctx.compaction, ctx.stream, ctx.now_ms);
     if (compaction == .none and !ctx.stream.active and ctx.pending_prompt_activity) {
         return .{ .turn_thinking = .{ .label = "• Thinking" } };

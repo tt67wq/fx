@@ -278,7 +278,7 @@ test.skipIf(!tmuxAvailable())("suspended sessions retain exclusive writer owners
       env: { ...env, PS1: "SESSION_SHELL> " },
     });
     await tui.waitForText("SESSION_SHELL>", TIMEOUT);
-    await tui.sendText(`${shellQuote(FX_BIN)} --resume ${shellQuote(id)} 2>${shellQuote(stderr)}`);
+    await tui.sendText(`${shellQuote(FX_BIN)} --profile main --resume ${shellQuote(id)} 2>${shellQuote(stderr)}`);
     await tui.waitForText("FIRST_ACCEPTED_TURN", TIMEOUT);
     await tui.waitForStableComposer(TIMEOUT);
     await tui.sendLiteral("DRAFT_SURVIVES_SUSPENSION");
@@ -363,7 +363,7 @@ test.skipIf(!tmuxAvailable())(
       for (const label of labels) expect(events).toContain(label);
 
       // Pause after real terminal output, with no synthetic cursor response.
-      const launch = `printf '\\033[2J\\033[H'; i=1; while [ "$i" -le 66 ]; do printf 'PRIOR_%03d\\n' "$i"; i=$((i+1)); done; : > ${shellQuote(launchReady)}; while [ ! -f ${shellQuote(launchGate)} ]; do sleep 0.02; done; exec ${shellQuote(FX_BIN)} --resume ${shellQuote(id)}`;
+      const launch = `printf '\\033[2J\\033[H'; i=1; while [ "$i" -le 66 ]; do printf 'PRIOR_%03d\\n' "$i"; i=$((i+1)); done; : > ${shellQuote(launchReady)}; while [ ! -f ${shellQuote(launchGate)} ]; do sleep 0.02; done; exec ${shellQuote(FX_BIN)} --profile main --resume ${shellQuote(id)}`;
       active = await TmuxSession.create({
         cmd: `/bin/sh -c ${shellQuote(launch)}`,
         cwd: workspace,
@@ -915,7 +915,7 @@ test.skipIf(!tmuxAvailable())(
         const stderrPath = join(root, `${mode}.stderr`);
         const tapePath = join(root, `${mode}.fxtape`);
         active = await TmuxSession.create({
-          cmd: mode === "startup" ? `${FX_BIN} --resume ${sessionId}` : FX_BIN,
+          cmd: mode === "startup" ? `${FX_BIN} --profile main --resume ${sessionId}` : `${FX_BIN} --profile main`,
           cwd: realpathSync(workspace),
           env: { ...gatewayEnv(home, gateway), FX_RECORD: tapePath },
           stderrPath,
@@ -1023,7 +1023,7 @@ test.skipIf(!tmuxAvailable())(
       const resumeGateway = startFakeGateway([]);
       try {
         active = await TmuxSession.create({
-          cmd: `${FX_BIN} --resume last`,
+          cmd: `${FX_BIN} --profile main --resume last`,
           cwd: realpathSync(workspace),
           // A fixed zone, so entry headers show this zone's local time on every machine.
           env: { ...gatewayEnv(home, resumeGateway), TZ: "IST-5:30" },
@@ -1078,7 +1078,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, seedGateway),
         stderrPath: seedStderrPath,
@@ -1096,11 +1096,11 @@ test.skipIf(!tmuxAvailable())(
       const sessionId = sessionIdFromHome(home);
       const cases = [
         {
-          command: `${FX_BIN} session resume ${sessionId}`,
+          command: `${FX_BIN} --profile main session resume ${sessionId}`,
           stderrPath: exactStderrPath,
         },
         {
-          command: `${FX_BIN} session resume last`,
+          command: `${FX_BIN} --profile main session resume last`,
           stderrPath: lastStderrPath,
         },
       ];
@@ -1208,7 +1208,7 @@ printf '${trailingMarker}   '
     let resumedGateway: ReturnType<typeof startFakeGateway> | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, gateway),
@@ -1322,7 +1322,7 @@ printf '${trailingMarker}   '
 
       resumedGateway = startFakeGateway([]);
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, resumedGateway),
         stderrPath: resumedStderrPath,
@@ -1421,7 +1421,7 @@ test.skipIf(!tmuxAvailable())(
     let resumedGateway: ReturnType<typeof startFakeGateway> | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -1449,7 +1449,7 @@ test.skipIf(!tmuxAvailable())(
 
       resumedGateway = startFakeGateway([]);
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, resumedGateway),
         stderrPath: resumedStderrPath,
@@ -1525,7 +1525,7 @@ test.skipIf(!tmuxAvailable())(
     let resumedGateway: ReturnType<typeof startFakeGateway> | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -1549,7 +1549,7 @@ test.skipIf(!tmuxAvailable())(
 
       resumedGateway = startFakeGateway([]);
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, resumedGateway),
         stderrPath: resumedStderrPath,
@@ -1602,7 +1602,7 @@ test.skipIf(!tmuxAvailable())(
     let resumedGateway: ReturnType<typeof startFakeGateway> | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         env: gatewayEnv(home, gateway),
         stderrPath: join(root, "stderr.log"),
@@ -1623,7 +1623,7 @@ test.skipIf(!tmuxAvailable())(
 
       resumedGateway = startFakeGateway([]);
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspace,
         env: gatewayEnv(home, resumedGateway),
         stderrPath: join(root, "stderr-resumed.log"),
@@ -1689,7 +1689,7 @@ test.skipIf(!tmuxAvailable())(
     let resumedGateway: ReturnType<typeof startFakeGateway> | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         env: gatewayEnv(home, gateway),
         stderrPath: join(root, "stderr.log"),
@@ -1711,7 +1711,7 @@ test.skipIf(!tmuxAvailable())(
         fakeGatewayFinalText("STALE_NOTE_PHASE3_DONE"),
       ]);
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspace,
         env: gatewayEnv(home, resumedGateway),
         stderrPath: join(root, "stderr-resumed.log"),
@@ -1770,7 +1770,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         env: gatewayEnv(home, gateway),
         stderrPath: join(root, "stderr.log"),
@@ -1842,7 +1842,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         // A fixed zone, so entry headers show this zone's local time on every machine.
         env: { ...gatewayEnv(home, gateway), FX_RECORD: tapePath, TZ: "IST-5:30" },
@@ -1994,7 +1994,7 @@ test.skipIf(!tmuxAvailable())(
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, gateway),
@@ -2119,7 +2119,7 @@ printf '${tailMarker}\\n'
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, gateway),
@@ -2329,7 +2329,7 @@ while :; do :; done
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, gateway),
@@ -2550,7 +2550,7 @@ while :; do :; done
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, gateway),
@@ -2702,7 +2702,7 @@ test.skipIf(!tmuxAvailable())(
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         env: {
           ...gatewayEnv(home, gateway),
@@ -2809,7 +2809,7 @@ test.skipIf(!tmuxAvailable())(
         const gateway = startFakeGateway([
           () => streamedTextResponse(response),
         ]);
-        const launch = `${stty}; exec ${shellQuote(FX_BIN)}`;
+        const launch = `${stty}; exec ${shellQuote(FX_BIN)} --profile main`;
         let active: TmuxSession | null = null;
         try {
           active = await TmuxSession.create({
@@ -2866,7 +2866,7 @@ test.skipIf(!tmuxAvailable())(
     mkdirSync(workspace);
     writeFileSync(stderrPath, "");
 
-    const cmd = `zsh -lc 'for i in {1..14}; do printf "${sentinel}_%02d: pre-fx shell scrollback\\n" "$i"; done; exec ${FX_BIN}'`;
+    const cmd = `zsh -lc 'for i in {1..14}; do printf "${sentinel}_%02d: pre-fx shell scrollback\\n" "$i"; done; exec ${FX_BIN} --profile main'`;
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
@@ -2945,7 +2945,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -3021,7 +3021,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -3061,7 +3061,7 @@ test.skipIf(!tmuxAvailable())(
       await Bun.sleep(250);
       const settledGrid = await active.capturePaneGrid();
       expect(
-        settledGrid.filter((line) => line.trimStart().startsWith("auto · ")),
+        settledGrid.filter((line) => line.trimStart().startsWith("full access · ")),
       ).toHaveLength(1);
       await active.waitForComposer(TIMEOUT);
       expect(active.isPaneAlive()).toBe(true);
@@ -3104,7 +3104,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: { ...gatewayEnv(home, gateway), FX_RECORD: tapePath },
         stderrPath,
@@ -3171,7 +3171,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -3237,7 +3237,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, gateway),
@@ -3316,7 +3316,7 @@ test.skipIf(!tmuxAvailable())(
         if (/^└ (?:Running|Ran) /.test(row)) return "<command status>";
         if (/^│  \d+ output lines$/.test(row)) return "<output count>";
         if (/^│  \d+ more lines · → to expand$/.test(row)) return "<fold count>";
-        if (/^(?:auto · )?gpt-5$/.test(row)) return "<status line>";
+        if (/^(?:full access · )?gpt-5$/.test(row)) return "<status line>";
         return row;
       });
       const normalizedBefore = normalizeLiveMetadata(readingBefore);
@@ -3408,7 +3408,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -3498,7 +3498,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: { ...gatewayEnv(home, gateway), FX_RECORD: tapePath },
         stderrPath,
@@ -3576,7 +3576,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         // A fixed zone, so entry headers show this zone's local time on every machine.
         env: { ...gatewayEnv(home, gateway), TZ: "IST-5:30" },
@@ -3692,7 +3692,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -3749,7 +3749,7 @@ test.skipIf(!tmuxAvailable())(
         let active: TmuxSession | null = null;
         try {
           active = await TmuxSession.create({
-            cmd: FX_BIN,
+            cmd: `${FX_BIN} --profile main`,
             cwd: workspace,
             env: gatewayEnv(home, gateway),
             stderrPath,
@@ -3844,7 +3844,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -3907,7 +3907,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -3942,378 +3942,6 @@ test.skipIf(!tmuxAvailable())(
     }
   },
   TIMEOUT,
-);
-
-test.skipIf(!tmuxAvailable())(
-  "a file approval takes over Ctrl-O and resolves back to the inline transcript",
-  async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-full-transcript-approval-")));
-    const home = join(root, "home");
-    const workspace = join(root, "workspace");
-    const stderrPath = join(root, "stderr.log");
-    const tapePath = join(root, "ctrl-o-file-approval.fxtape");
-    mkdirSync(join(home, ".fx"), { recursive: true });
-    mkdirSync(workspace);
-    writeFileSync(
-      join(home, ".fx", "settings.json"),
-      JSON.stringify({
-        sandbox: "none",
-        permission_mode: "ask",
-        permission: {},
-      }),
-    );
-    writeFileSync(stderrPath, "");
-
-    const priorSummary = "CTRL_O_FILE_PRIOR_SUMMARY";
-    const priorCommand = "zsh -lc 'for i in {1..650}; do printf \"CTRL_O_FILE_FOLD_%04d: preserve full scrollback semantics\\n\" \"$i\"; done'";
-    const fileContent = Array.from(
-      { length: 80 },
-      (_, index) => `handoff scrollback line ${String(index + 1).padStart(3, "0")}`,
-    ).join("\\n");
-    const finalReply = `${Array.from(
-      { length: 80 },
-      () => "The denied write remains visible while this streamed assistant response advances the compact transcript window.",
-    ).join(" ")} CTRL_O_HANDOFF_DONE`;
-    const gateway = startFakeGateway([
-      fakeShellRun("ctrl-o-handoff-prior", priorCommand),
-      fakeGatewayFinalText(priorSummary),
-      fakeGatewaySse([
-        {
-          type: "tool-call",
-          toolCallId: "ctrl-o-handoff-command",
-          toolName: "shell",
-          input: {
-            request: {
-              action: "run",
-              command: "sh -c 'sleep 5; printf \"CTRL_O_HANDOFF_READY\\n\"'",
-              yield_time_ms: 30_000,
-              timeout_ms: 600_000,
-            },
-          },
-        },
-        {
-          type: "tool-call",
-          toolCallId: "ctrl-o-handoff-write",
-          toolName: "write_file",
-          input: {
-            path: "ctrl-o-handoff.txt",
-            content: fileContent,
-          },
-        },
-        { type: "finish", finishReason: { unified: "tool-calls", raw: "tool-calls" } },
-      ]),
-      fakeGatewayFinalText(finalReply),
-    ]);
-    let active: TmuxSession | null = null;
-    let passed = false;
-    try {
-      active = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: realpathSync(workspace),
-        env: { ...gatewayEnv(home, gateway), FX_RECORD: tapePath },
-        stderrPath,
-        width: 100,
-        height: 30,
-      });
-      await active.waitForComposer(TIMEOUT);
-      await active.sendText("Run the prepared folded output command.");
-      await active.waitForText("Would you like to run the following command?", TIMEOUT);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
-      const beforeHandoff = await waitForScrollback(active, priorSummary);
-      expect(beforeHandoff).not.toContain("lines more (ctrl+o to view)");
-      expect(countOccurrences(beforeHandoff, priorSummary)).toBe(1);
-      const compactOutputRows = beforeHandoff.match(/CTRL_O_FILE_FOLD_\d{4}/g) ?? [];
-      expect(compactOutputRows).toHaveLength(0);
-      expect(beforeHandoff).not.toContain("CTRL_O_FILE_FOLD_0006");
-      expect(beforeHandoff).not.toContain("CTRL_O_FILE_FOLD_0650");
-      for (const line of compactOutputRows) {
-        expect(countOccurrences(beforeHandoff, line)).toBe(1);
-      }
-
-      await active.sendText("Run the prepared command and then write the file.");
-      await active.waitForText("Would you like to run the following command?", TIMEOUT);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
-      await active.waitForText("Running", TIMEOUT);
-      await active.sendKeys("C-o");
-      await Bun.sleep(150);
-      await active.sendHexBytes(["1b", "5b", "35", "7e"]);
-      await active.sendHexBytes(["1b", "5b", "35", "7e"]);
-      await active.waitForText("Apply this change?", TIMEOUT);
-
-      await active.sendKeys("3");
-      await active.sendKeys("Enter");
-      await active.waitForText("CTRL_O_HANDOFF_DONE", TIMEOUT);
-      const scrollback = await active.waitForStableScrollback(
-        (value) =>
-          value.includes("CTRL_O_HANDOFF_DONE") &&
-          countOccurrences(value, priorSummary) === 1,
-        TIMEOUT,
-      );
-      const inline = await active.capturePane();
-      expect(inline).toContain("CTRL_O_HANDOFF_DONE");
-      expect(inline).not.toContain("Apply this change?");
-      expect(countOccurrences(scrollback, priorSummary)).toBe(1);
-      for (const line of compactOutputRows) {
-        const occurrences = countOccurrences(scrollback, line);
-        expect(occurrences).toBeGreaterThanOrEqual(1);
-        expect(occurrences).toBeLessThanOrEqual(2);
-      }
-      const tape = readFileSync(tapePath).toString("latin1");
-      expect(countOccurrences(tape, "\x1b[?1049h")).toBe(1);
-      expect(countOccurrences(tape, "\x1b[?1049l")).toBe(1);
-      expect(readFileSync(stderrPath, "utf8")).not.toContain("AnsiBandOverflow");
-      passed = true;
-    } finally {
-      if (active) {
-        try {
-          await active.sendText("/quit");
-        } catch {}
-        await active.kill();
-      }
-      gateway.stop();
-      if (passed) {
-        rmSync(root, { recursive: true, force: true });
-      } else {
-        console.error(`retained Ctrl-O file-approval artifacts at ${root}`);
-      }
-    }
-  },
-  TIMEOUT,
-);
-
-test.skipIf(!tmuxAvailable())(
-  "a shell approval takes over Ctrl-O and accepts its choice inline",
-  async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-full-transcript-shell-approval-")));
-    const home = join(root, "home");
-    const workspace = join(root, "workspace");
-    const stderrPath = join(root, "stderr.log");
-    mkdirSync(join(home, ".fx"), { recursive: true });
-    mkdirSync(workspace);
-    writeFileSync(
-      join(home, ".fx", "settings.json"),
-      JSON.stringify({ sandbox: "none", permission_mode: "ask", permission: {} }),
-    );
-    writeFileSync(stderrPath, "");
-
-    const gateway = startFakeGateway([
-      async () => {
-        await Bun.sleep(300);
-        return fakeShellRun(
-          "ctrl-o-shell-approval",
-          "sh -c 'printf \"CTRL_O_SHELL_APPROVAL_RAN\\n\"'",
-        );
-      },
-      fakeGatewayFinalText("CTRL_O_SHELL_APPROVAL_DONE"),
-    ]);
-    let active: TmuxSession | null = null;
-    try {
-      active = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: realpathSync(workspace),
-        env: gatewayEnv(home, gateway),
-        stderrPath,
-        width: 100,
-        height: 32,
-      });
-      await active.waitForComposer(TIMEOUT);
-      await active.sendText("Run the prepared shell command.");
-      await active.sendKeys("C-o");
-      await active.waitForText("Would you like to run the following command?", TIMEOUT);
-
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
-      await active.waitForText("CTRL_O_SHELL_APPROVAL_DONE", TIMEOUT);
-      const inline = await active.capturePane();
-      expect(inline).toContain("CTRL_O_SHELL_APPROVAL_DONE");
-      expect(inline).not.toContain("Would you like to run the following command?");
-      expect(readFileSync(stderrPath, "utf8")).not.toContain("AnsiBandOverflow");
-    } finally {
-      if (active) {
-        try {
-          await active.sendText("/quit");
-        } catch {}
-        await active.kill();
-      }
-      gateway.stop();
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-  TIMEOUT,
-);
-
-test.skipIf(!tmuxAvailable())(
-  "a shell approval handoff does not duplicate a long Ctrl-O transcript in scrollback",
-  async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "fx-full-transcript-handoff-scrollback-")));
-    const home = join(root, "home");
-    const workspace = join(root, "workspace");
-    const stderrPath = join(root, "stderr.log");
-    const actionTimeout = 8_000;
-    const transcriptTimeout = 90_000;
-    mkdirSync(join(home, ".fx"), { recursive: true });
-    mkdirSync(workspace);
-    writeFileSync(
-      join(home, ".fx", "settings.json"),
-      JSON.stringify({ sandbox: "none", permission_mode: "ask", permission: {} }),
-    );
-    writeFileSync(stderrPath, "");
-
-    const bulletMarker = "CTRL_O_SCROLLBACK_BULLET_120";
-    const codeMarker = "const CTRL_O_SCROLLBACK_FINAL_ZIG = true;";
-    const markdownLines = ["# Ctrl-O scrollback handoff", ""];
-    for (let index = 1; index <= 120; index += 1) {
-      markdownLines.push(
-        `- CTRL_O_SCROLLBACK_BULLET_${String(index).padStart(3, "0")} has enough prose to wrap across the terminal width and exercise the rendered Markdown tail.`,
-      );
-      if (index % 40 === 0) {
-        markdownLines.push(
-          "",
-          "```zig",
-          "const transcript = @import(\"transcript\");",
-          "const renderer = @import(\"renderer\");",
-          "const layout = @import(\"layout\");",
-          "const writer = @import(\"writer\");",
-          "const rows = 120;",
-          "const stable = true;",
-          "const active = false;",
-          index === 120 ? codeMarker : `const CTRL_O_SCROLLBACK_CODE_${index} = true;`,
-          "_ = transcript;",
-          "_ = renderer;",
-          "_ = layout;",
-          "_ = writer;",
-          "_ = rows;",
-          "_ = stable;",
-          "_ = active;",
-          "```",
-          "",
-        );
-      }
-    }
-    const markdown = markdownLines.join("\n");
-    const streamedMarkdown = () => {
-      const encoder = new TextEncoder();
-      const chunks = Array.from(
-        { length: Math.ceil(markdown.length / 240) },
-        (_, index) => markdown.slice(index * 240, (index + 1) * 240),
-      );
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          async start(controller) {
-            for (const chunk of chunks) {
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "text-delta", id: "answer_1", delta: chunk })}\n\n`));
-              await Bun.sleep(10);
-            }
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify({
-              type: "finish",
-              finishReason: { unified: "stop", raw: "stop" },
-              usage: { inputTokens: { total: 3 }, outputTokens: { total: 5 } },
-            })}\n\n`));
-            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-            controller.close();
-          },
-        }),
-        { headers: { "content-type": "text/event-stream" } },
-      );
-    };
-    const gateway = startFakeGateway([
-      streamedMarkdown,
-      fakeGatewaySse([
-        {
-          type: "tool-call",
-          toolCallId: "ctrl-o-handoff-first",
-          toolName: "shell",
-          input: {
-            request: {
-              action: "run",
-              command: "sh -c 'touch ctrl-o-handoff-first; printf \"CTRL_O_HANDOFF_FIRST_RUNNING\\n\"; sleep 1; printf \"CTRL_O_HANDOFF_FIRST_DONE\\n\"'",
-              yield_time_ms: 30_000,
-              timeout_ms: 600_000,
-            },
-          },
-        },
-        {
-          type: "tool-call",
-          toolCallId: "ctrl-o-handoff-second",
-          toolName: "shell",
-          input: {
-            request: {
-              action: "run",
-              command: "touch ctrl-o-handoff-second && printf 'CTRL_O_HANDOFF_SECOND_DONE\\n'",
-              yield_time_ms: 30_000,
-              timeout_ms: 600_000,
-            },
-          },
-        },
-        { type: "finish", finishReason: { unified: "tool-calls", raw: "tool-calls" } },
-      ]),
-      fakeGatewayFinalText("CTRL_O_HANDOFF_SCROLLBACK_DONE"),
-    ]);
-    let active: TmuxSession | null = null;
-    try {
-      active = await TmuxSession.create({
-        cmd: FX_BIN,
-        cwd: realpathSync(workspace),
-        env: gatewayEnv(home, gateway),
-        stderrPath,
-        width: 100,
-        height: 30,
-      });
-      await active.waitForComposer(actionTimeout);
-      await active.sendText("Return the prepared Markdown response.");
-      await waitForScrollback(active, "CTRL_O_SCROLLBACK_BULLET_004");
-
-      await active.sendKeys("C-o");
-      await Bun.sleep(150);
-      await active.waitForText("┃ full detail · ctrl+o close", actionTimeout);
-      await active.sendHexBytes(
-        Array.from({ length: 20 }, () => ["1b", "5b", "36", "7e"]).flat(),
-      );
-      await active.waitForText(bulletMarker, transcriptTimeout);
-
-      await active.sendText("Run the prepared two commands.");
-      await active.waitForText("Would you like to run the following command?", actionTimeout);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
-      await active.waitForText("CTRL_O_HANDOFF_FIRST_RUNNING", actionTimeout);
-      const beforeHandoff = await active.captureFullScrollback();
-      expect(countOccurrences(beforeHandoff, bulletMarker)).toBe(1);
-      expect(countOccurrences(beforeHandoff, codeMarker)).toBe(1);
-
-      await active.sendKeys("C-o");
-      await Bun.sleep(150);
-      await active.waitForText("Would you like to run the following command?", actionTimeout);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
-      await waitForScrollback(active, "CTRL_O_HANDOFF_SCROLLBACK_DONE");
-      await active.waitForPane(
-        (pane) =>
-          pane.includes("CTRL_O_HANDOFF_SCROLLBACK_DONE") &&
-          !pane.includes("Streaming ("),
-        actionTimeout,
-      );
-      const scrollback = await active.captureFullScrollback();
-
-      expect(countOccurrences(scrollback, bulletMarker)).toBe(1);
-      expect(countOccurrences(scrollback, codeMarker)).toBe(1);
-      expect(readFileSync(stderrPath, "utf8")).toBe("");
-      await active.sendText("/quit");
-      expect(await active.waitForSessionEnd(5_000)).toBe(true);
-      active = null;
-    } finally {
-      if (active) {
-        try {
-          await active.sendText("/quit");
-        } catch {}
-        await active.kill();
-      }
-      gateway.stop();
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-  120_000,
 );
 
 test.skipIf(!tmuxAvailable())(
@@ -4438,7 +4066,7 @@ test.skipIf(!tmuxAvailable())(
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, gateway),
@@ -4453,9 +4081,6 @@ test.skipIf(!tmuxAvailable())(
       await active.waitForComposer(TIMEOUT);
 
       await active.sendText("Build the prepared pressure history.");
-      await active.waitForText("Would you like to run the following command?", TIMEOUT);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
       const setupScrollback = await waitForScrollbackMarkers(active, [
         assistantHead,
         assistantTail,
@@ -4468,9 +4093,6 @@ test.skipIf(!tmuxAvailable())(
       expect(setupScrollback).not.toContain("lines more (ctrl+o to view)");
 
       await active.sendText("Run the prepared streaming command and file review.");
-      await active.waitForText("Would you like to run the following command?", TIMEOUT);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
       await active.waitForPane(
         (pane) =>
           pane.includes("Running sh -c") &&
@@ -4561,26 +4183,26 @@ test.skipIf(!tmuxAvailable())(
         () => tapeText().includes(activeDone),
         "the gated command stream to finish",
       );
-      await active.waitForText("Apply this change?", TIMEOUT);
-      const fileApprovalTape = tapeText();
-      const fileApprovalOffset = fileApprovalTape.lastIndexOf("Apply this change?");
-      expect(fileApprovalOffset).toBeGreaterThanOrEqual(0);
-      expect(alternateDepthAt(fileApprovalTape, fileApprovalOffset)).toBe(1);
+      // The write applies without a prompt under full access; Ctrl-O keeps
+      // the alternate screen while the turn finishes.
+      await waitForCondition(
+        () => existsSync(join(workspace, "ctrl-o-pressure.txt")),
+        "the prepared write to land",
+      );
+      expect(alternateDepthAt(tapeText())).toBe(1);
 
-      await active.sendKeys("3");
-      await active.sendKeys("Enter");
+      await active.sendKeys("C-o");
       await waitForCondition(
         () => alternateDepthAt(tapeText()) === 0,
-        "file approval rejection to restore inline ownership",
+        "Ctrl-O to restore inline ownership after the write",
       );
-      const afterFileRejection = await active.waitForPane(
+      const afterFileWrite = await active.waitForPane(
         (pane) =>
           pane.includes("Ran sh -c") &&
           !pane.includes("Apply this change?"),
         TIMEOUT,
       );
-      expect(afterFileRejection).not.toContain(questionMarker);
-      expect(existsSync(join(workspace, "ctrl-o-pressure.txt"))).toBe(false);
+      expect(afterFileWrite).not.toContain(questionMarker);
 
       await active.sendKeys("C-o");
       await waitForCondition(
@@ -4736,7 +4358,7 @@ test.skipIf(!tmuxAvailable())(
     try {
       writeFileSync(ownerStderrPath, "");
       owner = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, ownerGateway),
         stderrPath: ownerStderrPath,
@@ -4748,7 +4370,7 @@ test.skipIf(!tmuxAvailable())(
 
       writeFileSync(contenderStderrPath, "");
       contender = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspaceRoot,
         env: {
           ...gatewayEnv(home, ownerGateway),
@@ -4797,7 +4419,7 @@ test.skipIf(!tmuxAvailable())(
 
       writeFileSync(retryStderrPath, "");
       retry = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, retryGateway),
         stderrPath: retryStderrPath,
@@ -4862,7 +4484,7 @@ test.skipIf(!tmuxAvailable())(
     try {
       writeFileSync(ownerStderrPath, "");
       owner = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, ownerGateway),
         stderrPath: ownerStderrPath,
@@ -4875,7 +4497,7 @@ test.skipIf(!tmuxAvailable())(
 
       writeFileSync(contenderStderrPath, "");
       contender = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         // The selected picker row is found by its color, so this session keeps it.
         env: { ...gatewayEnv(home, contenderGateway), NO_COLOR: undefined },
@@ -5074,7 +4696,7 @@ test.skipIf(!tmuxAvailable())(
 
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, gateway),
         stderrPath: liveStderrPath,
@@ -5101,7 +4723,7 @@ test.skipIf(!tmuxAvailable())(
       active = null;
 
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, resumeGateway),
         stderrPath: resumeStderrPath,
@@ -5184,7 +4806,7 @@ test.skipIf(!tmuxAvailable())(
 
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -5250,7 +4872,7 @@ test.skipIf(!tmuxAvailable())(
 
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, initialGateway),
@@ -5347,7 +4969,7 @@ test.skipIf(!tmuxAvailable())(
 
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspace,
         env: {
           ...gatewayEnv(home, initialGateway),
@@ -5480,7 +5102,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(initialGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, initialGateway),
         stderrPath,
@@ -5542,7 +5164,7 @@ test.skipIf(!tmuxAvailable())(
         gateways.push(gateway);
         writeFileSync(stderrPath, "");
         active = await TmuxSession.create({
-          cmd: `${FX_BIN} ${args.join(" ")}`,
+          cmd: `${FX_BIN} --profile main ${args.join(" ")}`,
           cwd: workspaceRoot,
           env: {
             ...gatewayEnv(home, gateway),
@@ -5574,7 +5196,7 @@ test.skipIf(!tmuxAvailable())(
         const firstApplicationFrame = replay.stdout
           .split(/(?=--- frame \d+)/)
           .find((frame) =>
-            /Recording:|Session:|Run \/help for commands|auto ·/.test(frame),
+            /Recording:|Session:|Run \/help for commands|full access ·/.test(frame),
           );
         expect(firstApplicationFrame).toContain(restoredMarker);
       }
@@ -5631,7 +5253,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(markdownGateway);
       writeFileSync(markdownStderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(markdownWorkspace),
         // The restored code block is checked for its syntax colors.
         env: { ...gatewayEnv(markdownHome, markdownGateway), FX_RECORD: markdownTapePath, NO_COLOR: undefined },
@@ -5676,7 +5298,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(resumedMarkdownGateway);
       writeFileSync(markdownStderrPath, "");
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: realpathSync(markdownWorkspace),
         env: {
           ...gatewayEnv(markdownHome, resumedMarkdownGateway),
@@ -5740,7 +5362,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(toolGateway);
       writeFileSync(toolStderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: toolWorkspaceRoot,
         env: gatewayEnv(toolHome, toolGateway),
         stderrPath: toolStderrPath,
@@ -5771,7 +5393,7 @@ test.skipIf(!tmuxAvailable())(
         gateways.push(gateway);
         writeFileSync(toolStderrPath, "");
         active = await TmuxSession.create({
-          cmd: `${FX_BIN} ${args.join(" ")}`,
+          cmd: `${FX_BIN} --profile main ${args.join(" ")}`,
           cwd: toolWorkspaceRoot,
           env: gatewayEnv(toolHome, gateway),
           stderrPath: toolStderrPath,
@@ -6076,7 +5698,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(initialGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, initialGateway),
         stderrPath,
@@ -6099,7 +5721,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(flagGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, flagGateway),
         stderrPath,
@@ -6122,7 +5744,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(pickerGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, pickerGateway),
         stderrPath,
@@ -6202,7 +5824,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(initialGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, initialGateway),
         stderrPath,
@@ -6230,7 +5852,7 @@ test.skipIf(!tmuxAvailable())(
       ]);
       gateways.push(resumedGateway);
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, resumedGateway),
         stderrPath,
@@ -6314,7 +5936,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: { ...gatewayEnv(home, initialGateway), FX_RECORD: initialTapePath },
         stderrPath,
@@ -6323,9 +5945,6 @@ test.skipIf(!tmuxAvailable())(
       });
       await active.waitForComposer(TIMEOUT);
       await active.sendText("Create the first prepared resume file fixture.");
-      await active.waitForText("Apply this change?", TIMEOUT);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
       const firstLive = await waitForScrollback(active, firstCompletion);
       expect(firstLive).toContain("Wrote first-large.md +120");
       expect(firstLive).not.toContain("RESUMED_FIRST_FILE_LINE_001");
@@ -6334,9 +5953,6 @@ test.skipIf(!tmuxAvailable())(
       );
 
       await active.sendText("Create the second prepared resume file fixture.");
-      await active.waitForText("Apply this change?", TIMEOUT);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
       const live = await waitForScrollback(active, secondCompletion);
       expect(live).toContain("Wrote first-large.md +120");
       expect(live).toContain("Wrote second-large.md +60");
@@ -6357,7 +5973,7 @@ test.skipIf(!tmuxAvailable())(
       expect(eventsJsonl).not.toContain("sk-abcdefghijklmnop");
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume ${sessionId}`,
+        cmd: `${FX_BIN} --profile main --resume ${sessionId}`,
         cwd: realpathSync(workspace),
         env: { ...gatewayEnv(home, resumedGateway), FX_RECORD: resumedTapePath },
         stderrPath,
@@ -6453,7 +6069,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: { ...gatewayEnv(home, gateway), FX_RECORD: join(root, "initial.fxtape") },
         stderrPath,
@@ -6462,9 +6078,6 @@ test.skipIf(!tmuxAvailable())(
       });
       await active.waitForComposer(TIMEOUT);
       await active.sendText("Create the spilled diff fixture file.");
-      await active.waitForText("Apply this change?", TIMEOUT);
-      await active.sendKeys("1");
-      await active.sendKeys("Enter");
       const live = await waitForScrollback(active, completion);
       expect(live).toContain("Wrote spilled-diff.md +400");
       expect(readFileSync(join(workspace, "spilled-diff.md"), "utf8")).toBe(
@@ -6482,7 +6095,7 @@ test.skipIf(!tmuxAvailable())(
       const resumedGateway = startFakeGateway([]);
       try {
         active = await TmuxSession.create({
-          cmd: `${FX_BIN} --resume ${sessionId}`,
+          cmd: `${FX_BIN} --profile main --resume ${sessionId}`,
           cwd: realpathSync(workspace),
           env: { ...gatewayEnv(home, resumedGateway), FX_RECORD: join(root, "resumed.fxtape") },
           stderrPath,
@@ -6631,7 +6244,7 @@ printf '${stdoutTail2}\\n'
       gateways.push(initialGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: { ...gatewayEnv(home, initialGateway), FX_PERMISSION_MODE: "ask" },
         stderrPath,
@@ -6640,8 +6253,6 @@ printf '${stdoutTail2}\\n'
       });
       await active.waitForComposer(TIMEOUT);
       await active.sendText("Run the long command for resume.");
-      await active.waitForText("Would you like to run the following command?", TIMEOUT);
-      await active.sendKeys("Enter");
       await active.waitForText(completion, TIMEOUT);
       await active.waitForPane((pane) => pane.includes("Ran ./resume-command-output.sh"), TIMEOUT);
       const live = await active.capturePane();
@@ -6656,7 +6267,7 @@ printf '${stdoutTail2}\\n'
       gateways.push(flagGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, flagGateway),
         stderrPath,
@@ -6679,7 +6290,7 @@ printf '${stdoutTail2}\\n'
       gateways.push(pickerGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, pickerGateway),
         stderrPath,
@@ -6733,7 +6344,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(workspaceAGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceARoot,
         env: gatewayEnv(home, workspaceAGateway),
         stderrPath,
@@ -6752,7 +6363,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(workspaceBGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceBRoot,
         env: gatewayEnv(home, workspaceBGateway),
         stderrPath,
@@ -6771,7 +6382,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(pickerGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceARoot,
         env: gatewayEnv(home, pickerGateway),
         stderrPath,
@@ -6860,7 +6471,7 @@ test.skipIf(!tmuxAvailable())(
       for (let index = 0; index < titles.length; index += 1) {
         writeFileSync(stderrPath, "");
         active = await TmuxSession.create({
-          cmd: FX_BIN,
+          cmd: `${FX_BIN} --profile main`,
           cwd: workspaceRoot,
           env: gatewayEnv(home, sessionGateway),
           stderrPath,
@@ -6881,7 +6492,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(pickerGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, pickerGateway),
         stderrPath,
@@ -6936,7 +6547,7 @@ test.skipIf(!tmuxAvailable())(
         gateways.push(gateway);
         writeFileSync(stderrPath, "");
         active = await TmuxSession.create({
-          cmd: FX_BIN,
+          cmd: `${FX_BIN} --profile main`,
           cwd: workspaceRoot,
           env: {
             ...gatewayEnv(home, gateway),
@@ -6961,7 +6572,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(pickerGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: {
           ...gatewayEnv(home, pickerGateway),
@@ -7072,7 +6683,7 @@ test.skipIf(!tmuxAvailable())(
         gateways.push(gateway);
         writeFileSync(stderrPath, "");
         active = await TmuxSession.create({
-          cmd: FX_BIN,
+          cmd: `${FX_BIN} --profile main`,
           cwd: workspaceRoot,
           env: gatewayEnv(home, gateway),
           stderrPath,
@@ -7093,7 +6704,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(gateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, gateway),
         stderrPath,
@@ -7223,7 +6834,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(initialGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: {
           ...gatewayEnv(home, initialGateway),
@@ -7250,7 +6861,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(resumedGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume ${sessionId}`,
+        cmd: `${FX_BIN} --profile main --resume ${sessionId}`,
         cwd: workspaceRoot,
         env: {
           ...gatewayEnv(home, resumedGateway),
@@ -7302,7 +6913,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(savedGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, savedGateway),
         stderrPath,
@@ -7320,7 +6931,7 @@ test.skipIf(!tmuxAvailable())(
       gateways.push(heldGateway);
       writeFileSync(stderrPath, "");
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, heldGateway),
         stderrPath,
@@ -7347,7 +6958,7 @@ test.skipIf(!tmuxAvailable())(
       const resumedGateway = startFakeGateway([]);
       gateways.push(resumedGateway);
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: workspaceRoot,
         env: gatewayEnv(home, resumedGateway),
         stderrPath,
@@ -7440,7 +7051,7 @@ while :; do sleep 1; done
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, initialGateway),
@@ -7501,7 +7112,7 @@ while :; do sleep 1; done
       expect(readFileSync(initialStderrPath, "utf8")).toBe("");
 
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, resumedGateway),
         stderrPath: resumedStderrPath,
@@ -7589,7 +7200,7 @@ test.skipIf(!tmuxAvailable())(
     let passed = false;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: realpathSync(workspace),
         env: {
           ...gatewayEnv(home, initialGateway),
@@ -7622,7 +7233,7 @@ test.skipIf(!tmuxAvailable())(
       expect(readFileSync(initialStderrPath, "utf8")).toBe("");
 
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume last`,
+        cmd: `${FX_BIN} --profile main --resume last`,
         cwd: realpathSync(workspace),
         env: gatewayEnv(home, resumedGateway),
         stderrPath: resumedStderrPath,
@@ -7717,7 +7328,7 @@ test.skipIf(!tmuxAvailable())(
       }
       for (const [flag, reply] of [["--resume last", "LATEST_CONTINUATION_SAVED"], ["-r", "PICKER_CONTINUATION_SAVED"]] as const) {
         const stderrPath = join(root, `${flag}.stderr`);
-        active = await TmuxSession.create({ cmd: `${shellQuote(FX_BIN)} ${flag}`, cwd: workspace, env, stderrPath, remainOnExit: true });
+        active = await TmuxSession.create({ cmd: `${shellQuote(FX_BIN)} --profile main ${flag}`, cwd: workspace, env, stderrPath, remainOnExit: true });
         if (flag === "-r") {
           await active.waitForText("Sessions 1", TIMEOUT);
           await active.sendKeys("Enter");
@@ -7810,7 +7421,7 @@ test.skipIf(!tmuxAvailable())(
       expect(await active.waitForSessionEnd(TIMEOUT)).toBe(true);
       await active.kill();
       active = await TmuxSession.create({
-        cmd: `${FX_BIN} --resume ${sessionId}`,
+        cmd: `${FX_BIN} --profile main --resume ${sessionId}`,
         cwd: workspace,
         env: gatewayEnv(home, gateway),
         width: 100,
@@ -7861,7 +7472,7 @@ test.skipIf(!tmuxAvailable())(
     ]);
     let active: TmuxSession | null = null;
     try {
-      active = await TmuxSession.create({ cwd: workspace, env: gatewayEnv(home, gateway), stderrPath, width: 100, height: 28 });
+      active = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: workspace, env: gatewayEnv(home, gateway), stderrPath, width: 100, height: 28 });
       await active.waitForComposer(TIMEOUT);
       await active.sendText("Read the prepared file, then report completion.");
       await active.waitForText(tail, TIMEOUT);
@@ -7938,7 +7549,7 @@ for (const inspectDetails of [false, true]) {
       };
       try {
         const env = { ...gatewayEnv(home, gateway), FX_SOUND: "0", FX_TRACE_LOG: tracePath, FX_TRACE_SCOPES: "agent,worker" };
-        active = await TmuxSession.create({ cmd: FX_BIN, cwd: workspace, env, stderrPath, isolated: true, remainOnExit: true, width: 160, height: 48 });
+        active = await TmuxSession.create({ cmd: `${FX_BIN} --profile main`, cwd: workspace, env, stderrPath, isolated: true, remainOnExit: true, width: 160, height: 48 });
         await active.waitForComposer(TIMEOUT);
         await prompt("Read every line of ledger.txt without changing it.");
         await prompt("Create receipt.txt containing RECEIVED and a newline. Keep ledger.txt unchanged.");
@@ -7946,7 +7557,7 @@ for (const inspectDetails of [false, true]) {
         expect(readFileSync(stderrPath, "utf8")).toBe("");
         const sessionId = sessionIdFromHome(home);
         await active.kill();
-        active = await TmuxSession.create({ cmd: `${FX_BIN} --resume last`, cwd: workspace, env, stderrPath, isolated: true, remainOnExit: true, width: 88, height: 24 });
+        active = await TmuxSession.create({ cmd: `${FX_BIN} --profile main --resume last`, cwd: workspace, env, stderrPath, isolated: true, remainOnExit: true, width: 88, height: 24 });
         await active.waitForComposer(TIMEOUT);
         await assertHistory();
         if (inspectDetails) {
@@ -8010,7 +7621,7 @@ test.skipIf(!tmuxAvailable())("remembered continuation restores the selected con
   let passed = false;
   async function open(args: string[], label: string, profile = home) {
     return TmuxSession.create({
-      cmd: [FX_BIN, ...args].map(shellQuote).join(" "), cwd: workspace,
+      cmd: [FX_BIN, "--profile", "main", ...args].map(shellQuote).join(" "), cwd: workspace,
       env: { ...env, HOME: profile, FX_TRACE_LOG: join(root, label + ".trace"), FX_TRACE_SCOPES: "core,session" },
       stderrPath: join(root, label + ".stderr"), isolated: true, remainOnExit: true,
       width: 110, height: 40,
@@ -8198,7 +7809,7 @@ test.skipIf(!tmuxAvailable())("resumed command rows reclip to live width after t
   let active: TmuxSession | null = null;
   try {
     active = await TmuxSession.create({
-      cmd: `${FX_BIN} --resume ${sessionId}`,
+      cmd: `${FX_BIN} --profile main --resume ${sessionId}`,
       cwd: workspace,
       width: 200,
       height: 40,
@@ -8255,7 +7866,7 @@ async function launchFx(
   const stderrPath = join(fixture.root, `${name}-stderr.log`);
   writeFileSync(stderrPath, "");
   const session = await TmuxSession.create({
-    cmd: `${FX_BIN} ${args}`.trim(),
+    cmd: `${FX_BIN} --profile main ${args}`.trim(),
     cwd: fixture.workspace,
     env: gatewayEnv(fixture.home, gateway),
     stderrPath,

@@ -962,10 +962,6 @@ pub fn Runtime(comptime App: type) type {
             diagnostics.resetSession();
             _ = background_policy;
             agent.context_snapshot.deinit(app.alloc);
-            agent.approval_prompt.clear(app.alloc);
-            if (comptime @hasField(App, "approval_screen")) {
-                app.approval_screen.clear();
-            }
             if (comptime @hasDecl(App, "returnLentQuestion")) app.returnLentQuestion();
             agent.question_prompt.discard(app.alloc, "session_reset");
             cancelSessionPicker(app, agent);

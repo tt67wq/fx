@@ -3,7 +3,6 @@ const question_state = @import("../../core/agent/question_prompt.zig");
 const debug_trace = @import("../../core/shared/debug_trace.zig");
 const display_width = @import("../../core/shared/display_width.zig");
 const permission_request = @import("../../core/permissions/permission_request.zig");
-const approval_prompt = @import("../../core/permissions/approval_prompt.zig");
 const file_index = @import("../../core/workspace/file_index.zig");
 const types = @import("../../core/shared/types.zig");
 const activity_runtime = @import("../../core/output/activity_runtime.zig");
@@ -14,7 +13,6 @@ const ui_render = @import("../render.zig");
 const render_engine = @import("../render_engine.zig");
 const transcript_runtime = @import("../transcript/runtime.zig");
 const footer_viewport = @import("viewport.zig");
-const approval_ui = @import("approval_ui.zig");
 const compact_command_menu_presentation = @import("compact_command_menu_presentation.zig");
 const input_presentation = @import("input_presentation.zig");
 const interaction_state = @import("interaction_state.zig");
@@ -48,8 +46,6 @@ const TranscriptBlockKind = transcript_blocks.TranscriptBlockKind;
 const ViewportSelection = viewport_selection.ViewportSelection;
 const InputRuntime = core_input_runtime.Runtime;
 const TranscriptRuntime = transcript_runtime.TranscriptRuntime;
-const ApprovalPrompt = approval_prompt.ApprovalPrompt;
-const ApprovalProjection = approval_prompt.Projection;
 
 const BottomReservationReason = enum {
     none,
@@ -80,7 +76,6 @@ pub const FooterPlannerInput = struct {
     footer_extra_rows: ?u16 = null,
     allocated_rows: ?u16 = null,
     applied_bottom_reserved_rows: u16 = 0,
-    approval: ?ApprovalProjection = null,
     input_display: []const u8 = "",
     input_cursor: usize = 0,
     input_summary: visual_layout.Summary = .{
@@ -640,20 +635,13 @@ pub fn composeFooterFrame(
 ) !footer_viewport.ComposedFooterFrame {
     const rows = plan.footer;
     const ctx = input.ctx;
-    const approval_active = input.approval != null;
-    const question_projection = if (!approval_active) ctx.question else null;
+    const question_projection = ctx.question;
     const question_active = question_projection != null;
-    const compact_command_menu = if (!approval_active and !question_active)
+    const compact_command_menu = if (!question_active)
         render_input.activeCompactCommandMenu(ctx)
     else
         null;
     const compact_command_active = compact_command_menu != null;
-
-    if (approval_active) {
-        if (input.approval.?.request.file) |file_request| {
-            return composeFileApprovalFooterFrame(alloc, shell, input, plan, file_request);
-        }
-    }
 
     if (ctx.transcript_depth.active()) {
         return composeTranscriptViewerFooterFrame(alloc, shell, input, plan);
@@ -693,25 +681,13 @@ pub fn composeFooterFrame(
         cursor_col = cursor.col;
     }
 
-    if (approval_active or question_active or compact_command_active or input.show_picker) {
+    if (question_active or compact_command_active or input.show_picker) {
         if (input.input_visible) {
             var picker_divider = try row_text.composeDividerRow(alloc, shell.layout.cols);
             try pushFooterBandRow(alloc, &frame, plan, rows.picker_divider, &picker_divider);
         }
 
-        if (approval_active) {
-            var approval_row_index: u16 = 0;
-            while (approval_row_index < input.picker_rows) : (approval_row_index += 1) {
-                var approval_row = try approval_ui.composeInlineApprovalPanelRow(
-                    alloc,
-                    input.approval.?,
-                    shell.layout.cols,
-                    shell.layout.rows,
-                    approval_row_index,
-                );
-                try pushFooterBandRow(alloc, &frame, plan, rows.picker_start + approval_row_index, &approval_row);
-            }
-        } else if (question_projection) |projection| {
+        if (question_projection) |projection| {
             try pushQuestionPanelRows(alloc, &frame, plan, rows.picker_start, input.picker_rows, projection, shell.layout.cols);
         } else if (compact_command_menu) |menu| {
             var menu_row_index: u16 = 0;
@@ -960,7 +936,7 @@ pub fn composeFooterFrame(
         }
     }
 
-    const needs_bottom_divider = !input.input_visible or approval_active or question_active or compact_command_active or input.show_picker;
+    const needs_bottom_divider = !input.input_visible or question_active or compact_command_active or input.show_picker;
     var bottom_row: std.ArrayList(u8) = if (needs_bottom_divider)
         try row_text.composeDividerRow(alloc, shell.layout.cols)
     else
@@ -968,13 +944,7 @@ pub fn composeFooterFrame(
     try pushFooterBandRow(alloc, &frame, plan, rows.bottom_divider, &bottom_row);
 
     var danger_status_visible = false;
-    var hint_row = if (approval_active)
-        try approval_ui.composeInlineApprovalHintRow(
-            alloc,
-            input.approval.?,
-            shell.layout.cols,
-        )
-    else if (compact_command_menu) |menu|
+    var hint_row = if (compact_command_menu) |menu|
         try input_presentation.composeCompactCommandMenuHintRow(alloc, shell.layout.cols, menu)
     else if (input.show_picker and input.picker_kind == .skills)
         try input_presentation.composeSkillsMenuHintRow(alloc, shell.layout.cols, ctx.ctrl_c_pending)
@@ -996,13 +966,11 @@ pub fn composeFooterFrame(
         try input_presentation.composeSlashMenuHintRow(alloc, shell.layout.cols)
     else blk: {
         danger_status_visible = input_presentation.dangerStatusText(
-            approval_active,
             ctx,
             shell.layout.cols,
         ).len > 0;
         break :blk try input_presentation.composeHintRow(
             alloc,
-            approval_active,
             ctx,
             shell.layout.cols,
         );
@@ -1066,7 +1034,6 @@ fn composeTranscriptViewerFooterFrame(
 
     var status_row = try input_presentation.composeHintRow(
         alloc,
-        false,
         input.ctx,
         width,
     );
@@ -1144,39 +1111,6 @@ fn pushFooterBandRow(
         return;
     }
     try frame.pushComposedRow(alloc, row, text);
-}
-
-fn composeFileApprovalFooterFrame(
-    alloc: Allocator,
-    shell: *TranscriptRuntime,
-    input: FooterPlannerInput,
-    plan: PaintPlan,
-    request: permission_request.FileApprovalRequest,
-) !footer_viewport.ComposedFooterFrame {
-    var frame = footer_viewport.ComposedFooterFrame{};
-    errdefer frame.deinit(alloc);
-
-    try pushSteeringRows(alloc, &frame, plan, input.ctx, shell.layout.cols);
-
-    const profile_top = plan.footer.top_divider;
-    const allocated_rows = plan.footer.hint - profile_top + 1;
-    const projection = approval_ui.projectFileApproval(request, input.approval.?.choice_index, shell.layout.cols, allocated_rows);
-    for (projection.slice(), 0..) |kind, row_index| {
-        var row = try approval_ui.composeFileApprovalRow(
-            alloc,
-            request,
-            &projection,
-            input.approval.?.choice_index,
-            input.approval,
-            shell.layout.cols,
-            kind,
-        );
-        try pushFooterBandRow(alloc, &frame, plan, profile_top + @as(u16, @intCast(row_index)), &row);
-    }
-
-    frame.cursor = .{ .row = plan.footer.hint, .col = 1 };
-    frame.cursor_visible = false;
-    return frame;
 }
 
 fn pushQuestionPanelRows(
@@ -1814,118 +1748,6 @@ test "footer paint plan keeps cursor visible during transient activity when inpu
     try std.testing.expectEqual(frame_plan.paint.activity.transcriptReservationRows(), frame_plan.paint.bottom_reserved_rows);
     try std.testing.expect(frame_plan.paint.cursor_target != null);
     try std.testing.expect(frame_plan.paint.cursor_target.?.visible);
-}
-
-// The permission wave made ApprovalPrompt.projection() constantly null at
-// runtime. These render tests still cover the composition functions the PGSO
-// approval-review benchmark compiles against, so they build the projection
-// from the prompt the way the retired runtime did.
-fn testProjection(prompt: *const ApprovalPrompt) ApprovalProjection {
-    return .{
-        .request = prompt.request.?.view(),
-        .choice_index = prompt.decision.choice_index,
-        .amendment_choice = prompt.decision.amendmentChoice(),
-        .allow_draft = prompt.decision.draftForChoice(0),
-        .allow_draft_cursor = prompt.decision.draftCursorForChoice(0),
-        .deny_draft = prompt.decision.draftForChoice(2),
-        .deny_draft_cursor = prompt.decision.draftCursorForChoice(2),
-        .review = prompt.currentReview(),
-    };
-}
-
-test "approval footer composition hides cursor while rendering command prompt" {
-    const alloc = std.testing.allocator;
-    var input = InputRuntime{};
-    defer input.deinit(alloc);
-
-    var approval = ApprovalPrompt{};
-    defer approval.deinit(alloc);
-    try std.testing.expect(try approval.syncRequest(alloc, .{ .label = "shell.run echo permission test" }));
-
-    var shell = TranscriptRuntime{
-        .layout = .{
-            .rows = 40,
-            .cols = 80,
-            .content_bottom = 36,
-            .divider_top_row = 37,
-            .input_row = 38,
-            .divider_bottom_row = 39,
-            .hint_row = 40,
-        },
-        .owned_top_row = 1,
-        .viewport_top_row = 1,
-        .cursor_row = 10,
-        .cursor_col = 1,
-    };
-    defer shell.deinit(alloc);
-
-    const ctx: render_input.RenderContext = .{
-        .stream = .{},
-        .has_api_key = true,
-        .model = "gpt-5.1",
-        .input = &input,
-    };
-    const request = approval.request.?.view();
-    const picker_rows = try approval_ui.inlineApprovalPanelRowsForCommand(
-        alloc,
-        request.label,
-        request.command,
-        shell.layout.cols,
-        shell.layout.rows,
-    );
-    const planner_input: FooterPlannerInput = .{
-        .active_label = null,
-        .ctx = ctx,
-        .place_mid_line_active = false,
-        .input_extra = 0,
-        .input_visible = false,
-        .picker_rows = picker_rows,
-        .banner_active = false,
-        .approval = testProjection(&approval),
-    };
-
-    const frame_plan = planFooterPaint(&shell, planner_input);
-    try frame_plan.paint.validate();
-
-    var frame = try composeFooterFrame(alloc, &shell, planner_input, frame_plan.paint);
-    defer frame.deinit(alloc);
-
-    try std.testing.expect(!frame.cursor_visible);
-
-    var saw_prompt = false;
-    var saw_default_reason = false;
-    var saw_selected_choice = false;
-    var prompt_row: ?usize = null;
-    var command_row: ?usize = null;
-    var choice_three_row: ?u16 = null;
-    var controls_row: ?u16 = null;
-    var controls_count: u8 = 0;
-    for (frame.rows.items, 0..) |row, row_index| {
-        saw_prompt = saw_prompt or std.mem.find(u8, row.text.items, "Would you like to run the following command?") != null;
-        saw_default_reason = saw_default_reason or std.mem.find(u8, row.text.items, "fx needs your approval before running this shell command") != null;
-        saw_selected_choice = saw_selected_choice or std.mem.find(u8, row.text.items, "1. Yes") != null;
-        if (std.mem.find(u8, row.text.items, "Would you like to run the following command?") != null) {
-            prompt_row = row_index;
-        }
-        if (std.mem.find(u8, row.text.items, "$ echo permission test") != null) {
-            command_row = row_index;
-        }
-        if (std.mem.find(u8, row.text.items, "3. No") != null) {
-            choice_three_row = row.row;
-        }
-        if (std.mem.find(u8, row.text.items, "1–3 choose") != null) {
-            controls_row = row.row;
-            controls_count += 1;
-            try std.testing.expect(std.mem.find(u8, row.text.items, "gpt-5.1") == null);
-        }
-    }
-    try std.testing.expect(saw_prompt);
-    try std.testing.expect(!saw_default_reason);
-    try std.testing.expect(saw_selected_choice);
-    try std.testing.expectEqual(prompt_row.? + 2, command_row.?);
-    try std.testing.expectEqual(@as(u8, 1), controls_count);
-    try std.testing.expectEqual(frame_plan.paint.footer.hint, controls_row.?);
-    try std.testing.expectEqual(choice_three_row.? + 2, frame_plan.paint.footer.bottom_divider);
 }
 
 test "footer paint plan keeps compact transient activity adjacent to footer" {

@@ -16,14 +16,6 @@ const render_request = @import("../../ui/render_request.zig");
 const skill_runtime = @import("../skills/skill_runtime.zig");
 const input_limit_feedback = @import("input_limit_feedback.zig");
 
-fn normalizeApprovalAmendmentPasteInPlace(bytes: []u8) []u8 {
-    const normalized = text_utils.normalizeLineEndingsInPlace(bytes);
-    for (normalized) |*byte| {
-        if (byte.* == '\n' or byte.* == '\t') byte.* = ' ';
-    }
-    return normalized;
-}
-
 fn isBareImageSlashPrefix(text: []const u8) bool {
     const trimmed = std.mem.trim(u8, text, " \t");
     return std.mem.eql(u8, trimmed, "/image") or std.mem.eql(u8, trimmed, "/img");
@@ -100,15 +92,11 @@ pub fn PasteEditRuntime(comptime App: type) type {
         pub fn beginPaste(app: *App, agent: *AppAgent, max_input_len: usize) void {
             const owner: paste_framing.Owner = if (agent.question_prompt.isActive())
                 if (agent.question_prompt.isFreeformSelected()) .question_freeform else .decision_prompt
-            else if (agent.approval_prompt.isAmending())
-                .approval_amendment
-            else if (agent.approval_prompt.isActive())
-                .decision_prompt
             else
                 .composer;
             const buffer_limit = switch (owner) {
                 .composer => app.input_runtime.replacementState(&agent.pending_images).availableBytesForSelectionOrInsertion(max_input_len),
-                .none, .decision_prompt, .question_freeform, .approval_amendment => max_input_len,
+                .none, .decision_prompt, .question_freeform => max_input_len,
             };
 
             input_reset.resetPendingTextScalarWithTrace(
@@ -204,13 +192,11 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 const owner: text_scalar.Owner = switch (app.input_runtime.paste.owner) {
                     .composer => .composer,
                     .question_freeform => .question_freeform,
-                    .approval_amendment => .approval_amendment,
                     .none, .decision_prompt => unreachable,
                 };
                 app.input_runtime.paste.resetWithTrace(.{ .input_limit = switch (owner) {
                     .composer => .composer,
                     .question_freeform => .question_freeform,
-                    .approval_amendment => .approval_amendment,
                 } });
                 try input_limit_feedback.report(App, app, owner, attempted_bytes);
                 return;
@@ -221,10 +207,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                     const normalized = text_utils.normalizeLineEndingsInPlace(app.input_runtime.paste.buffer.items);
                     app.input_runtime.paste.buffer.items.len = normalized.len;
                 },
-                .approval_amendment => {
-                    const normalized = normalizeApprovalAmendmentPasteInPlace(app.input_runtime.paste.buffer.items);
-                    app.input_runtime.paste.buffer.items.len = normalized.len;
-                },
                 else => {},
             }
 
@@ -233,7 +215,7 @@ pub fn PasteEditRuntime(comptime App: type) type {
                 !text_utils.isModelSafeText(app.input_runtime.paste.buffer.items))
             {
                 const render_reason: render_request.Reason = switch (app.input_runtime.paste.owner) {
-                    .question_freeform, .approval_amendment => .modal,
+                    .question_freeform => .modal,
                     else => .footer,
                 };
                 app.input_runtime.paste.resetWithTrace(.invalid_utf8);
@@ -285,33 +267,6 @@ pub fn PasteEditRuntime(comptime App: type) type {
                     };
                     app.input_runtime.paste.finishHandled();
                     app.shell.render_requests.request(.footer);
-                },
-                .approval_amendment => {
-                    if (comptime agents.hasAgentField(App, "approval_prompt")) {
-                        const outcome = agent.approval_prompt.decision.insertAmendmentSlice(
-                            app.alloc,
-                            app.input_runtime.paste.buffer.items,
-                            max_input_len,
-                        ) catch |err| return failPaste(app, .approval_amendment, err);
-                        switch (outcome) {
-                            .inserted => app.input_runtime.input_limit_rejection = input_limit_rejection.clear(),
-                            .inactive => {
-                                app.input_runtime.paste.resetWithTrace(.session_reset);
-                                return;
-                            },
-                            .limit_exceeded => {
-                                const attempted_bytes = app.input_runtime.paste.buffer.items.len;
-                                app.input_runtime.paste.resetWithTrace(.{ .input_limit = .approval_amendment });
-                                input_limit_feedback.report(App, app, .approval_amendment, attempted_bytes) catch |err|
-                                    return failPaste(app, .approval_amendment, err);
-                                return;
-                            },
-                        }
-                        app.input_runtime.paste.finishHandled();
-                        app.shell.render_requests.request(.modal);
-                    } else {
-                        app.input_runtime.paste.resetWithTrace(.session_reset);
-                    }
                 },
             }
         }
@@ -636,11 +591,4 @@ pub fn PasteEditRuntime(comptime App: type) type {
             return end;
         }
     };
-}
-
-test "approval amendment paste normalizes line and tab separators to spaces" {
-    var storage = [_]u8{ 'o', 'n', 'e', '\r', '\n', 't', 'w', 'o', '\r', 't', 'h', 'r', 'e', 'e', '\n', '\t', 'f', 'o', 'u', 'r' };
-    const normalized = normalizeApprovalAmendmentPasteInPlace(&storage);
-
-    try std.testing.expectEqualStrings("one two three  four", normalized);
 }

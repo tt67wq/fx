@@ -94,7 +94,6 @@ pub const AgentsMenu = struct {
 /// What an instance is doing, as the instance list shows it, most urgent
 /// first.
 const InstanceState = enum {
-    needs_approval,
     has_question,
     /// A request only the user can continue, such as one out of credits.
     needs_you,
@@ -104,7 +103,6 @@ const InstanceState = enum {
 
     pub fn label(self: InstanceState) []const u8 {
         return switch (self) {
-            .needs_approval => "needs approval",
             .has_question => "has a question",
             .needs_you => "needs you",
             .working => "working",
@@ -117,7 +115,6 @@ const InstanceState = enum {
 /// `request_waits` is whether the agent's status row shows a request that
 /// waits for the user.
 fn instanceState(agent: *agents.Agent, request_waits: bool) InstanceState {
-    if (agent.approval_prompt.isActive()) return .needs_approval;
     if (agent.question_prompt.isActive()) return .has_question;
     if (request_waits) return .needs_you;
     if (turnInFlight(agent)) return .working;
@@ -206,28 +203,15 @@ pub fn Runtime(comptime App: type) type {
             comptime body: fn (@TypeOf(context), *App, *agents.Agent) anyerror!void,
         ) !void {
             if (app.agent_on_screen != null and
-                (app.main_agent.worker.hasPendingEvents() or app.main_screen.pacer.hasPending() or
-                    approvalOutOfDate(&app.main_agent)))
+                (app.main_agent.worker.hasPendingEvents() or app.main_screen.pacer.hasPending()))
             {
                 try visitScreen(app, &app.main_agent, &app.main_screen, context, body);
             }
             for (app.child_agents.items) |child| {
                 if (child == app.agent_on_screen) continue;
-                if (!hasPendingWork(child) and !approvalOutOfDate(&child.agent)) continue;
+                if (!hasPendingWork(child)) continue;
                 try visit(app, child, context, body);
             }
-        }
-
-        /// Whether `agent`'s approval prompt no longer matches its worker: the
-        /// worker waits on a decision the prompt doesn't show, or the prompt
-        /// shows one the worker stopped waiting on. A waiting worker queues no
-        /// event, so a hidden agent is visited for this too. A
-        /// `/permissions remember` prompt isn't the worker's, so it doesn't
-        /// count.
-        fn approvalOutOfDate(agent: *agents.Agent) bool {
-            const prompt = &agent.approval_prompt;
-            const shown = prompt.isActive() and prompt.rule_management == null;
-            return agent.worker.awaitsPermissionDecision() != shown;
         }
 
         /// Whether the agent list has an agent to switch to besides the one on
@@ -283,10 +267,9 @@ pub fn Runtime(comptime App: type) type {
             return null;
         }
 
-        /// The footer note for a hidden agent waiting on the user, such as
-        /// "reviewer needs approval", or the finished note, or empty. It
-        /// waits on an approval, a question, or a request only the user can
-        /// continue, such as one out of credits. The footer follows it with
+        /// The footer note for a hidden agent waiting on the user, or the
+        /// finished note, or empty. It waits on a question or a request only
+        /// the user can continue, such as one out of credits. The footer follows it with
         /// the agent indicator, which names the key that opens the agent
         /// list. fx never switches on its own. `buf` backs the returned text.
         pub fn waitingNote(app: *App, buf: []u8) []const u8 {
@@ -294,26 +277,24 @@ pub fn Runtime(comptime App: type) type {
             // instance, which `main_agent` holds.
             var first: ?*ChildAgent = null;
             var found = false;
-            var state: InstanceState = .needs_approval;
+            var state: InstanceState = .needs_you;
             var count: usize = 0;
             if (app.agent_on_screen != null and firstOpen(app)) {
-                const main_waiting = app.main_agent.approval_prompt.request != null;
                 const asks = app.main_agent.question_prompt.isActive();
-                if (main_waiting or asks or requestWaitsForUser(app, null)) {
+                if (asks or requestWaitsForUser(app, null)) {
                     found = true;
-                    state = if (main_waiting) .needs_approval else if (asks) .has_question else .needs_you;
+                    state = if (asks) .has_question else .needs_you;
                     count += 1;
                 }
             }
             for (app.child_agents.items) |child| {
                 if (child == app.agent_on_screen) continue;
-                const approval = child.agent.approval_prompt.isActive();
                 const asks = child.agent.question_prompt.isActive();
-                if (!approval and !asks and !requestWaitsForUser(app, child)) continue;
+                if (!asks and !requestWaitsForUser(app, child)) continue;
                 if (!found) {
                     first = child;
                     found = true;
-                    state = if (approval) .needs_approval else if (asks) .has_question else .needs_you;
+                    state = if (asks) .has_question else .needs_you;
                 }
                 count += 1;
             }
@@ -927,7 +908,6 @@ pub fn Runtime(comptime App: type) type {
             agent.session_title.deinit(app.alloc);
             app_session_runtime.Runtime(App).deinitPersistence(app, agent);
             agent.session.deinit(app.alloc);
-            agent.approval_prompt.deinit(app.alloc);
             agent.question_prompt.deinit(app.alloc);
             app_permission_runtime.Runtime(App).deinitSessionGrants(app, agent);
             agent.change_tracker.deinit(std.heap.c_allocator);

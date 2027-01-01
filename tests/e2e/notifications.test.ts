@@ -273,52 +273,6 @@ test(
 );
 
 test.skipIf(!tmuxAvailable())(
-  "fx ask correlates permission attention and turn-end notifications",
-  async () => {
-    const fixture = createNotificationRoot();
-    const marker = join(fixture.workspace, "ask-permission-marker.txt");
-    const gateway = startFakeGateway([
-      fakeShellRun("ask_permission_1", "touch ask-permission-marker.txt", {
-        timeout_ms: 600_000,
-      }),
-      fakeGatewayFinalText("NOTIFICATION_ASK_PERMISSION_COMPLETE"),
-    ]);
-    const tracePath = join(fixture.root, "trace.log");
-    let session: TmuxSession | null = null;
-    try {
-      session = await TmuxSession.create({
-        cmd: `${FX_BIN} ask --no-save "Try the prepared command."`,
-        cwd: fixture.workspace,
-        env: notificationEnv(fixture.home, gateway, tracePath),
-        remainOnExit: true,
-      });
-      await session.waitForText("Approve? [y/N]", TIMEOUT);
-      expect(existsSync(marker)).toBe(false);
-      await session.sendText("n");
-      await session.waitForText("NOTIFICATION_ASK_PERMISSION_COMPLETE", TIMEOUT);
-
-      const trace = await waitForTrace(
-        tracePath,
-        (value) =>
-          handlerStartCount(value, "AttentionRequired") === 1 &&
-          handlerStartCount(value, "PostTurnEnd") === 1,
-      );
-      const attentionTurnId = handlerTurnId(trace, "AttentionRequired");
-      expect(attentionTurnId).toBeGreaterThan(0);
-      expect(handlerTurnId(trace, "PostTurnEnd")).toBe(attentionTurnId);
-      expect(trace).toContain("sound play kind=attention_required");
-      expect(trace).toContain("sound play kind=turn_end");
-      expect(existsSync(marker)).toBe(false);
-    } finally {
-      if (session) await session.kill();
-      gateway.stop();
-      rmSync(fixture.root, { recursive: true, force: true });
-    }
-  },
-  TIMEOUT,
-);
-
-test.skipIf(!tmuxAvailable())(
   "notifications sound handler runs once when a real permission blocks",
   async () => {
     // Keep direct interaction sounds off so the raw pane capture isolates the

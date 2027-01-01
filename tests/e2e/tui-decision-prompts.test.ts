@@ -35,13 +35,6 @@ const SKIP = !tmuxAvailable();
 const TIMEOUT = 30_000;
 const OUTER_MODEL = "openai/gpt-5";
 const APPROVAL_PROMPT = "Would you like to run the following command?";
-const DEFAULT_COMMAND_APPROVAL_REASON =
-  "Reason: fx needs your approval before running this shell command.";
-const COMMAND_ALWAYS_CHOICE = "Yes, and don't ask again for this exact command";
-const COMMAND_YES_CHOICE = "Yes";
-const COMMAND_NO_CHOICE = "No";
-const COMMAND_YES_AMENDMENT = "Yes, and tell fx what to do next";
-const COMMAND_NO_AMENDMENT = "No, and tell fx what to do differently";
 const QUESTION_PROMPT = "Choose next step?";
 const FORBIDDEN_TYPING = "typing a reply";
 const FORBIDDEN_TYPING_SUFFIX = "ping a reply";
@@ -166,92 +159,6 @@ function outerToolCalls(calls: Array<{ id: string; name: string; input: object }
   );
 }
 
-function outerCommandCall() {
-  return outerToolCalls([
-    {
-      id: "command_outer_1",
-      name: "shell",
-      input: {
-        request: {
-          action: "run",
-          command: "touch generic-preview-accepted.txt",
-          yield_time_ms: 30_000,
-          timeout_ms: 600_000,
-        },
-      },
-    },
-  ]);
-}
-
-const LONG_COMMAND_START = "LONG_COMMAND_APPROVAL_START";
-const LONG_COMMAND_END = "LONG_COMMAND_APPROVAL_END";
-const COMMAND_SCROLL_LINE_PREFIX = "APPROVAL_SCROLL_DOGFOOD_LINE_";
-const FITTING_COMMAND_START = `grep -r "asChild\\|render" node_modules/@base-ui/react/menu/trigger/`;
-const FITTING_COMMAND_END = "ls node_modules/@base-ui/react/menu/trigger/ 2>/dev/null";
-
-function outerLongCommandCall() {
-  const command =
-    `touch long-command-approval-marker && printf '%s\\n' '` +
-    `${LONG_COMMAND_START}${"x".repeat(600)}${LONG_COMMAND_END}'`;
-  return outerToolCalls([
-    {
-      id: "long_command_outer_1",
-      name: "shell",
-      input: {
-        request: {
-          action: "run",
-          command,
-          yield_time_ms: 30_000,
-          timeout_ms: 600_000,
-        },
-      },
-    },
-  ]);
-}
-
-function outerScrollableLongCommandCall() {
-  const reviewLines = Array.from(
-    { length: 90 },
-    (_, index) => `${COMMAND_SCROLL_LINE_PREFIX}${String(index + 1).padStart(3, "0")}`,
-  ).join(" ");
-  const command =
-    `touch long-command-approval-marker && printf '%s\\n' '` +
-    `${LONG_COMMAND_START} ${reviewLines} ${LONG_COMMAND_END}'`;
-  return outerToolCalls([
-    {
-      id: "scrollable_long_command_outer_1",
-      name: "shell",
-      input: {
-        request: {
-          action: "run",
-          command,
-          yield_time_ms: 30_000,
-          timeout_ms: 600_000,
-        },
-      },
-    },
-  ]);
-}
-
-function outerFittingCommandCall() {
-  const command =
-    `${FITTING_COMMAND_START} 2>/dev/null | head -20; ` +
-    `echo '==='; ${FITTING_COMMAND_END}`;
-  return outerToolCalls([
-    {
-      id: "fitting_command_outer_1",
-      name: "shell",
-      input: {
-        request: {
-          action: "run",
-          command,
-          yield_time_ms: 30_000,
-          timeout_ms: 600_000,
-        },
-      },
-    },
-  ]);
-}
 
 function outerQuestionCall() {
   return outerToolCalls([
@@ -504,7 +411,7 @@ async function launchScenario(
   writeFileSync(stderrPath, "");
 
   session = await TmuxSession.create({
-    cmd: `env -u VERCEL_OIDC_TOKEN ${FX_BIN} 2>${stderrPath}`,
+    cmd: `env -u VERCEL_OIDC_TOKEN ${FX_BIN} --profile main 2>${stderrPath}`,
     cwd: root.workspace,
     env: definedStringEnv(fakeGatewayEnv(root, gateway, {
       FX_TRACE_LOG: tracePath,
@@ -530,22 +437,6 @@ function readFilesRecursively(path: string): string {
     }
   }
   return output;
-}
-
-async function openApprovalPrompt(
-  label: string,
-  env: Record<string, string | undefined> = {},
-  extraResponses: Response[] = [],
-) {
-  const ctx = await launchScenario(
-    [outerCommandCall(), outerText(`${label} handled`), ...extraResponses],
-    "input",
-    env,
-  );
-  await ctx.session.sendText("Run the generic approval fixture.");
-  const pane = await ctx.session.waitForText(APPROVAL_PROMPT, TIMEOUT);
-  expect(pane).toContain("touch generic-preview-accepted.txt");
-  return ctx;
 }
 
 async function openQuestionPrompt(label: string, extraResponses: Response[] = []) {
@@ -624,10 +515,6 @@ async function exerciseQuestionHiddenDraftControl(options: {
   await assertProcessAliveAndClean(ctx);
 }
 
-async function resolveApprovalWithDeny(activeSession: TmuxSession) {
-  await activeSession.sendLiteralText("3");
-}
-
 async function resolveQuestionWithSecondOption(activeSession: TmuxSession) {
   await activeSession.sendKeys("Down");
   await activeSession.sendKeys("Enter");
@@ -687,10 +574,6 @@ function expectNoForbiddenComposerText(pane: string) {
   expect(pane).not.toContain(FORBIDDEN_TYPING);
   expect(pane).not.toContain(FORBIDDEN_TYPING_SUFFIX);
   expect(pane).not.toContain(QUESTION_TYPING);
-}
-
-function expectApprovalSelection(pane: string, ordinal: number, selectedLabel: string) {
-  expect(hasApprovalSelection(pane, ordinal, selectedLabel)).toBe(true);
 }
 
 async function expectQuestionSelection(
@@ -785,10 +668,6 @@ function hasQuestionSelection(paneEscapes: string, ordinal: number, selectedLabe
     }
   }
   return false;
-}
-
-function hasApprovalSelection(pane: string, ordinal: number, selectedLabel: string) {
-  return visibleText(pane).includes(visibleText(`❯ ${ordinal}. ${selectedLabel}`));
 }
 
 function requestContainsExactString(body: string, expected: string) {
@@ -1269,695 +1148,27 @@ describe.skipIf(SKIP)("tui: decision prompt input isolation", () => {
   );
 
   test(
-    "generic approval stays inline through resize and denial",
-    async () => {
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-inline-generic-approval-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const ctx = await openApprovalPrompt("generic approval denied", {
-        FX_RECORD: tapePath,
-      });
-      let pane = await ctx.session.waitForText(APPROVAL_PROMPT, TIMEOUT);
-      expect(pane).toContain("touch generic-preview-accepted.txt");
-      expect(pane).not.toContain(DEFAULT_COMMAND_APPROVAL_REASON);
-      expectApprovalSelection(pane, 1, COMMAND_YES_CHOICE);
-
-      await ctx.session.sendKeys("Down");
-      pane = await waitForPaneState(ctx.session, "inline generic approval selection", (value) =>
-        value.includes(APPROVAL_PROMPT) &&
-        hasApprovalSelection(value, 2, COMMAND_ALWAYS_CHOICE),
-      );
-      expectApprovalSelection(pane, 2, COMMAND_ALWAYS_CHOICE);
-
-      await ctx.session.resizeWindow(72, 20);
-      pane = await waitForPaneState(ctx.session, "inline generic approval after resize", (value) =>
-        value.includes(APPROVAL_PROMPT) &&
-        hasApprovalSelection(value, 2, COMMAND_ALWAYS_CHOICE),
-      );
-      expect(pane).toContain("touch generic-preview-accepted.txt");
-
-      await resolveApprovalWithDeny(ctx.session);
-      await ctx.session.waitForText("generic approval denied handled", TIMEOUT);
-      expect(await ctx.session.capturePane()).not.toContain(APPROVAL_PROMPT);
-      const stdout = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload));
-      expect(stdout.includes(Buffer.from("\x1b[?1049h"))).toBe(false);
-      const mouseTrackingEnter = Buffer.from("\x1b[?1000h\x1b[?1006h");
-      const mouseTrackingLeave = Buffer.from("\x1b[?1000l\x1b[?1006l");
-      const approvalPrompt = Buffer.from(APPROVAL_PROMPT);
-      const firstApprovalIndex = stdout.indexOf(approvalPrompt);
-      const lastApprovalIndex = stdout.lastIndexOf(approvalPrompt);
-      expect(stdout.includes(mouseTrackingEnter)).toBe(false);
-      expect(stdout.includes(mouseTrackingLeave)).toBe(false);
-      expect(firstApprovalIndex).toBeGreaterThanOrEqual(0);
-      expect(lastApprovalIndex).toBeGreaterThanOrEqual(firstApprovalIndex);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval reports program status until the turn is done and clears it on exit",
-    async () => {
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-program-status-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const ctx = await openApprovalPrompt("program status approval", {
-        FX_RECORD: tapePath,
-      });
-      await ctx.session.sendLiteralText("1");
-      await ctx.session.waitForText("program status approval handled", TIMEOUT);
-      await ctx.session.sendText("/quit");
-      expect(await ctx.session.waitForSessionEnd(TIMEOUT)).toBe(true);
-      expect(readFileSync(ctx.stderrPath, "utf8")).toBe("");
-
-      const stdout = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload))
-        .toString("latin1");
-      const reports = [...stdout.matchAll(/\x1b\]7501;([^\x1b]*)\x1b\\/g)]
-        .map((match) => match[1]!);
-      expect(reports.map((report) => report.replace(/:msg=.*$/, ""))).toEqual([
-        "state=idle:app=fx",
-        "state=working:app=fx",
-        "state=blocked:kind=permission:app=fx",
-        "state=working:app=fx",
-        "state=done:app=fx",
-        "state=clear",
-      ]);
-      const encodedMessage = reports[2]!.split(":msg=")[1] ?? "";
-      expect(Buffer.from(encodedMessage, "base64").toString("utf8"))
-        .toContain("touch generic-preview-accepted.txt");
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "long command approval renders the complete command before a decision",
-    async () => {
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-long-command-approval-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const traceEnv = process.env.FX_TRACE_LOG
-        ? {
-            FX_TRACE_LOG: process.env.FX_TRACE_LOG,
-            FX_TRACE_SCOPES: process.env.FX_TRACE_SCOPES ?? "input,permission",
-          }
-        : {};
-      const ctx = await launchScenario([outerLongCommandCall()], "input", {
-        FX_RECORD: tapePath,
-        FX_RECORD_INPUT: "1",
-        ...traceEnv,
-      });
-
-      await ctx.session.sendText("Request the long command approval fixture.");
-      const pane = await waitForPaneState(
-        ctx.session,
-        "complete long command approval",
-        (value) => {
-          const commandReview = value.replaceAll("\n    ", "");
-          return value.includes(APPROVAL_PROMPT) &&
-            commandReview.includes(LONG_COMMAND_START) &&
-            commandReview.includes(LONG_COMMAND_END);
-        },
-        TIMEOUT,
-      );
-      const commandReview = pane.replaceAll("\n    ", "");
-      expect(commandReview).toContain(LONG_COMMAND_START);
-      expect(commandReview).toContain(LONG_COMMAND_END);
-      expectApprovalSelection(pane, 1, COMMAND_YES_CHOICE);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "long command approval keeps fragmented mouse scrolling inside the review",
-    async () => {
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-fragmented-command-approval-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const ctx = await launchScenario(
-        [outerScrollableLongCommandCall(), outerText("long command fragmented approval complete")],
-        "input,permission",
-        {
-          FX_RECORD: tapePath,
-          FX_RECORD_INPUT: "1",
-        },
-      );
-      const fragmentedWheel = [
-        "1b", "5b", "3c", "36", "35", "3b", "37", "39", "3b", "31", "32", "4d",
-      ];
-      const completeWheel = [
-        "1b", "5b", "3c", "36", "34", "3b", "37", "39", "3b", "31", "32", "4d",
-      ];
-      await ctx.session.resizeWindow(80, 14);
-      await ctx.session.sendText("Request the long command approval fixture.");
-      const initialPane = await ctx.session.waitForText(APPROVAL_PROMPT, TIMEOUT);
-      expect(initialPane).toContain(`${COMMAND_SCROLL_LINE_PREFIX}001`);
-      const initialRows = initialPane.split("\n");
-      const initialChoiceThreeRow = initialRows.findIndex((row) => row.includes("3. No"));
-      const initialControlsRow = initialRows.findIndex((row) => row.includes("1–3 choose"));
-      expect(initialRows[initialChoiceThreeRow + 1]!.trim()).toBe("");
-      expect(initialRows[initialChoiceThreeRow + 2]!.trim()).toMatch(/^─+$/);
-      expect(initialControlsRow).toBe(initialChoiceThreeRow + 3);
-      await sleep(250);
-      const initialFrames = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload));
-      expect(initialFrames.includes(Buffer.from("\x1b[?1000h\x1b[?1006h"))).toBe(true);
-
-      await ctx.session.sendHexBytes(completeWheel);
-      const completePane = await ctx.session.capturePane();
-      expect(completePane).not.toBe(initialPane);
-      expect(completePane).not.toContain(`${COMMAND_SCROLL_LINE_PREFIX}001`);
-      expect(completePane).not.toContain("Cancelled");
-
-      await ctx.session.sendHexBytes(fragmentedWheel.slice(0, 6));
-      await ctx.session.sendHexBytes(fragmentedWheel.slice(6));
-      const fragmentedPane = await waitForPaneState(
-        ctx.session,
-        "fragmented mouse scroll",
-        (pane) =>
-          pane.includes(`${COMMAND_SCROLL_LINE_PREFIX}001`) &&
-          hasApprovalSelection(pane, 1, COMMAND_YES_CHOICE),
-        TIMEOUT,
-      );
-      expect(fragmentedPane).not.toContain("Cancelled");
-      const fragmentedScrollback = await ctx.session.captureFullScrollbackEscapes();
-      expect(fragmentedScrollback).not.toContain("Cancelled");
-      expect(fragmentedScrollback).not.toContain("4;79;12M");
-      const approvalFrames = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload));
-      expect(approvalFrames.includes(Buffer.from("\x1b[?1000h\x1b[?1006h"))).toBe(true);
-      expect(readFileSync(ctx.tracePath, "utf8")).not.toContain("discard pending mouse report");
-
-      await ctx.session.sendLiteralText("1");
-      await ctx.session.waitForText("long command fragmented approval complete", TIMEOUT);
-      expect(ctx.gateway.requests).toHaveLength(2);
-      const replay = await runFx(["replay", tapePath, "--frames"], {
-        cwd: ctx.root.workspace,
-        env: { HOME: ctx.root.home },
-      });
-      expect(replay.code).toBe(0);
-      expect(replay.stderr).toBe("");
-      expect(replay.stdout).toContain("long command fragmented approval complete");
-      await assertProcessAliveAndClean(ctx);
-    },
-    90_000,
-  );
-
-  test(
-    "wrapped command approval stays inline when its complete footer fits",
-    async () => {
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-inline-command-approval-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const ctx = await launchScenario([
-        outerFittingCommandCall(),
-        outerText("fitting command approval denied handled"),
-      ], "input", { FX_RECORD: tapePath, FX_RECORD_INPUT: "1" });
-
-      await ctx.session.resizeWindow(72, 40);
-      await ctx.session.sendText("Request the fitting command approval fixture.");
-      const pane = await waitForPaneState(
-        ctx.session,
-        "inline command approval footer",
-        (value) =>
-          value.includes(APPROVAL_PROMPT) && value.includes("1–3 choose"),
-        TIMEOUT,
-      );
-      const command = pane.replaceAll("\n    ", " ");
-      expect(command).toContain(FITTING_COMMAND_START);
-      expect(command).toContain(FITTING_COMMAND_END);
-      expectApprovalSelection(pane, 1, COMMAND_YES_CHOICE);
-      const paneRows = pane.split("\n");
-      const choiceThreeRow = paneRows.findIndex((row) => row.includes("3. No"));
-      const controlsRow = paneRows.findIndex((row) => row.includes("1–3 choose"));
-      expect(paneRows[choiceThreeRow + 1]!.trim()).toBe("");
-      expect(paneRows[choiceThreeRow + 2]!.trim()).toMatch(/^─+$/);
-      expect(controlsRow).toBe(choiceThreeRow + 3);
-      expect(pane).not.toContain("ask · gpt-5");
-
-      await resolveApprovalWithDeny(ctx.session);
-      await ctx.session.waitForText("fitting command approval denied handled", TIMEOUT);
-      const stdout = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload));
-      expect(stdout.includes(Buffer.from("\x1b[?1049h"))).toBe(false);
-      expect(await ctx.session.capturePane()).not.toContain(APPROVAL_PROMPT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "vertically overflowing command approval exits review on Escape and recovers",
-    async () => {
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-overflow-command-approval-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const ctx = await launchScenario([
-        outerFittingCommandCall(),
-        outerText("overflow command approval Escape recovered"),
-      ], "input", { FX_RECORD: tapePath });
-
-      await ctx.session.resizeWindow(40, 13);
-      await ctx.session.sendText("Request the overflowing command approval fixture.");
-      await ctx.session.waitForText("Permission needed", TIMEOUT);
-
-      await ctx.session.sendKeys("Escape");
-      const cancelled = await ctx.session.waitForText("▪ Cancelled", TIMEOUT);
-      expect(cancelled).not.toContain(APPROVAL_PROMPT);
-
-      await ctx.session.resizeWindow(72, 20);
-      await ctx.session.sendText("Confirm the shell recovered after overflow cancellation.");
-      const recovered = await ctx.session.waitForText(
-        "overflow command approval Escape recovered",
-        TIMEOUT,
-      );
-      expect(recovered).not.toContain(APPROVAL_PROMPT);
-      expect(ctx.gateway.requests).toHaveLength(2);
-
-      const stdout = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload));
-      expect(stdout.includes(Buffer.from("\x1b[?1049h"))).toBe(true);
-      expect(stdout.includes(Buffer.from("\x1b[?1049l"))).toBe(true);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "command approval switches between inline and review on resize",
-    async () => {
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-command-approval-resize-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const ctx = await launchScenario([outerFittingCommandCall()], "input", {
-        FX_RECORD: tapePath,
-      });
-
-      await ctx.session.resizeWindow(72, 20);
-      await ctx.session.sendText("Request the resize command approval fixture.");
-      let pane = await ctx.session.waitForText(APPROVAL_PROMPT, TIMEOUT);
-      expect(pane.replaceAll("\n    ", " ")).toContain(FITTING_COMMAND_END);
-
-      await ctx.session.resizeWindow(40, 13);
-      await ctx.session.waitForText("Permission needed", TIMEOUT);
-
-      await ctx.session.resizeWindow(72, 20);
-      pane = await waitForPaneState(ctx.session, "command approval inline after resize", (value) =>
-        value.includes(APPROVAL_PROMPT) &&
-        value.replaceAll("\n    ", " ").includes(FITTING_COMMAND_END),
-      );
-      expectApprovalSelection(pane, 1, COMMAND_YES_CHOICE);
-
-      const stdout = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload));
-      expect(stdout.includes(Buffer.from("\x1b[?1049h"))).toBe(true);
-      expect(stdout.includes(Buffer.from("\x1b[?1049l"))).toBe(true);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "permission prompt growth preserves displaced transcript history",
-    async () => {
-      const markers = Array.from(
-        { length: 34 },
-        (_, index) => `APPROVAL_SCROLLBACK_MARKER_${String(index + 1).padStart(2, "0")}`,
-      );
-      const finalMarker = "generic approval accepted handled";
-      const tapeRoot = process.env.FX_RECORD
-        ? null
-        : mkdtempSync(join(tmpdir(), "fx-accepted-generic-approval-"));
-      if (tapeRoot) roots.push(tapeRoot);
-      const tapePath = process.env.FX_RECORD ?? join(tapeRoot!, "approval.fxtape");
-      const ctx = await launchScenario(
-        [
-          outerText(markers.join("\n")),
-          outerCommandCall(),
-          outerText(finalMarker),
-        ],
-        "input,permission,scroll,frame_diff,frame_commit",
-        {
-          FX_RECORD: tapePath,
-          FX_RECORD_INPUT: "1",
-        },
-        "ask",
-        () => "clear",
-      );
-      await ctx.session.resizeWindow(120, 36);
-
-      await ctx.session.sendText("Seed the approval scrollback fixture.");
-      const beforeApproval = await waitForVisibleScrollback(
-        ctx.session,
-        "complete approval scrollback seed",
-        (scrollback) => markers.every((marker) =>
-          scrollback.split(marker).length - 1 === 1
-        ),
-        90_000,
-      );
-      for (const marker of markers) {
-        expect(beforeApproval.split(marker).length - 1).toBe(1);
-      }
-      expect(ctx.gateway.requests).toHaveLength(1);
-
-      await ctx.session.sendText("Create the generic approval acceptance fixture.");
-      const pane = await ctx.session.waitForText(
-        "Would you like to run the following command?",
-        TIMEOUT,
-      );
-      expect(pane).toContain("# shell.run profile=user shell=");
-      expect(pane).toContain("touch generic-preview-accepted.txt");
-      expectApprovalSelection(pane, 1, COMMAND_YES_CHOICE);
-
-      const activeApproval = await waitForVisibleScrollback(
-        ctx.session,
-        "complete approval scrollback replay",
-        (scrollback) => markers.every((marker) =>
-          scrollback.split(marker).length - 1 === 1
-        ),
-        TIMEOUT,
-      );
-      for (const marker of markers) {
-        expect(activeApproval.split(marker).length - 1).toBe(1);
-      }
-      const promptTraceLines = readTrace(ctx.tracePath).split(/\r?\n/);
-      const transitionDiagnostics = promptTraceLines.filter((line) =>
-        line.includes("transcript_transition_plan") ||
-        line.includes("transcript_anchor_structured_rewrite") ||
-        line.includes("[permission]")
-      ).slice(-40).join("\n");
-      const promptPlanIndex = promptTraceLines.findIndex((line) =>
-        line.includes("transcript_transition_plan") &&
-        line.includes("replay_displaced_footer_history=true") &&
-        /planned_rows=[1-9][0-9]*/.test(line)
-      );
-      expect(promptPlanIndex, transitionDiagnostics).toBeGreaterThanOrEqual(0);
-      const promptCommit = promptTraceLines.slice(promptPlanIndex).find((line) =>
-        line.includes("[frame_diff] attempt_result") &&
-        /planned_scroll_rows=[1-9][0-9]*/.test(line)
-      );
-      expect(promptCommit).toMatch(
-        /planned_scroll_rows=([1-9][0-9]*) committed_scroll_rows=\1 .*unplanned_scroll_rows=0/,
-      );
-      expect(ctx.gateway.classifierRequests).toHaveLength(0);
-      expect(ctx.gateway.requests).toHaveLength(2);
-
-      await ctx.session.sendLiteralText("1");
-      await ctx.session.waitForText(finalMarker, TIMEOUT);
-      expect(existsSync(join(ctx.root.workspace, "generic-preview-accepted.txt"))).toBe(true);
-      expect(await ctx.session.capturePane()).not.toContain(APPROVAL_PROMPT);
-      expect(ctx.gateway.requests).toHaveLength(3);
-
-      const afterApproval = await waitForVisibleScrollback(
-        ctx.session,
-        "complete post-approval scrollback",
-        (scrollback) => markers.every((marker) =>
-          scrollback.split(marker).length - 1 === 1
-        ),
-        TIMEOUT,
-      );
-      for (const marker of markers) {
-        expect(afterApproval.split(marker).length - 1).toBe(1);
-      }
-
-      const stdout = Buffer.concat(stdoutFrames(tapePath).map((frame) => frame.payload));
-      expect(stdout.includes(Buffer.from("\x1b[?1049h"))).toBe(false);
-      const replay = await runFx(["replay", tapePath, "--frames"], {
-        cwd: ctx.root.workspace,
-        env: { HOME: ctx.root.home },
-      });
-      expect(replay.code).toBe(0);
-      expect(replay.stderr).toBe("");
-      expect(replay.stdout).toContain(finalMarker);
-      await assertProcessAliveAndClean(ctx);
-    },
-    120_000,
-  );
-
-  test(
-    "amended denial follows its denied result without executing the command",
-    async () => {
-      const ctx = await openApprovalPrompt("amended generic denial");
-
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendKeys("Down");
-      await waitForPaneState(ctx.session, "select generic denial", (value) =>
-        hasApprovalSelection(value, 3, COMMAND_NO_CHOICE),
-      );
-      await ctx.session.sendKeys("Tab");
-      await waitForPaneState(ctx.session, "open generic denial amendment", (value) =>
-        hasApprovalSelection(value, 3, COMMAND_NO_AMENDMENT),
-      );
-      await ctx.session.sendLiteralText("inspect the file before changing it");
-      const amended = await waitForPaneState(ctx.session, "type generic denial amendment", (value) =>
-        hasApprovalSelection(value, 3, "No, inspect the file before changing it"),
-      );
-      expectApprovalSelection(amended, 3, "No, inspect the file before changing it");
-
-      await ctx.session.sendKeys("Enter");
-      await ctx.session.waitForText("amended generic denial handled", TIMEOUT);
-      expect(existsSync(join(ctx.root.workspace, "generic-preview-accepted.txt"))).toBe(false);
-      expect(ctx.gateway.requests).toHaveLength(2);
-      const followup = ctx.gateway.requests[1]!.body;
-      expect(requestContainsExactString(
-        followup,
-        "inspect the file before changing it",
-      )).toBe(true);
-      expect(followup.indexOf("tool_permission_denied")).toBeLessThan(
-        followup.indexOf("inspect the file before changing it"),
-      );
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "long approval amendment keeps its tail and cursor visible before exact denial submission",
-    async () => {
-      const ctx = await launchScenario([
-        outerCommandCall(),
-        outerText("long approval amendment handled"),
-      ]);
-      await ctx.session.sendText("Run the generic approval fixture.");
-      const initial = await ctx.session.waitForText(APPROVAL_PROMPT, TIMEOUT);
-      expect(initial).toContain("touch generic-preview-accepted.txt");
-      await ctx.session.resizeWindow(112, 32);
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendKeys("Tab");
-
-      const tailMarker = "TAIL_MARKER_4000";
-      const expected = `${"A".repeat(4000)}${tailMarker}`;
-      await sendPaste(ctx.session, repeatHex(["41"], 4000));
-      await ctx.session.sendLiteralText(tailMarker);
-      const amended = await waitForPaneState(
-        ctx.session,
-        "long approval amendment tail",
-        (value) => value.includes(tailMarker),
-      );
-      expect(amended).toContain(tailMarker);
-
-      const escapes = await ctx.session.capturePaneEscapes();
-      const amendmentRow = escapes.split(/\r?\n/).find((line) =>
-        visibleText(stripAnsi(line)).includes(tailMarker)
-      );
-      expect(amendmentRow).toBeDefined();
-      expect(amendmentRow).toContain("\x1b[7m ");
-
-      await ctx.session.sendKeys("Enter");
-      await ctx.session.waitForText("long approval amendment handled", TIMEOUT);
-      expect(existsSync(join(ctx.root.workspace, "generic-preview-accepted.txt"))).toBe(false);
-      expect(ctx.gateway.requests).toHaveLength(2);
-      expect(requestContainsExactString(ctx.gateway.requests[1]!.body, expected)).toBe(true);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "exact-command option advertises Tab movement before denial amendment",
-    async () => {
-      const ctx = await openApprovalPrompt("exact-command tab contract");
-
-      await ctx.session.sendKeys("Down");
-      let pane = await waitForPaneState(ctx.session, "select exact-command option", (value) =>
-        hasApprovalSelection(value, 2, COMMAND_ALWAYS_CHOICE),
-      );
-      expectApprovalSelection(pane, 2, COMMAND_ALWAYS_CHOICE);
-      expect(pane).toContain("tab options");
-      expect(pane).not.toContain("tab amend");
-
-      await ctx.session.sendKeys("Tab");
-      pane = await waitForPaneState(ctx.session, "tab to denial", (value) =>
-        hasApprovalSelection(value, 3, COMMAND_NO_CHOICE) && value.includes("tab amend"),
-      );
-      expectApprovalSelection(pane, 3, COMMAND_NO_CHOICE);
-
-      await ctx.session.sendKeys("Tab");
-      await waitForPaneState(ctx.session, "open denial amendment after navigation", (value) =>
-        hasApprovalSelection(value, 3, COMMAND_NO_AMENDMENT),
-      );
-      await ctx.session.sendLiteralText("use a safer command");
-      const amended = await waitForPaneState(ctx.session, "type denial after navigation", (value) =>
-        hasApprovalSelection(value, 3, "No, use a safer command"),
-      );
-      expectApprovalSelection(amended, 3, "No, use a safer command");
-
-      await ctx.session.sendKeys("Enter");
-      await ctx.session.waitForText("exact-command tab contract handled", TIMEOUT);
-      expect(existsSync(join(ctx.root.workspace, "generic-preview-accepted.txt"))).toBe(false);
-      expect(requestContainsExactString(
-        ctx.gateway.requests[1]!.body,
-        "use a safer command",
-      )).toBe(true);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval digit submits immediately before ordinary modal input",
-    async () => {
-      const ctx = await openApprovalPrompt("approval digits");
-
-      await ctx.session.sendLiteralText("3");
-      await ctx.session.waitForText("approval digits handled", TIMEOUT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval raw CSI-u digit tails do not submit",
-    async () => {
-      const ctx = await openApprovalPrompt("approval raw csi-u");
-
-      const pane = await sendBytesThenTab(
-        ctx.session,
-        "approval raw csi-u",
-        CSI_U_DIGIT_ONE,
-        (value) => hasApprovalSelection(value, 1, COMMAND_YES_AMENDMENT),
-      );
-      expectApprovalSelection(pane, 1, COMMAND_YES_AMENDMENT);
-      expect(ctx.gateway.requests).toHaveLength(1);
-
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendLiteralText("3");
-      await ctx.session.waitForText("approval raw csi-u handled", TIMEOUT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval fresh ESC restart keeps CSI-u digit tails isolated",
-    async () => {
-      const ctx = await openApprovalPrompt("approval restarted csi-u");
-
-      const pane = await sendBytesThenTab(
-        ctx.session,
-        "approval restarted csi-u",
-        RESTARTED_CSI_U_DIGIT_ONE,
-        (value) => hasApprovalSelection(value, 1, COMMAND_YES_AMENDMENT),
-      );
-      expectApprovalSelection(pane, 1, COMMAND_YES_AMENDMENT);
-      expect(ctx.gateway.requests).toHaveLength(1);
-
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendLiteralText("3");
-      await ctx.session.waitForText("approval restarted csi-u handled", TIMEOUT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval ignores encoded digits through resize thrash until a literal digit submits",
-    async () => {
-      const ctx = await openApprovalPrompt("approval stress");
-
-      for (const [cols, rows] of [[16, 7], [240, 70], [24, 9], [120, 40]] as const) {
-        await ctx.session.resizeWindow(cols, rows);
-        await assertProcessAliveAndClean(ctx);
-      }
-
-      let pane = await waitForPaneState(
-        ctx.session,
-        "approval after resize churn",
-        (value) => hasApprovalSelection(value, 1, COMMAND_YES_CHOICE),
-        TIMEOUT,
-      );
-      expectApprovalSelection(pane, 1, COMMAND_YES_CHOICE);
-      expect(ctx.gateway.requests).toHaveLength(1);
-
-      for (let batch = 0; batch < 4; batch += 1) {
-        await ctx.session.sendHexBytes(repeatHex(CSI_U_DIGIT_ONE, 32));
-      }
-      await ctx.session.sendKeys("Tab");
-      pane = await waitForPaneState(
-        ctx.session,
-        "approval repeated csi-u flood",
-        (value) => hasApprovalSelection(value, 1, COMMAND_YES_AMENDMENT),
-      );
-      expectApprovalSelection(pane, 1, COMMAND_YES_AMENDMENT);
-      expect(ctx.gateway.requests).toHaveLength(1);
-
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendLiteralText("3");
-      await ctx.session.waitForText("approval stress handled", TIMEOUT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "repeated approval and question cycles reset prompt state in one process",
+    "repeated question cycles reset prompt state in one process",
     async () => {
       const cycles = 12;
       const responses: Response[] = [];
       for (let index = 0; index < cycles; index += 1) {
-        responses.push(index % 2 === 0 ? outerCommandCall() : outerQuestionCall());
+        responses.push(outerQuestionCall());
         responses.push(outerText(`decision cycle ${index} handled`));
       }
 
       const ctx = await launchScenario(responses);
       for (let index = 0; index < cycles; index += 1) {
-        const approval = index % 2 === 0;
-        await ctx.session.sendText(
-          approval
-            ? `Run command for cycle ${index}.`
-            : `Ask me which path to take for cycle ${index}.`,
+        await ctx.session.sendText(`Ask me which path to take for cycle ${index}.`);
+        await waitForQuestionPane(
+          ctx.session,
+          `decision cycle ${index} question active`,
+          (value) => hasQuestionSelection(value, 1, "Inspect repo state"),
+          TIMEOUT,
         );
-        if (approval) {
-          await waitForPaneState(
-            ctx.session,
-            `decision cycle ${index} approval active`,
-            (value) => hasApprovalSelection(value, 1, COMMAND_YES_CHOICE),
-          );
-        } else {
-          await waitForQuestionPane(
-            ctx.session,
-            `decision cycle ${index} question active`,
-            (value) => hasQuestionSelection(value, 1, "Inspect repo state"),
-            TIMEOUT,
-          );
-        }
         expect(ctx.gateway.requests).toHaveLength(index * 2 + 1);
 
-        if (approval) {
-          await ctx.session.sendLiteralText("3");
-        } else {
-          await ctx.session.sendLiteralText("2");
-        }
+        await ctx.session.sendLiteralText("2");
 
         await ctx.session.waitForText(`decision cycle ${index} handled`, TIMEOUT);
         expect(ctx.gateway.requests).toHaveLength(index * 2 + 2);
@@ -1968,216 +1179,11 @@ describe.skipIf(SKIP)("tui: decision prompt input isolation", () => {
   );
 
   test(
-    "approval ordinary typing stays modal-owned while Tab still amends",
-    async () => {
-      const ctx = await openApprovalPrompt("approval typing");
-
-      await ctx.session.sendLiteralText(FORBIDDEN_TYPING);
-      const modalPane = await waitForPaneState(ctx.session, "approval ignores ordinary typing", (value) =>
-        value.includes(APPROVAL_PROMPT),
-      );
-      expect(ctx.gateway.requests).toHaveLength(1);
-      expectNoForbiddenComposerText(modalPane);
-
-      await ctx.session.sendKeys("Tab");
-      await ctx.session.sendLiteralText("summarize the command output");
-      const amended = await waitForPaneState(ctx.session, "approval amendment typing", (value) =>
-        hasApprovalSelection(value, 1, "Yes, summarize the command output"),
-      );
-      expectApprovalSelection(amended, 1, "Yes, summarize the command output");
-
-      await ctx.session.sendKeys("Enter");
-      await ctx.session.waitForText("approval typing handled", TIMEOUT);
-      const finalPane = await ctx.session.capturePane();
-      expect(finalPane).toContain("summarize the command output");
-      const terminalTool = finalPane.indexOf("Ran touch generic-preview-accepted.txt");
-      const feedbackCard = finalPane.indexOf("summarize the command output");
-      expect(terminalTool).toBeGreaterThanOrEqual(0);
-      expect(feedbackCard).toBeGreaterThan(terminalTool);
-      expect(requestContainsExactString(
-        ctx.gateway.requests[1]!.body,
-        "summarize the command output",
-      )).toBe(true);
-      expect(ctx.gateway.requests).toHaveLength(2);
-      expect(ctx.gateway.requests.some((request) =>
-        requestContainsExactString(request.body, FORBIDDEN_TYPING)
-      )).toBe(false);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval amendment supports focused editor shortcut alias parity",
-    async () => {
-      const ctx = await openApprovalPrompt("approval shortcut alias parity");
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendKeys("Tab");
-
-      await ctx.session.sendLiteralText("alpha beta gamma");
-      await ctx.session.sendHexBytes(["01"]);
-      await ctx.session.sendLiteralText("[");
-      await ctx.session.sendHexBytes(["05"]);
-      await ctx.session.sendLiteralText("]");
-      await ctx.session.sendHexBytes(["02"]);
-      await ctx.session.sendLiteralText("B");
-      await ctx.session.sendHexBytes(["06"]);
-      await ctx.session.sendLiteralText("F");
-      await waitForPaneState(ctx.session, "approval cursor control aliases", (value) =>
-        hasApprovalSelection(value, 3, "No, [alpha beta gammaB]F"),
-      );
-
-      await ctx.session.sendHexBytes(["15"]);
-      await ctx.session.sendLiteralText("alpha beta gamma");
-      await ctx.session.sendHexBytes(["17"]);
-      await ctx.session.sendLiteralText("W");
-      await waitForPaneState(ctx.session, "approval ctrl-w alias", (value) =>
-        hasApprovalSelection(value, 3, "No, alpha beta W"),
-      );
-
-      await ctx.session.sendHexBytes(["15"]);
-      await ctx.session.sendLiteralText("alpha beta");
-      await ctx.session.sendHexBytes(["01", "1b", "64"]);
-      await waitForPaneState(ctx.session, "approval alt-d alias", (value) =>
-        hasApprovalSelection(value, 3, "No, beta"),
-      );
-      await ctx.session.sendHexBytes(["05", "1b", "7f"]);
-      await waitForPaneState(ctx.session, "approval alt-backspace alias", (value) =>
-        hasApprovalSelection(value, 3, "No"),
-      );
-
-      await ctx.session.sendLiteralText("left right");
-      await ctx.session.sendHexBytes(["01", "06", "0b"]);
-      const finalPane = await waitForPaneState(ctx.session, "approval ctrl-k alias", (value) =>
-        hasApprovalSelection(value, 3, "No, l"),
-      );
-      expectApprovalSelection(finalPane, 3, "No, l");
-
-      await ctx.session.sendKeys("Enter");
-      await ctx.session.waitForText("approval shortcut alias parity handled", TIMEOUT);
-      expect(existsSync(join(ctx.root.workspace, "generic-preview-accepted.txt"))).toBe(false);
-      expect(requestContainsExactString(ctx.gateway.requests[1]!.body, "l")).toBe(true);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval amendment Ctrl+Y cannot yank into the hidden composer",
-    async () => {
-      const sentinel = "hidden approval kill ring";
-      const amendment = "inspect the target before changing it";
-      const probe = "approval composer remains isolated";
-      const ctx = await launchScenario([
-        outerCommandCall(),
-        outerText("approval shortcut isolation handled"),
-        outerText("approval composer probe handled"),
-      ]);
-
-      await primeComposerKillRing(ctx.session, sentinel);
-      await ctx.session.sendText("Run the generic approval fixture.");
-      await ctx.session.waitForText(APPROVAL_PROMPT, TIMEOUT);
-      await ctx.session.sendKeys("Down");
-      await ctx.session.sendKeys("Down");
-      await waitForPaneState(ctx.session, "select denial for shortcut isolation", (value) =>
-        hasApprovalSelection(value, 3, COMMAND_NO_CHOICE),
-      );
-      await ctx.session.sendKeys("Tab");
-      await ctx.session.sendLiteralText(amendment);
-      await ctx.session.sendHexBytes(["19"]);
-      const amended = await waitForPaneState(ctx.session, "approval shortcut isolation", (value) =>
-        hasApprovalSelection(value, 3, `No, ${amendment}`),
-      );
-      expectApprovalSelection(amended, 3, `No, ${amendment}`);
-
-      await ctx.session.sendKeys("Enter");
-      await ctx.session.waitForText("approval shortcut isolation handled", TIMEOUT);
-      expect(existsSync(join(ctx.root.workspace, "generic-preview-accepted.txt"))).toBe(false);
-      expect(requestContainsExactString(ctx.gateway.requests[1]!.body, amendment)).toBe(true);
-
-      await ctx.session.sendText(probe);
-      await ctx.session.waitForText("approval composer probe handled", TIMEOUT);
-      expect(ctx.gateway.requests).toHaveLength(3);
-      expect(requestContainsExactString(ctx.gateway.requests[2]!.body, probe)).toBe(true);
-      expect(ctx.gateway.requests.some((request) =>
-        requestContainsExactString(request.body, sentinel)
-      )).toBe(false);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval amendment accepts bracketed paste without executing early",
-    async () => {
-      const ctx = await openApprovalPrompt("approval amendment paste");
-      const expected = "pasted amendment marker \\x1b[200~[200~[201;1~ tabbed line";
-      const payload = concatHex(
-        textHex("pasted amendment marker "),
-        textHex("\\x1b[200~"),
-        PASTE_START,
-        ["1b", "5b", "32", "30", "31", "3b", "31", "7e"],
-        ["09"],
-        textHex("tabbed"),
-        ["0d"],
-        textHex("line"),
-        ["03"],
-      );
-
-      await ctx.session.sendKeys("Tab");
-      await sendPaste(ctx.session, payload);
-      const amended = await waitForPaneState(ctx.session, "approval amendment paste", (value) =>
-        hasApprovalSelection(value, 1, `Yes, ${expected}`),
-      );
-      expectApprovalSelection(amended, 1, `Yes, ${expected}`);
-      expectNoForbiddenComposerText(amended);
-      expect(ctx.gateway.requests).toHaveLength(1);
-      expectNoDropTrace(ctx.tracePath);
-      expect(readTrace(ctx.tracePath)).not.toContain("approval amendment paste dropped");
-
-      await ctx.session.sendKeys("Enter");
-      await ctx.session.waitForText("approval amendment paste handled", TIMEOUT);
-      const finalPane = await ctx.session.capturePane();
-      expect(finalPane).toContain(expected);
-      expect(finalPane).toContain("Ran touch generic-preview-accepted.txt");
-      expect(ctx.gateway.requests).toHaveLength(2);
-      expect(requestContainsExactString(ctx.gateway.requests[1]!.body, expected)).toBe(true);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval prompt discards bracketed paste controls and nested markers",
-    async () => {
-      const ctx = await openApprovalPrompt("approval paste");
-      const payload = decisionPastePayload();
-
-      await sendPaste(ctx.session, payload);
-      const pane = await waitForPaneState(ctx.session, "approval paste", (value) =>
-        value.includes(APPROVAL_PROMPT),
-      );
-      expectNoForbiddenComposerText(pane);
-      await waitForDropTrace(ctx.tracePath, payload.length, 1);
-
-      await resolveApprovalWithDeny(ctx.session);
-      await ctx.session.waitForText("approval paste handled", TIMEOUT);
-      expectNoForbiddenComposerText(await ctx.session.capturePane());
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "false paste starts do not pin ownership under approval or question prompts",
+    "false paste starts do not pin ownership under question prompts",
     async () => {
       const cases = [
-        { kind: "approval", marker: LEADING_ZERO_START, label: "approval leading-zero" },
-        { kind: "approval", marker: PARAMETERIZED_START, label: "approval parameterized" },
-        { kind: "approval", marker: LONG_PARAMETERIZED_START, label: "approval long-parameterized" },
-        { kind: "question", marker: LEADING_ZERO_START, label: "question leading-zero" },
-        { kind: "question", marker: PARAMETERIZED_START, label: "question parameterized" },
+        { marker: LEADING_ZERO_START, label: "question leading-zero" },
+        { marker: PARAMETERIZED_START, label: "question parameterized" },
       ] as const;
 
       for (const scenario of cases) {
@@ -2185,54 +1191,22 @@ describe.skipIf(SKIP)("tui: decision prompt input isolation", () => {
           await session.kill();
           session = null;
         }
-        const ctx = scenario.kind === "approval"
-          ? await openApprovalPrompt(scenario.label)
-          : await openQuestionPrompt(scenario.label);
+        const ctx = await openQuestionPrompt(scenario.label);
 
         await ctx.session.sendHexBytes(scenario.marker);
         await assertProcessAliveAndClean(ctx);
         const pane = await waitForPaneState(ctx.session, scenario.label, (value) =>
-          scenario.kind === "approval"
-            ? value.includes(APPROVAL_PROMPT)
-            : value.includes(QUESTION_PROMPT),
+          value.includes(QUESTION_PROMPT),
         );
-        if (scenario.kind === "question") await expectQuestionSelection(ctx.session, 1, "Inspect repo state");
+        await expectQuestionSelection(ctx.session, 1, "Inspect repo state");
         expectNoDropTrace(ctx.tracePath);
 
-        if (scenario.kind === "approval") {
-          await resolveApprovalWithDeny(ctx.session);
-        } else {
-          await resolveQuestionWithSecondOption(ctx.session);
-        }
+        await resolveQuestionWithSecondOption(ctx.session);
         await ctx.session.waitForText(`${scenario.label} handled`, TIMEOUT);
         await assertProcessAliveAndClean(ctx);
       }
     },
     TIMEOUT * 2,
-  );
-
-  test(
-    "approval paste start re-synchronizes after an incomplete generic escape prefix",
-    async () => {
-      const ctx = await openApprovalPrompt("opening resync");
-
-      await ctx.session.sendHexBytes([
-        "1b", "5b", "32", "30",
-        "1b", "5b", "32", "30", "30", "7e",
-        "78",
-        "1b", "5b", "32", "30", "31", "7e",
-      ]);
-      const pane = await waitForPaneState(ctx.session, "opening resync", (value) =>
-        value.includes(APPROVAL_PROMPT),
-      );
-      expectNoForbiddenComposerText(pane);
-      await waitForDropTrace(ctx.tracePath, 1, 1);
-
-      await resolveApprovalWithDeny(ctx.session);
-      await ctx.session.waitForText("opening resync handled", TIMEOUT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
   );
 
   test(
@@ -2295,43 +1269,6 @@ describe.skipIf(SKIP)("tui: decision prompt input isolation", () => {
       await assertProcessAliveAndClean(escCtx);
     },
     90_000,
-  );
-
-  test(
-    "approval paste closes only on exact end markers at boundary cases",
-    async () => {
-      const ctx = await openApprovalPrompt("delimiter boundary");
-      const longDigits = textHex("9".repeat(80));
-      const cases = [
-        { label: "incomplete candidate", payload: ["1b", "5b", "32", "30"], bytes: 4 },
-        { label: "content esc", payload: ["1b"], bytes: 1 },
-        {
-          label: "parameterized false end",
-          payload: concatHex(["1b", "5b", "32", "30", "31", "3b", "31", "7e"], textHex("q")),
-          bytes: 9,
-        },
-        {
-          label: "long numeric payload",
-          payload: concatHex(["1b", "5b"], longDigits),
-          bytes: 82,
-        },
-      ] as const;
-
-      for (const row of cases) {
-        await sendPaste(ctx.session, row.payload);
-        const pane = await waitForPaneState(ctx.session, row.label, (value) =>
-          value.includes(APPROVAL_PROMPT),
-        );
-        expectNoForbiddenComposerText(pane);
-        await waitForDropTrace(ctx.tracePath, row.bytes, 1);
-        await assertProcessAliveAndClean(ctx);
-      }
-
-      await resolveApprovalWithDeny(ctx.session);
-      await ctx.session.waitForText("delimiter boundary handled", TIMEOUT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
   );
 
   test.each(["option", "freeform", "immediate"] as const)(
@@ -3068,31 +2005,6 @@ describe.skipIf(SKIP)("tui: decision prompt input isolation", () => {
 
       await ctx.session.sendKeys("Enter");
       await ctx.session.waitForText("question freeform narrow hint handled", TIMEOUT);
-      await assertProcessAliveAndClean(ctx);
-    },
-    TIMEOUT,
-  );
-
-  test(
-    "approval hint keeps enter and esc guidance at 60x12",
-    async () => {
-      const ctx = await launchScenario([
-        outerCommandCall(),
-        outerText("approval narrow hint handled"),
-      ]);
-      await ctx.session.sendText("Run the marker command.");
-      await ctx.session.waitForText(APPROVAL_PROMPT, TIMEOUT);
-      await ctx.session.resizeWindow(60, 12);
-
-      const pane = await waitForPaneState(
-        ctx.session,
-        "approval narrow hint",
-        (value) => value.includes("enter confirm    esc cancel"),
-      );
-      expect(pane).toContain("1–3 choose now    enter confirm    esc cancel");
-
-      await resolveApprovalWithDeny(ctx.session);
-      await ctx.session.waitForText("approval narrow hint handled", TIMEOUT);
       await assertProcessAliveAndClean(ctx);
     },
     TIMEOUT,

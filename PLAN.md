@@ -9,7 +9,7 @@
 |---|---|---|
 | orchestrator 复杂度削减（P1-P4） | P1/P2/P3 完成（ISSUE-85/86 归档）；P4 待拍板 | 长期按需，逐块抽决策纯函数 |
 | 基线预存测试失败清理 | 已完成（ISSUE-88 归档，88c9cbfe6a）；history_snapshot 备案待拍板 | 根治需升 cache format_version/absentFromCaches，属产品小修 |
-| full-access 审批残壳清理（两波） | ①审批 UI 全链施工中；②审批管道+评估死分支待拍板 | ①约 6,300 行入口恒死可静态证明；②约 3,000 行需收窄 admission |
+| full-access 审批残壳清理（两波） | ①审批 UI 全链已完成；②审批管道+评估死分支待拍板 | ②约 3,000 行需收窄 admission；remember/revoke 预核已随①删除而失效 |
 | ISSUE-69 provider 原生压缩移植 | 挂起（用户拍板不管） | 重开条件见 issues/ISSUE-69.md |
 | 去掉 subagent 模块 | 已完成（ISSUE-87 归档，8a5e202688） | legacy 容忍保留；clone 委托保留（非 subagent 专用） |
 
@@ -76,7 +76,7 @@ P1 独立小轮 → P2+P3 同轮 conductor（TDD 红先行 + 三签 + 真机门�
 
 前提: 权限波后 initMode 强制 .yolo，approval_prompt.isActive 恒 false / projection 恒 null（approval_prompt.zig:61/:67），审批 UI 全链生产不可达。
 
-### ① 审批 UI 全链（施工中，用户指令「先录入PLAN，再开始处理①」）
+### ① 审批 UI 全链（已完成 2027-01-01）
 
 删除面（实测 2027-01-01）:
 - src/core/permissions/approval_amendment.zig 418 行（全仓零导入者，纯死文件）
@@ -87,6 +87,8 @@ P1 独立小轮 → P2+P3 同轮 conductor（TDD 红先行 + 三签 + 真机门�
 - 接触面 32 个 src 文件（含测试）
 
 保留（安全边界，与模式无关）: safe_git/direct_command 解析与 repo-config 钩子关闭、command_effect 免审计划、session codec grants/rules 解析容忍、permission_mode/--yolo 配置壳。
+
+落地记录: 红测守门 ca46010097（agents 不得复活审批 prompt）；src 删除+接触面收窄，/permissions remember/revoke 与面板行一并删除；E2E 适配含 --profile main 启动点补齐、Commands 35→36 期望修正、状态行 auto→full access 文案、19 条分类器测试与 auto-mode-reliability 删除（corpus/weights 同步清理）。验证: zig build/fmt/public-surface/四边界/corpus 全 0；tui-resume 75 条全绿（74+1 单跑）、tui-resize 54/0、navigation 39/0、decision-prompts 32/0、file-tool-permissions 2/0；真机 tmux 驱动 /help、/quit 正常。备案: tui-performance skills 3 条在基线 ca46010097 同样失败（预存债，非本波回归）。
 
 ### ② 审批请求管道+评估死分支（待拍板）
 

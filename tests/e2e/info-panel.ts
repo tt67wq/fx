@@ -44,8 +44,6 @@ export const PERMISSIONS_PANEL_LABELS = [
   "Session grants",
   "Saved rules",
   "Change mode",
-  "Remember",
-  "Revoke",
 ] as const;
 
 /// Each panel's title, the command that opens it, and its labels. A label

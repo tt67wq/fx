@@ -4,7 +4,6 @@ const display_width = @import("../shared/display_width.zig");
 pub const Owner = enum {
     composer,
     question_freeform,
-    approval_amendment,
 };
 
 pub const Scalar = struct {
@@ -181,9 +180,9 @@ test "text scalar admission drops an incomplete scalar when its owner changes" {
 }
 
 test "text scalar reset reports pending ownership without mutating input" {
-    const pending = advance(.{}, .approval_amendment, 0xE2).next;
+    const pending = advance(.{}, .question_freeform, 0xE2).next;
     const transition = reset(pending);
-    try std.testing.expectEqual(Owner.approval_amendment, transition.dropped.?.owner);
+    try std.testing.expectEqual(Owner.question_freeform, transition.dropped.?.owner);
     try std.testing.expectEqual(@as(usize, 1), transition.dropped.?.bytes);
     try std.testing.expect(!hasPending(transition.next));
 }

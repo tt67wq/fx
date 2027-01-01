@@ -101,7 +101,7 @@ class PgsoQualificationTests(unittest.TestCase):
         self.assertEqual(50.0, percentile(samples, 0.50))
         self.assertEqual(95.0, percentile(samples, 0.95))
 
-    def test_production_plans_cover_five_startup_and_six_heavy_workloads(self) -> None:
+    def test_production_plans_cover_five_startup_and_two_heavy_workloads(self) -> None:
         self.assertEqual(5, len(STARTUP_COMMANDS))
         workload_names = tuple(
             workload.name
@@ -112,22 +112,17 @@ class PgsoQualificationTests(unittest.TestCase):
             (
                 "file-index-100k",
                 "ui-activity",
-                "approval-transcript",
-                "approval-diff",
-                "approval-combined",
-                "approval-payload",
             ),
             workload_names,
         )
         self.assertEqual(
-            ("file_index", "ui_activity", "approval_review"),
+            ("file_index", "ui_activity"),
             tuple(plan.selector for plan in BENCHMARK_PLANS),
         )
         self.assertEqual(
             (
                 "file-index-bench",
                 "ui-activity-progress-bench",
-                "approval-review-bench",
             ),
             tuple(plan.profile_module for plan in BENCHMARK_PLANS),
         )
@@ -143,11 +138,11 @@ class PgsoQualificationTests(unittest.TestCase):
             select_startup_commands(("missing",))
 
     def test_heavy_selection_keeps_only_the_assigned_workload(self) -> None:
-        selected = select_benchmark_plans(("approval-diff",))
+        selected = select_benchmark_plans(("ui-activity",))
 
         self.assertEqual(1, len(selected))
-        self.assertEqual("approval_review", selected[0].selector)
-        self.assertEqual(("approval-diff",), tuple(item.name for item in selected[0].workloads))
+        self.assertEqual("ui_activity", selected[0].selector)
+        self.assertEqual(("ui-activity",), tuple(item.name for item in selected[0].workloads))
 
     def test_heavy_selection_rejects_duplicate_assignments(self) -> None:
         with self.assertRaisesRegex(PgsoError, "duplicate heavy workload"):

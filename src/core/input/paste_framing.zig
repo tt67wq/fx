@@ -10,7 +10,6 @@ pub const Owner = enum {
     composer,
     decision_prompt,
     question_freeform,
-    approval_amendment,
 };
 
 pub const InputLimits = struct {
@@ -27,7 +26,7 @@ pub const InputLimits = struct {
     pub fn forOwner(self: InputLimits, owner: Owner) usize {
         return switch (owner) {
             .composer => self.composer_bytes,
-            .none, .decision_prompt, .question_freeform, .approval_amendment => self.decision_bytes,
+            .none, .decision_prompt, .question_freeform => self.decision_bytes,
         };
     }
 };
@@ -109,7 +108,7 @@ pub const State = struct {
         switch (self.owner) {
             .none => return,
             .decision_prompt => self.decision_bytes +|= 1,
-            .composer, .question_freeform, .approval_amendment => {
+            .composer, .question_freeform => {
                 if (byte == 0x1b) {
                     self.end_candidate_buffer_len = self.buffer.items.len;
                     self.end_candidate_overflow_bytes = self.overflow_bytes;
@@ -122,7 +121,6 @@ pub const State = struct {
                 const accepts_byte = switch (self.owner) {
                     .composer => captured_byte == '\r' or captured_byte == '\n' or captured_byte == '\t' or is_printable,
                     .question_freeform => captured_byte == '\r' or captured_byte == '\n' or is_printable,
-                    .approval_amendment => captured_byte == '\r' or captured_byte == '\n' or captured_byte == '\t' or is_printable,
                     .none, .decision_prompt => false,
                 };
                 if (accepts_byte) {
@@ -140,7 +138,7 @@ pub const State = struct {
         switch (self.owner) {
             .none => {},
             .decision_prompt => self.decision_bytes -|= paste_end_marker.len,
-            .composer, .question_freeform, .approval_amendment => {
+            .composer, .question_freeform => {
                 self.buffer.items.len = @min(
                     self.buffer.items.len,
                     self.end_candidate_buffer_len,
@@ -166,7 +164,7 @@ pub const State = struct {
         return switch (self.owner) {
             .none => 0,
             .decision_prompt => self.decision_bytes,
-            .composer, .question_freeform, .approval_amendment => self.buffer.items.len,
+            .composer, .question_freeform => self.buffer.items.len,
         };
     }
 
@@ -250,7 +248,7 @@ pub const State = struct {
                         "decision prompt paste dropped bytes={d} reason={s}",
                         .{ self.decision_bytes, resetReasonName(reason) },
                     ),
-                    .composer, .question_freeform, .approval_amendment => {
+                    .composer, .question_freeform => {
                         if (self.buffer.items.len > 0) {
                             debug_trace.logf(
                                 "input",
@@ -313,7 +311,6 @@ fn ownerLabel(owner: Owner) []const u8 {
         .none, .composer => "composer",
         .decision_prompt => "decision prompt",
         .question_freeform => "question freeform",
-        .approval_amendment => "approval amendment",
     };
 }
 
@@ -438,7 +435,7 @@ test "begin handling makes framing inactive and retains captured bytes" {
     try std.testing.expectEqual(@as(usize, 0), state.end_match_len);
 }
 
-test "question and approval paste keep their owner-specific safe bytes" {
+test "question paste keeps its owner-specific safe bytes" {
     var question: State = .{};
     defer question.deinit(std.testing.allocator);
     question.begin(.question_freeform, std.math.maxInt(usize));
@@ -446,22 +443,6 @@ test "question and approval paste keep their owner-specific safe bytes" {
         try question.consumeByte(std.testing.allocator, byte);
     }
     try std.testing.expectEqualStrings("one\r two", question.buffer.items);
-
-    var amendment: State = .{};
-    defer amendment.deinit(std.testing.allocator);
-    amendment.begin(.approval_amendment, std.math.maxInt(usize));
-    const payload = "pasted amendment marker " ++
-        "\\x1b[200~" ++
-        "\x1b[200~" ++
-        "\x1b[201;1~" ++
-        "\t\r\x03";
-    for (payload ++ paste_end_marker) |byte| {
-        try amendment.consumeByte(std.testing.allocator, byte);
-    }
-    try std.testing.expectEqualStrings(
-        "pasted amendment marker \\x1b[200~[200~[201;1~\t\r",
-        amendment.buffer.items,
-    );
 }
 
 test "capturing remains active when a delivery epoch ends before the marker" {

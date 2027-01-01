@@ -1,7 +1,6 @@
 const std = @import("std");
 const testing_allocator = @import("../../core/shared/testing_allocator.zig");
 const question_prompt = @import("../../core/agent/question_prompt.zig");
-const approval_decision = @import("../../core/permissions/approval_decision.zig");
 const paste_blocks = @import("../../core/input/pasted_blocks.zig");
 const core_input_runtime = @import("../../core/input/runtime.zig");
 const native_clear_probe_runtime = @import("native_clear_probe.zig");
@@ -57,80 +56,6 @@ const InputEscapeAction = input_action.Action;
 const MouseInput = escape_parser.MouseInput;
 
 pub const shortcutFromControlByte = shortcuts.fromControlByte;
-
-pub fn approvalActionFromByte(byte: u8) ?approval_decision.Action {
-    return switch (byte) {
-        3 => .deny,
-        '\r', '\n' => .submit,
-        '\t' => .tab,
-        0x7F, 0x08 => .backspace,
-        '1'...'3' => .{ .number = byte - '1' },
-        else => if (byte >= 0x20 and byte <= 0x7E)
-            .{ .insert_ascii = byte }
-        else
-            null,
-    };
-}
-
-fn approvalDraftActionFromShortcut(
-    action: input_action.ShortcutAction,
-) ?approval_decision.DraftAction {
-    return switch (action) {
-        .move => |intent| switch (intent.kind) {
-            .character_left => .cursor_left,
-            .character_right => .cursor_right,
-            .line_start, .draft_start => .cursor_home,
-            .line_end, .draft_end => .cursor_end,
-            .word_left => .cursor_word_left,
-            .word_right => .cursor_word_right,
-            else => null,
-        },
-        .delete_forward => .delete_next,
-        .delete_word_left => .delete_word_left,
-        .delete_whitespace_word_left => .delete_whitespace_word_left,
-        .delete_word_right => .delete_word_right,
-        .delete_to_line_start => .delete_to_line_start,
-        .delete_to_line_end => .delete_to_line_end,
-        else => null,
-    };
-}
-
-fn approvalDraftActionFromControlByte(byte: u8) ?approval_decision.DraftAction {
-    const action = shortcuts.fromFocusedEditorControlByte(byte) orelse return null;
-    return approvalDraftActionFromShortcut(action);
-}
-
-fn approvalActionFromRawByte(byte: u8) ?approval_decision.Action {
-    if (approvalDraftActionFromControlByte(byte)) |edit| {
-        return .{ .edit_draft = edit };
-    }
-    return approvalActionFromByte(byte);
-}
-
-fn withApprovalInput(
-    ingress: input_action.TerminalInputIngress,
-) input_action.TerminalInputIngress {
-    var typed = ingress;
-    const event = typed.event orelse return typed;
-    typed.event = switch (event) {
-        .raw => |raw| input_action.TerminalInputEvent{ .raw = .{
-            .byte = raw.byte,
-            .composer_shortcut = raw.composer_shortcut,
-            .approval_action = approvalActionFromRawByte(raw.byte),
-        } },
-        .action => |decoded| input_action.TerminalInputEvent{ .action = .{
-            .action = decoded.action,
-            .composer_shortcut = decoded.composer_shortcut,
-            .approval_focused_edit = if (decoded.composer_shortcut) |shortcut|
-                approvalDraftActionFromShortcut(shortcut)
-            else
-                null,
-            .cancel_pending = decoded.cancel_pending,
-        } },
-        .paste_byte => event,
-    };
-    return typed;
-}
 
 fn questionActionFromByte(
     byte: u8,
@@ -236,7 +161,6 @@ fn withQuestionInput(
         .raw => |raw| input_action.TerminalInputEvent{ .raw = .{
             .byte = raw.byte,
             .composer_shortcut = raw.composer_shortcut,
-            .approval_action = raw.approval_action,
             .question_action = questionActionFromRawByte(
                 raw.byte,
                 freeform_selected,
@@ -245,7 +169,6 @@ fn withQuestionInput(
         .action => |decoded| input_action.TerminalInputEvent{ .action = .{
             .action = decoded.action,
             .composer_shortcut = decoded.composer_shortcut,
-            .approval_focused_edit = decoded.approval_focused_edit,
             .question_action = questionActionFromDecoded(
                 decoded.action,
                 decoded.composer_shortcut,
@@ -370,51 +293,6 @@ test "terminal reply ownership precedes active paste transport" {
     try std.testing.expectEqual(
         TerminalInputOwner.paste,
         terminalInputOwner(&monitor, true),
-    );
-}
-
-test "approval bytes translate to typed decision actions" {
-    try std.testing.expectEqual(approval_decision.Action.deny, approvalActionFromByte(3).?);
-    try std.testing.expectEqual(approval_decision.Action.submit, approvalActionFromByte('\r').?);
-    try std.testing.expectEqual(approval_decision.Action.tab, approvalActionFromByte('\t').?);
-    try std.testing.expectEqual(approval_decision.Action.backspace, approvalActionFromByte(0x7F).?);
-    try std.testing.expectEqual(
-        approval_decision.Action{ .number = 2 },
-        approvalActionFromByte('3').?,
-    );
-    try std.testing.expectEqual(
-        approval_decision.Action{ .insert_ascii = 'x' },
-        approvalActionFromByte('x').?,
-    );
-    try std.testing.expect(approvalActionFromByte(0x80) == null);
-}
-
-test "terminal input carries typed approval decisions and focused edits" {
-    var runtime = Runtime{};
-    defer runtime.deinit(std.testing.allocator);
-    const context: input_action.TerminalDecodeContext = .{
-        .now_ms = 1,
-        .paste_active = false,
-        .cancel_pending = false,
-    };
-
-    const decision = runtime.decodeTerminalByte('3', context);
-    try std.testing.expectEqual(
-        approval_decision.Action{ .number = 2 },
-        decision.event.?.raw.approval_action.?,
-    );
-
-    const focused_control = runtime.decodeTerminalByte(1, context);
-    try std.testing.expectEqual(
-        approval_decision.Action{ .edit_draft = .cursor_home },
-        focused_control.event.?.raw.approval_action.?,
-    );
-
-    _ = runtime.decodeTerminalByte(0x1b, context);
-    const focused_escape = runtime.decodeTerminalByte('d', context);
-    try std.testing.expectEqual(
-        approval_decision.DraftAction.delete_word_right,
-        focused_escape.event.?.action.approval_focused_edit.?,
     );
 }
 
@@ -668,7 +546,7 @@ pub const Runtime = struct {
     ) input_action.TerminalInputIngress {
         if (context.paste_active) return terminal_action_decoder.pasteByteIngress(byte);
         return withQuestionInput(
-            withApprovalInput(self.terminal_action_decoder.feed(byte, context)),
+            self.terminal_action_decoder.feed(byte, context),
             context.question_freeform_selected,
         );
     }

@@ -31,7 +31,6 @@ const event_loop = @import("../../ui/event_loop.zig");
 const surface_frame = @import("../../ui/footer/surface_frame.zig");
 const surface_invalidation = @import("../../ui/footer/surface_invalidation.zig");
 const interaction_state = @import("../../ui/footer/interaction_state.zig");
-const approval_prompt = @import("../permissions/approval_prompt.zig");
 const render_input = @import("../../ui/footer/render_input.zig");
 const picker_presentation = @import("../../ui/footer/picker_presentation.zig");
 const input_presentation = @import("../../ui/footer/input_presentation.zig");
@@ -40,7 +39,6 @@ const render_request = @import("../../ui/render_request.zig");
 const ui_input = @import("../../ui/input/runtime.zig");
 const input_visual_layout = @import("../../ui/input/visual_layout.zig");
 const registered_entities = @import("../input/registered_entities.zig");
-const approval_screen = @import("../../ui/approval_screen.zig");
 const full_transcript_screen = @import("../../ui/full_transcript_screen.zig");
 const session_child_store = @import("../session/session_child_store.zig");
 const render_engine = @import("../../ui/render_engine.zig");
@@ -132,7 +130,6 @@ const SurfaceFrameShell = struct {
 
 const RenderReconciliation = union(enum) {
     inline_render: InlineRenderReconciliation,
-    file_approval_screen,
     frame_result: FrameAttemptResult,
 };
 
@@ -402,19 +399,6 @@ fn buildSteeringProjection(comptime App: type, app: *App) !SteeringProjection {
         snapshot.pending_feedback = &.{};
     }
     return projection;
-}
-
-noinline fn approvalScreenNeedsClear(
-    screen_active: bool,
-    request: permission_request.PermissionRequest,
-    layout: types.Layout,
-    commit: ?interaction_state.ApprovalScreenCommit,
-) bool {
-    if (!screen_active) return true;
-    const prior = commit orelse return true;
-    return prior.request_id != request.id or
-        prior.rows != layout.rows or
-        prior.cols != layout.cols;
 }
 
 pub fn Runtime(comptime App: type) type {
@@ -1088,7 +1072,7 @@ pub fn Runtime(comptime App: type) type {
             return .init(app, transcriptInputPending);
         }
 
-        fn reconcileBeforeFrameRender(app: *App, agent: *AppAgent, queued_rows: usize) !RenderReconciliation {
+        fn reconcileBeforeFrameRender(app: *App, agent: *AppAgent) !RenderReconciliation {
             if (comptime !@hasField(App, "terminal")) return .{ .inline_render = .{} };
 
             if (try app_lifecycle.recoverFullTranscriptDriftBeforeRender(
@@ -1116,53 +1100,7 @@ pub fn Runtime(comptime App: type) type {
                 }
             }
 
-            const approval = shownApproval(app, agent);
-            if (approval) |projection| {
-                const approval_screen_active = try approval_screen.needsScreen(
-                    app.alloc,
-                    projection.request,
-                    app.shell.layout,
-                    queued_rows,
-                );
-                if (app.terminal.catalogMenuScreenActive()) {
-                    try app_lifecycle.leaveCatalogMenuScreen(&app.terminal, &app.shell, &app.metrics);
-                    if (!approval_screen_active) try requestNormalViewportRecovery(app);
-                }
-                switch (try app_lifecycle.transitionFullTranscriptForApproval(
-                    app.alloc,
-                    &app.terminal,
-                    &app.shell,
-                    &app.metrics,
-                    approval_screen_active,
-                )) {
-                    .inactive, .handed_off => {},
-                    .closed => {
-                        try requestNormalViewportRecovery(app);
-                    },
-                }
-                if (approval_screen_active) return .file_approval_screen;
-            }
-
-            const terminal_transition = app_lifecycle.approvalInlineRestoreTransition(
-                &app.terminal,
-            );
-            switch (terminal_transition) {
-                .none => {},
-                .restore_normal_screen => {
-                    if (!question_active and approval == null and
-                        (settingsMenuActive(app) or helpMenuActive(app) or
-                            skillsMenuActive(app) or modelMenuActive(app) or
-                            sessionMenuActive(app, agent) or forkMenuActive(app, agent) or effortMenuActive(app) or agentsMenuActive(app)))
-                    {
-                        app.shell.render_requests.request(.footer);
-                    }
-                    return .{ .inline_render = .{
-                        .terminal_transition = terminal_transition,
-                    } };
-                },
-            }
-
-            if (!question_active and approval == null and (settingsMenuActive(app) or helpMenuActive(app) or skillsMenuActive(app) or modelMenuActive(app) or sessionMenuActive(app, agent) or forkMenuActive(app, agent) or effortMenuActive(app) or agentsMenuActive(app))) {
+            if (!question_active and (settingsMenuActive(app) or helpMenuActive(app) or skillsMenuActive(app) or modelMenuActive(app) or sessionMenuActive(app, agent) or forkMenuActive(app, agent) or effortMenuActive(app) or agentsMenuActive(app))) {
                 if (try app_lifecycle.closeFullTranscriptIfActive(
                     app.alloc,
                     &app.terminal,
@@ -1219,9 +1157,8 @@ pub fn Runtime(comptime App: type) type {
             );
             const file_picker_receipt = input_completion_runtime.CompletionRuntime(App).filePickerView(app).receipt;
             var footer_ctx = main_footer_ctx;
-            const render_reconciliation = switch (try reconcileBeforeFrameRender(app, agent, render_input.steeringBannerRows(footer_ctx, app.shell.layout.cols))) {
+            const render_reconciliation = switch (try reconcileBeforeFrameRender(app, agent)) {
                 .inline_render => |inline_render| inline_render,
-                .file_approval_screen => return renderApprovalScreen(app, agent),
                 .frame_result => |result| return result,
             };
             const presentation_commits_transcript = !render_reconciliation.alternate_screen_owns_rendering;
@@ -1271,7 +1208,6 @@ pub fn Runtime(comptime App: type) type {
                     presentation_shell.footer_reserved_base_rows = footer_reserved_base_rows_before_footer_prepare;
                 }
             }
-            const visible_approval = shownApproval(app, agent);
             {
                 footer_ctx.transcript_depth = presentation_shell.transcriptPresentationDepth();
                 if (presentation_shell.fullTranscriptActive()) {
@@ -1292,7 +1228,6 @@ pub fn Runtime(comptime App: type) type {
                 footer_measurement = try surface_frame.measureSurfaceFooter(
                     app.alloc,
                     presentation_shell,
-                    visible_approval,
                     footer_ctx,
                 );
                 const omitted_entry_id: ?u32 = if (!presentation_shell.fullTranscriptActive() and footer_measurement != null) switch (footer_measurement.?.activity_projection) {
@@ -1518,7 +1453,6 @@ pub fn Runtime(comptime App: type) type {
                         app.alloc,
                         presentation_shell,
                         &frame_redraw,
-                        visible_approval,
                         footer_ctx,
                         measurement,
                         solved_plan,
@@ -1776,14 +1710,6 @@ pub fn Runtime(comptime App: type) type {
                 app.terminal.alternate_frame_layout =
                     render_engine.frame_layout.CommittedLayoutSnapshot.fromLayout(committed_layout);
             }
-            if (result.is_committed()) {
-                switch (render_reconciliation.terminal_transition) {
-                    .none => {},
-                    .restore_normal_screen => app_lifecycle.commitApprovalInlineRestore(
-                        &app.terminal,
-                    ),
-                }
-            }
             if (result.is_committed() and presentation_commits_transcript) {
                 restore_footer_prepare_state = false;
                 presentation_shell.has_committed_frame = true;
@@ -1829,138 +1755,6 @@ pub fn Runtime(comptime App: type) type {
             };
         }
 
-        fn renderApprovalScreen(app: *App, agent: *AppAgent) !FrameAttemptResult {
-            const approval = agent.approval_prompt.projection() orelse return error.MissingApprovalRequest;
-            const request = approval.request;
-            const clear_display = approvalScreenNeedsClear(
-                app.terminal.fileApprovalScreenActive(),
-                request,
-                app.shell.layout,
-                app.approval_screen.screen_commit,
-            );
-            app.approval_screen.invalidateScreenCommit();
-            app_lifecycle.enterApprovalScreen(
-                &app.terminal,
-                &app.shell,
-                &app.metrics,
-            ) catch |err| return failApprovalScreen(app, agent, request.id, err);
-            if (app.shell.shadow_vt) |grid| {
-                if (grid.cols != app.shell.layout.cols or
-                    grid.rows != app.shell.layout.rows)
-                {
-                    grid.resize(
-                        app.shell.layout.cols,
-                        app.shell.layout.rows,
-                    ) catch |err| return failApprovalScreen(app, agent, request.id, err);
-                }
-            }
-
-            var transcript_source: ?transcript_runtime.TranscriptPreparationSource = null;
-            defer if (transcript_source) |*source| source.deinit(app.alloc);
-            const transcript_document: approval_screen.TranscriptDocument = switch (approval_screen.transcriptDocumentPlan(
-                approval,
-                &app.approval_screen,
-                app.shell.notebook.entries.items,
-                app.shell.layout,
-            ) catch |err| return failApprovalScreen(app, agent, request.id, err)) {
-                .none => .none,
-                .progressive => |present| .{ .progressive = present },
-                .projected => blk: {
-                    transcript_source = app.shell.cachedTranscriptSource(app.alloc) catch |err|
-                        return failApprovalScreen(app, agent, request.id, err);
-                    break :blk .{ .projected = transcript_source.?.bytes };
-                },
-            };
-
-            var screen = approval_screen.paint(
-                app.alloc,
-                approval,
-                &app.approval_screen,
-                transcript_document,
-                app.shell.layout,
-                clear_display,
-            ) catch |err| return failApprovalScreen(app, agent, request.id, err);
-            defer screen.deinit(app.alloc);
-
-            app_lifecycle.setApprovalScreenMouseTracking(
-                &app.terminal,
-                &app.shell,
-                &app.metrics,
-                request.file != null or screen.document_scrollable,
-            ) catch |err| return failApprovalScreen(app, agent, request.id, err);
-
-            app_lifecycle.writeLifecycleTerminalBytes(
-                &app.shell,
-                &app.metrics,
-                screen.bytes,
-            ) catch |err| return failApprovalScreen(app, agent, request.id, err);
-
-            app.approval_screen.recordScreenCommit(request.id, .{
-                .request_id = request.id,
-                .rows = app.shell.layout.rows,
-                .cols = app.shell.layout.cols,
-                .file_identity_visible = screen.file_identity_visible,
-                .all_decision_controls_visible = screen.all_decision_controls_visible,
-                .changed_or_notice_visible = screen.changed_or_notice_visible,
-                .document_scrollable = screen.document_scrollable,
-            });
-            app.shell.ui_observer.observeAlternateScreen(app.alloc, .{
-                .request_id = request.id,
-                .rows = app.shell.layout.rows,
-                .cols = app.shell.layout.cols,
-                .file_identity_visible = screen.file_identity_visible,
-                .all_decision_controls_visible = screen.all_decision_controls_visible,
-                .changed_or_notice_visible = screen.changed_or_notice_visible,
-                .document_scrollable = screen.document_scrollable,
-            });
-            if (screen.needs_full_file_projection) {
-                app.shell.render_requests.request(.modal);
-            }
-            return .{
-                .shadow_state = .committed,
-                .animation_visible = false,
-            };
-        }
-
-        fn failApprovalScreen(
-            app: *App,
-            agent: *AppAgent,
-            request_id: u64,
-            err: anyerror,
-        ) !FrameAttemptResult {
-            debug_trace.logf(
-                "permission",
-                "approval_screen_failed request_id={d} err={s}",
-                .{ request_id, @errorName(err) },
-            );
-            _ = app_lifecycle.leaveApprovalScreen(
-                &app.terminal,
-                &app.shell,
-                &app.metrics,
-            ) catch |leave_err| {
-                debug_trace.logf(
-                    "permission",
-                    "approval_screen_leave_failed reason=screen_failure err={s}",
-                    .{@errorName(leave_err)},
-                );
-            };
-            switch (agent.worker.submitPermissionResponse(
-                request_id,
-                permission_request.OwnedPermissionResponse.init(app.alloc, .deny, null),
-            )) {
-                .accepted => {
-                    agent.approval_prompt.clearWithReason(app.alloc, "screen_failure");
-                    app.approval_screen.clear();
-                },
-                .stale, .no_pending => {},
-            }
-            app.shell.render_requests.request(.modal);
-            return .{
-                .shadow_state = .committed,
-                .animation_visible = false,
-            };
-        }
-
         pub noinline fn requestNormalViewportRecovery(app: *App) !void {
             if (comptime @hasField(App, "terminal")) {
                 if (app.terminal.alternate_screen_owner != .none) return;
@@ -1989,14 +1783,9 @@ pub fn Runtime(comptime App: type) type {
         }
 
         // The open agent list takes the footer from the shown agent's
-        // approval or question, so the list stays visible while it previews
-        // an agent that is waiting. The prompt itself is untouched and
+        // question, so the list stays visible while it previews an agent
+        // that is waiting. The prompt itself is untouched and
         // returns when the list closes.
-        fn shownApproval(app: *const App, agent: *AppAgent) ?approval_prompt.Projection {
-            if (agentsMenuActive(app)) return null;
-            return agent.approval_prompt.projection();
-        }
-
         fn shownQuestion(app: *const App, agent: *AppAgent) ?question_prompt.Projection {
             if (agentsMenuActive(app)) return null;
             return agent.question_prompt.projection();
@@ -3791,7 +3580,6 @@ const CoordinatorTestApp = struct {
     metrics: types.Metrics = .{},
     input_runtime: core_input_runtime.Runtime = .{},
     terminal_input_runtime: ui_input.Runtime = .{},
-    approval_screen: interaction_state.ApprovalScreenState = .{},
     selected_model: std.ArrayList(u8) = .empty,
     workspace_root: []const u8 = "",
     workspace_identity: statusline_identity.Runtime = .{},
@@ -3801,7 +3589,6 @@ const CoordinatorTestApp = struct {
         pending_images: std.ArrayList(types.ImageAttachment) = .empty,
         effort: types.ReasoningEffort = .auto,
         total_input_tokens: u64 = 0,
-        approval_prompt: approval_prompt.ApprovalPrompt = .{},
         question_prompt: question_prompt.QuestionPrompt = .{},
         submission: @import("input_submit_runtime.zig").State = .{},
         session_persistence: app_session_runtime.Persistence = .{},
@@ -3835,7 +3622,6 @@ const CoordinatorTestApp = struct {
         self.shell.deinit(self.alloc);
         self.input_runtime.deinit(self.alloc);
         self.terminal_input_runtime.deinit(self.alloc);
-        self.agent().approval_prompt.deinit(self.alloc);
         self.agent().question_prompt.deinit(self.alloc);
         self.selected_model.deinit(self.alloc);
         self.workspace_identity.deinit(self.alloc);
@@ -4018,7 +3804,6 @@ test "core.app_render_runtime keeps final token progress during paced response t
         &activity_buf,
         &app.shell,
         ctx,
-        null,
     )) {
         .turn_thinking => |thinking| try std.testing.expectEqualStrings(
             "  (↑50k ↓20k)",
@@ -4064,7 +3849,6 @@ test "core.app_render_runtime hides loading after active tool cancellation" {
             &activity_buf,
             &app.shell,
             ctx,
-            null,
         ) == .none,
     );
 }
@@ -4123,7 +3907,6 @@ test "core.app_render_runtime keeps configured controls visible while model capa
 
     var hint_buf: [128]u8 = undefined;
     const line = ui_render.buildHintLine(
-        false,
         ctx.has_api_key,
         ctx.model,
         ctx.permission_mode,
@@ -4262,7 +4045,6 @@ test "core.app_render_runtime projects Opus 4.8 one million token context to foo
 
     var buf: [128]u8 = undefined;
     const line = ui_render.buildHintLine(
-        false,
         true,
         "anthropic/claude-opus-4.8",
         .ask,
@@ -6058,44 +5840,6 @@ test "core.app_render_runtime exits terminal-only full transcript state before n
         @as(usize, 1),
         std.mem.count(u8, terminal_bytes, "\x1b[?1049l"),
     );
-}
-
-test "approval screen clear decision rebuilds first request replacements and resizes only" {
-    const request_a: permission_request.PermissionRequest = .{
-        .id = 10,
-        .label = "web_search latest Zig release",
-    };
-    const request_b: permission_request.PermissionRequest = .{
-        .id = 11,
-        .label = "web_search latest Zig release",
-    };
-    const layout: types.Layout = .{
-        .rows = 24,
-        .cols = 80,
-        .content_bottom = 20,
-        .divider_top_row = 21,
-        .input_row = 22,
-        .divider_bottom_row = 23,
-        .hint_row = 24,
-    };
-    const commit: interaction_state.ApprovalScreenCommit = .{
-        .request_id = request_a.id,
-        .rows = layout.rows,
-        .cols = layout.cols,
-        .file_identity_visible = false,
-        .all_decision_controls_visible = false,
-        .changed_or_notice_visible = false,
-        .document_scrollable = false,
-    };
-
-    try std.testing.expect(approvalScreenNeedsClear(false, request_a, layout, commit));
-    try std.testing.expect(!approvalScreenNeedsClear(true, request_a, layout, commit));
-    try std.testing.expect(approvalScreenNeedsClear(true, request_b, layout, commit));
-
-    var resized = layout;
-    resized.cols = 48;
-    try std.testing.expect(approvalScreenNeedsClear(true, request_a, resized, commit));
-    try std.testing.expect(approvalScreenNeedsClear(true, request_a, layout, null));
 }
 
 fn coordinatorRowHasText(grid: vt_emulator.Grid, row: u16) !bool {

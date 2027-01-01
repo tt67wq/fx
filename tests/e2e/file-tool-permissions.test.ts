@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -122,7 +123,7 @@ describe("external file permissions", () => {
           },
         );
 
-        expect(result.stderr).toContain(
+        expect(result.stderr).not.toContain(
           "Full access enabled: fx permission checks disabled",
         );
         const output = parseFxJson(result);
@@ -138,7 +139,6 @@ describe("external file permissions", () => {
         expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toMatchObject({
           permission_mode: "ask",
           sandbox: CONFIGURED_SANDBOX,
-          yolo_acknowledged: true,
         });
       } finally {
         rmSync(root.root, { recursive: true, force: true });
@@ -200,11 +200,12 @@ describe("external file permissions", () => {
               FX_TRACE_SCOPES: "permission",
             },
           );
-        const trace = readFileSync(tracePath, "utf-8");
-        expect(trace.match(/event=auto_review_start/g)).toHaveLength(1);
-        expect(trace.match(/event=auto_review_result/g)).toHaveLength(1);
-        expect(trace).toContain("event=auto_review_result tool_name=write_file decision=clear");
-        expect(classifiedGateway.classifierRequests).toHaveLength(1);
+        // The permission wave removed the auto reviewer: full access writes
+        // external paths directly, with no review events or classifier calls.
+        const trace = existsSync(tracePath) ? readFileSync(tracePath, "utf-8") : "";
+        expect(trace).not.toContain("event=auto_review_start");
+        expect(trace).not.toContain("event=auto_review_result");
+        expect(classifiedGateway.classifierRequests).toHaveLength(0);
         const classified = parseFxJson(classifiedResult);
         expect(classified.tool_calls).toContainEqual({ name: "write_file", status: "success" });
         expect(readFileSync(classifiedTarget, "utf-8")).toBe("FX_E2E_EXTERNAL_CLASSIFIED");

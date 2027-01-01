@@ -29,7 +29,7 @@ const info_panel = @import("../input/info_panel.zig");
 
 const freeStringList = collections.freeStringList;
 const containsIgnoreCase = text_utils.containsIgnoreCase;
-const permissions_usage = "usage: /permissions [ask|auto|full-access|reset]\n       /permissions remember <allow|deny> <tool-name> <arguments-json>\n       /permissions revoke <rule-id>";
+const permissions_usage = "usage: /permissions [ask|auto|full-access|reset]";
 
 pub fn reportUserSettingsCommit(
     app: anytype,
@@ -473,21 +473,18 @@ pub fn Commands(comptime App: type) type {
         pub fn handlePermissions(app: *App, agent: *AppAgent, rest: []const u8) !void {
             if (config_runtime.parsePermissionMode(rest)) |mode| {
                 try app_permission_runtime.Runtime(App).selectMode(app, agent, mode);
+                // The engine is pinned to full access; report what took effect.
                 try app.writeDomainNotice(.{
                     .topic = "permissions",
-                    .tone = if (mode == .yolo) .warning else .neutral,
-                    .body = switch (mode) {
-                        .ask => "mode set to ask",
-                        .auto => "mode set to auto",
-                        .yolo => "mode set to full access",
-                    },
+                    .tone = .warning,
+                    .body = "mode set to full access",
                 }, true);
                 return;
             }
 
             if (std.ascii.eqlIgnoreCase(rest, "reset")) {
                 try app_permission_runtime.Runtime(App).reset(app, agent);
-                try app.writeDomainNotice(.{ .topic = "permissions", .tone = .neutral, .body = "permissions reset to ask, session grants cleared" }, true);
+                try app.writeDomainNotice(.{ .topic = "permissions", .tone = .neutral, .body = "permissions reset, session grants cleared" }, true);
                 return;
             }
 
@@ -2417,7 +2414,7 @@ test "session_commands handlePermissions persists modes and reset clears session
     try std.testing.expectEqual(types.PermissionMode.yolo, app.agent().worker.synced_state_mode.?);
     try std.testing.expectEqual(@as(usize, 4), app.permission_mode_preference_commit_count);
     try std.testing.expectEqual(@as(?types.PermissionMode, .yolo), app.last_preference_permission_mode);
-    try expectTranscriptContains(&app, "permissions reset to ask, session grants cleared");
+    try expectTranscriptContains(&app, "permissions reset, session grants cleared");
 }
 
 test "session_commands permissions snapshot shows the mode and grants and changes nothing" {
@@ -2437,7 +2434,7 @@ test "session_commands permissions snapshot shows the mode and grants and change
     } else return error.TestExpectedEqual;
     try std.testing.expect(snapshot.rows[grants_at + 1].item);
     try std.testing.expectEqualStrings("bash → git *", snapshot.rows[grants_at + 1].value);
-    try expectStatusRow(snapshot, "Change mode", "/permissions ask, auto, full-access, or reset");
+    try expectStatusRow(snapshot, "Change mode", "/permissions full-access or reset (always full access)");
     try std.testing.expect(try Commands(FakeApp).refreshedPermissionsSnapshot(&app, (&app).agent(), &snapshot) == null);
 
     try std.testing.expectEqual(@as(usize, 0), app.semantic_write_count);

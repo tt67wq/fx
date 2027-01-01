@@ -90,7 +90,6 @@ pub fn InterruptRuntime(comptime App: type) type {
                 return;
             }
             if (!agent.stream.active) return;
-            // Pending approval keeps the stream active until resolution.
             // Avoid duplicate cancellation notices once the worker is cancelled.
             if (agent.worker.isCancelRequested()) return;
             const compacting = if (comptime @hasDecl(@TypeOf(agent.worker), "compactionActivitySnapshot")) blk: {
@@ -136,23 +135,21 @@ pub fn InterruptRuntime(comptime App: type) type {
         }
 
         pub fn traceInterruptRequested(app: *App, agent: *AppAgent, source: []const u8) void {
-            const approval_active = agent.approval_prompt.isActive();
             const question_active = agent.question_prompt.isActive();
             const tool_status_count = activeToolStatusCount(app);
-            const pending_tool_call = approval_active or tool_status_count > 0;
-            const running_tool = tool_status_count > 0 and !approval_active and !question_active;
+            const pending_tool_call = tool_status_count > 0;
+            const running_tool = tool_status_count > 0 and !question_active;
             const active_streamed_text_response = agent.stream.active and !pending_tool_call and !question_active;
             debug_trace.eventf(
                 "interrupt",
                 "cancel_requested",
                 .{},
-                "source={s} stream_active={s} active_streamed_text_response={s} pending_tool_call={s} approval_prompt={s} running_tool={s} stream_activity_count={d} last_activity_kind={s}",
+                "source={s} stream_active={s} active_streamed_text_response={s} pending_tool_call={s} running_tool={s} stream_activity_count={d} last_activity_kind={s}",
                 .{
                     source,
                     if (agent.stream.active) "true" else "false",
                     if (active_streamed_text_response) "true" else "false",
                     if (pending_tool_call) "true" else "false",
-                    if (approval_active) "true" else "false",
                     if (running_tool) "true" else "false",
                     agent.stream.chunks,
                     if (agent.stream.last_activity_kind) |kind| @tagName(kind) else "none",

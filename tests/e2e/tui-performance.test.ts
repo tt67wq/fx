@@ -57,7 +57,6 @@ const MEASURED_ACTION_NAMES = [
   "dollarQuery",
   "fileQuery",
   "questionNavigate",
-  "approvalNavigate",
   "fullOpen",
   "fullScroll",
   "fullScrollCacheMiss",
@@ -442,7 +441,7 @@ test.skipIf(!tmuxAvailable())(
     let session: TmuxSession | null = null;
     try {
       session = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: fixture.workspace,
         env: {
           HOME: fixture.home,
@@ -485,7 +484,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: fixture.workspace,
         env: {
           HOME: undefined,
@@ -532,7 +531,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: fixture.workspace,
         env: {
           HOME: fixture.home,
@@ -590,7 +589,7 @@ test.skipIf(!tmuxAvailable())(
     let active: TmuxSession | null = null;
     try {
       active = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: fixture.workspace,
         env: {
           HOME: linkedHome,
@@ -652,15 +651,6 @@ test.skipIf(!ENABLED || !tmuxAvailable())(
         }],
       }),
       fakeGatewayFinalText("PERF_QUESTION_DONE"),
-      fakeGatewayToolCall("performance-approval", "shell", {
-        request: {
-          action: "run",
-          command: "touch performance-approval.txt",
-          profile: "clean",
-          timeout_ms: 600_000,
-        },
-      }),
-      fakeGatewayFinalText("PERF_APPROVAL_DONE"),
       fakeGatewayToolCall("performance-terminal", "shell", {
         request: {
           action: "run",
@@ -693,7 +683,7 @@ test.skipIf(!ENABLED || !tmuxAvailable())(
     let session: TmuxSession | null = null;
     try {
       session = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: fixture.workspace,
         env: {
           HOME: fixture.home,
@@ -932,22 +922,6 @@ test.skipIf(!ENABLED || !tmuxAvailable())(
       await session.waitForText("PERF_QUESTION_DONE", TIMEOUT);
       await session.waitForComposer(TIMEOUT);
 
-      await session.sendText("Open the performance approval.");
-      await session.waitForText("touch performance-approval.txt", TIMEOUT);
-      for (let cycle = 0; cycle < WARMUPS + SAMPLES; cycle += 1) {
-        const before = await session.capturePaneEscapes();
-        const key = cycle % 2 === 0 ? "Down" : "Up";
-        const navigation = await measureAction(
-          fixture.tapePath,
-          () => session!.sendKeysImmediate([key]),
-          () => waitForEscapedPaneChange(session!, before, `approvalNavigate.${cycle}`),
-        );
-        if (cycle >= WARMUPS) appendMeasured(samples.approvalNavigate, navigation);
-      }
-      session.sendKeysImmediate(["3"]);
-      await session.waitForText("PERF_APPROVAL_DONE", TIMEOUT);
-      await session.waitForComposer(TIMEOUT);
-
       await session.sendText("Start the performance terminal.");
       await session.waitForText("PERF_TERMINAL_READY", TIMEOUT);
       session.sendKeysImmediate(["1"]);
@@ -1067,7 +1041,7 @@ test.skipIf(!LIVE_ENABLED || !tmuxAvailable())(
     let session: TmuxSession | null = null;
     try {
       session = await TmuxSession.create({
-        cmd: FX_BIN,
+        cmd: `${FX_BIN} --profile main`,
         cwd: fixture.workspace,
         env: {
           HOME: fixture.home,

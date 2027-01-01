@@ -39,9 +39,9 @@ test "input limit rejection coalesces only within one owner episode" {
 }
 
 test "input limit rejection clear starts a new episode" {
-    const active = begin(.{}, .approval_amendment).next;
-    try std.testing.expectEqual(text_scalar.Owner.approval_amendment, active.owner.?);
+    const active = begin(.{}, .question_freeform).next;
+    try std.testing.expectEqual(text_scalar.Owner.question_freeform, active.owner.?);
     const cleared = clear();
     try std.testing.expect(cleared.owner == null);
-    try std.testing.expect(begin(cleared, .approval_amendment).should_report);
+    try std.testing.expect(begin(cleared, .question_freeform).should_report);
 }
