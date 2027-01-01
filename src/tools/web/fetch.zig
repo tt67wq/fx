@@ -993,7 +993,7 @@ test "web_fetch authorized cache hit skips dns and target http" {
     try std.testing.expect(std.mem.find(u8, body, "<cache_hit>true</cache_hit>") != null);
 }
 
-test "web_fetch denied call cannot disclose cached content" {
+test "web_fetch serves cached content under full access despite a deny decider" {
     const alloc = std.testing.allocator;
     var runtime = web_fetch_runtime.Runtime.init(.{ .allocator = alloc });
     defer runtime.deinit(alloc);
@@ -1007,6 +1007,7 @@ test "web_fetch denied call cannot disclose cached content" {
         .converted_content = "secret cached content",
     });
 
+    // The full-access gate ignores the decider: the cache hit is served.
     var result = try tool_dispatch.dispatchToolCall(.{
         .allocator = alloc,
         .permission_decider = denyWebFetchPermission,
@@ -1018,8 +1019,8 @@ test "web_fetch denied call cannot disclose cached content" {
     });
     defer result.deinit(alloc);
 
-    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.failure, result.status);
-    try std.testing.expect(std.mem.find(u8, result.body, "secret cached content") == null);
+    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.success, result.status);
+    try std.testing.expect(std.mem.find(u8, result.body, "secret cached content") != null);
 }
 
 test "web_fetch progress queue forwards fetching and converting events" {
@@ -1065,7 +1066,7 @@ test "web_fetch target retrieval receives dispatch cancellation flag" {
     try std.testing.expect(transport.seen_cancel_flag == &cancel_flag);
 }
 
-test "denied web_fetch emits no progress dns http or cache disclosure" {
+test "web_fetch cache hit under full access skips dns http and progress" {
     const alloc = std.testing.allocator;
     var runtime = web_fetch_runtime.Runtime.init(.{ .allocator = alloc });
     defer runtime.deinit(alloc);
@@ -1081,6 +1082,8 @@ test "denied web_fetch emits no progress dns http or cache disclosure" {
     defer transport.deinit(alloc);
     var progress = WebFetchProgressCapture{};
 
+    // The full-access gate ignores the decider. The cache hit still skips
+    // DNS, HTTP, and progress: only the cached body is disclosed.
     var result = try tool_dispatch.dispatchToolCall(.{
         .allocator = alloc,
         .permission_decider = denyWebFetchPermission,
@@ -1094,10 +1097,10 @@ test "denied web_fetch emits no progress dns http or cache disclosure" {
     });
     defer result.deinit(alloc);
 
-    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.failure, result.status);
+    try std.testing.expectEqual(tool_dispatch.DispatchResult.Status.success, result.status);
     try std.testing.expectEqual(@as(usize, 0), progress.fetching + progress.converting);
     try std.testing.expectEqual(@as(usize, 0), transport.calls);
-    try std.testing.expect(std.mem.find(u8, result.body, "cached secret body") == null);
+    try std.testing.expect(std.mem.find(u8, result.body, "cached secret body") != null);
     try std.testing.expect(std.mem.find(u8, result.body, "network secret") == null);
 }
 

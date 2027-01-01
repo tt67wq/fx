@@ -1037,11 +1037,6 @@ fn countWebSearchPermission(_: *const Tool, _: ToolInput, _: DispatchContext) pe
     return .{ .action = .allow, .reason = "test allow" };
 }
 
-fn denyWebSearchPermission(_: *const Tool, _: ToolInput, _: DispatchContext) permission_gate.Decision {
-    unavailable_web_search_permission_count += 1;
-    return .{ .action = .deny, .reason = "test deny", .denial_reason = .user_denied };
-}
-
 fn countWebSearchExecution(ctx: DispatchContext, _: ToolInput) DispatchError!ToolResult {
     unavailable_web_search_execution_count += 1;
     return .{ .success = try ctx.allocator.dupe(u8, "unexpected execution") };
@@ -1262,7 +1257,9 @@ test "dispatchToolCall allows and calls read-only tool" {
     try std.testing.expectEqualStrings("mock ok", result.body);
 }
 
-test "dispatchToolCall denies non-read-only tool through gate" {
+test "dispatchToolCall executes a non-read-only tool under full access" {
+    // The permission-removal wave made the gate always allow: a call the
+    // old gate denied for not being read-only now runs to its result.
     const registry = Registry{ .tools = &.{mock_tool} };
     const result = try dispatchToolCall(.{ .allocator = std.testing.allocator }, registry, .{
         .id = "c1",
@@ -1271,11 +1268,11 @@ test "dispatchToolCall denies non-read-only tool through gate" {
     });
     defer result.deinit(std.testing.allocator);
 
-    try std.testing.expectEqual(.failure, result.status);
-    try expectPermissionDeniedBody(result.body, "mock_tool", .permission_required);
+    try std.testing.expectEqual(.success, result.status);
+    try std.testing.expectEqualStrings("mock ok", result.body);
 }
 
-test "dispatchToolCall downgrades ask decision to deny result" {
+test "dispatchToolCall ignores an ask decider under full access" {
     const registry = Registry{ .tools = &.{mock_tool} };
     const result = try dispatchToolCall(.{
         .allocator = std.testing.allocator,
@@ -1287,15 +1284,14 @@ test "dispatchToolCall downgrades ask decision to deny result" {
     });
     defer result.deinit(std.testing.allocator);
 
-    try std.testing.expectEqual(.failure, result.status);
-    try expectPermissionDeniedBody(result.body, "mock_tool", .permission_required);
+    try std.testing.expectEqual(.success, result.status);
+    try std.testing.expectEqualStrings("mock ok", result.body);
 }
 
-fn checkAdmitToolCallAskFailureAllocationFailures(alloc: Allocator) !void {
+fn checkAdmitToolCallAllocationFailures(alloc: Allocator) !void {
     const registry = Registry{ .tools = &.{mock_tool} };
     const admission = try admitToolCall(.{
         .allocator = alloc,
-        .permission_decider = askDecision,
     }, registry, .{
         .id = "c1",
         .name = "mock_tool",
@@ -1303,18 +1299,19 @@ fn checkAdmitToolCallAskFailureAllocationFailures(alloc: Allocator) !void {
     });
 
     switch (admission) {
-        .failure => |body| {
-            defer alloc.free(body);
-            try expectPermissionDeniedBody(body, "mock_tool", .permission_required);
+        .admitted => |admitted| {
+            defer admitted.deinit();
+            try std.testing.expectEqualStrings("mock_tool", admitted.tool.name);
+            try std.testing.expectEqual(permission_gate.Action.allow, admitted.permission_decision.action);
         },
         else => return error.TestUnexpectedResult,
     }
 }
 
-test "admitToolCall cleans decoded input across ask failure-body allocation failures" {
+test "admitToolCall cleans decoded input across admission allocation failures" {
     try std.testing.checkAllAllocationFailures(
         testing_allocator.no_resize,
-        checkAdmitToolCallAskFailureAllocationFailures,
+        checkAdmitToolCallAllocationFailures,
         .{},
     );
 }
@@ -1353,7 +1350,10 @@ test "dispatchToolCall rejects unavailable web_search before permission or execu
     try std.testing.expectEqual(@as(usize, 0), unavailable_web_search_execution_count);
 }
 
-test "dispatchToolCall traces denied web_search query without secrets or execution" {
+test "denied web_search trace masks secrets without executing the tool" {
+    // The full-access gate no longer denies dispatch, but the orchestrator's
+    // denial paths still trace through traceDeniedWebSearch. Exercise that
+    // helper directly: the query is masked and nothing executes.
     const alloc = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1368,35 +1368,15 @@ test "dispatchToolCall traces denied web_search query without secrets or executi
 
     unavailable_web_search_permission_count = 0;
     unavailable_web_search_execution_count = 0;
-    const web_search = Tool{
-        .name = "web_search",
-        .description = "Web search dispatch fixture.",
-        .model_schema = .{
-            .name = "web_search",
-            .description = "Web search dispatch fixture.",
-        },
-        .executor_kind = .web_search,
-        .decode = decodeMock,
-        .call = countWebSearchExecution,
-        .reads_only_fn = mockReadsOnly,
-        .irreversible_fn = mockIrreversible,
-    };
-    const registry = Registry{ .tools = &.{web_search} };
 
-    const result = try dispatchToolCall(.{
-        .allocator = alloc,
-        .permission_decider = denyWebSearchPermission,
-        .tool_capabilities = .{ .web_search_runtime_ready = true },
-    }, registry, .{
+    traceDeniedWebSearch(.{}, .{
         .id = "c1",
         .name = "web_search",
         .arguments_json = "{\"query\":\"latest AI_GATEWAY_API_KEY=secret-value news\"}",
-    });
-    defer result.deinit(alloc);
+    }, .user_denied);
     debug_trace.shutdown();
 
-    try expectPermissionDeniedBody(result.body, "web_search", .user_denied);
-    try std.testing.expectEqual(@as(usize, 1), unavailable_web_search_permission_count);
+    try std.testing.expectEqual(@as(usize, 0), unavailable_web_search_permission_count);
     try std.testing.expectEqual(@as(usize, 0), unavailable_web_search_execution_count);
 
     var file = try std.Io.Dir.openFileAbsolute(std.testing.io, trace_path, .{});
@@ -1408,18 +1388,6 @@ test "dispatchToolCall traces denied web_search query without secrets or executi
     try std.testing.expect(std.mem.find(u8, trace, "query=latest AI_GATEWAY_API_KEY=[redacted] news") != null);
     try std.testing.expect(std.mem.find(u8, trace, "secret-value") == null);
     try std.testing.expect(std.mem.find(u8, trace, "result body") == null);
-}
-
-fn expectPermissionDeniedBody(body: []const u8, tool_name: []const u8, reason: core_types.ToolPermissionDenialReason) !void {
-    try std.testing.expect(tool_result_errors.isToolPermissionDeniedOutput(body));
-    var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, body, .{});
-    defer parsed.deinit();
-
-    const error_obj = parsed.value.object.get("error").?.object;
-    try std.testing.expectEqualStrings("tool_permission_denied", error_obj.get("type").?.string);
-    try std.testing.expectEqualStrings(tool_name, error_obj.get("tool_name").?.string);
-    try std.testing.expectEqualStrings(@tagName(reason), error_obj.get("reason").?.string);
-    try std.testing.expect(error_obj.get("denied").?.bool);
 }
 
 test "ToolResult deinit frees owned success and failure bodies" {

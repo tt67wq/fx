@@ -428,9 +428,11 @@ test "older names map to the current ones, in paths and in files" {
 test "project files ignore profile keys but not project-safe or retired ones" {
     try std.testing.expect(ignoredInProject("model"));
     try std.testing.expect(ignoredInProject("workspaces"));
-    try std.testing.expect(ignoredInProject("enabledMcpjsonServers"));
+    try std.testing.expect(ignoredInProject("provider"));
     try std.testing.expect(!ignoredInProject("max_agent_steps"));
     try std.testing.expect(!ignoredInProject("provider_order"));
+    // Retired keys load silently: no ignore warning, and unknown names are
+    // reported by findUnknown instead.
     try std.testing.expect(!ignoredInProject("maxxing_mode"));
     try std.testing.expect(!ignoredInProject("not_a_setting"));
 }
@@ -481,7 +483,10 @@ test "unknown keys are found at the top level, in fixed objects, and in workspac
 
     try std.testing.expectEqualStrings("show_thikning", unknown[0].name);
     try std.testing.expect(unknown[0].parent == null and unknown[0].workspace == null);
-    try std.testing.expectEqual(@as(usize, keys.len), unknown[0].known.len);
+    // Retired keys never become suggestions, so the known list is shorter
+    // than the full table.
+    try std.testing.expectEqual(@as(usize, 41), unknown[0].known.len);
+    try std.testing.expect(unknown[0].known.len < keys.len);
 
     try std.testing.expectEqualStrings("contxt", unknown[1].name);
     try std.testing.expectEqualStrings("statusLine", unknown[1].parent.?);
@@ -519,7 +524,7 @@ test "dotted paths name listed keys, fixed children, and paths into maps" {
 
     const top = unknownPart("show_thikning").?;
     try std.testing.expectEqualStrings("show_thikning", top.name);
-    try std.testing.expect(top.parent == null and top.known.len == keys.len);
+    try std.testing.expect(top.parent == null and top.known.len == 41 and top.known.len < keys.len);
 
     const child = unknownPart("status_line.contxt").?;
     try std.testing.expectEqualStrings("contxt", child.name);
