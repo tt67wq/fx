@@ -328,3 +328,11 @@ pub const AgentRuntimeDeps = struct {
 fn terminalLeaseCleanupUnavailable(_: *anyopaque, _: []const u8) !void {
     return error.TerminalLeaseCleanupUnavailable;
 }
+
+test "runtime deps carry no live tool authority hook" {
+    // The child-authority mechanism died with the subagent module; no
+    // production code ever fed this hook. Keep it from growing back.
+    try std.testing.expect(!@hasField(AgentRuntimeDeps, "live_tool_authority"));
+    try std.testing.expect(!@hasDecl(@This(), "LiveToolAuthorityProvider"));
+    try std.testing.expect(!@hasDecl(@This(), "ResolvedLiveToolAuthority"));
+}
