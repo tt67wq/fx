@@ -9,6 +9,7 @@
 |---|---|---|
 | orchestrator 复杂度削减（P1-P4） | P1/P2/P3 完成（ISSUE-85/86 归档）；P4 待拍板 | 长期按需，逐块抽决策纯函数 |
 | 基线预存测试失败清理 | 已完成（ISSUE-88 归档，88c9cbfe6a）；history_snapshot 备案待拍板 | 根治需升 cache format_version/absentFromCaches，属产品小修 |
+| full-access 审批残壳清理（两波） | ①审批 UI 全链施工中；②审批管道+评估死分支待拍板 | ①约 6,300 行入口恒死可静态证明；②约 3,000 行需收窄 admission |
 | ISSUE-69 provider 原生压缩移植 | 挂起（用户拍板不管） | 重开条件见 issues/ISSUE-69.md |
 | 去掉 subagent 模块 | 已完成（ISSUE-87 归档，8a5e202688） | legacy 容忍保留；clone 委托保留（非 subagent 专用） |
 
@@ -70,6 +71,26 @@ processQueuedPromptLoop 切 prepareStep → sendRequest → consumeStream → ex
 ### 顺序与开工条件
 
 P1 独立小轮 → P2+P3 同轮 conductor（TDD 红先行 + 三签 + 真机门）→ P4 按需。用户拍板后立 ISSUE 引用本文件。
+
+## full-access 审批残壳清理（2027-01-01 立案，①已拍板开工）
+
+前提: 权限波后 initMode 强制 .yolo，approval_prompt.isActive 恒 false / projection 恒 null（approval_prompt.zig:61/:67），审批 UI 全链生产不可达。
+
+### ① 审批 UI 全链（施工中，用户指令「先录入PLAN，再开始处理①」）
+
+删除面（实测 2027-01-01）:
+- src/core/permissions/approval_amendment.zig 418 行（全仓零导入者，纯死文件）
+- src/ui/footer/approval_ui.zig 2,896 行 + paint_plan/render_input/surface_frame/interaction_state 的 approval 分支
+- src/ui/approval_screen.zig 2,457 行 + app_render_runtime file_approval_screen + app_lifecycle enter/leaveApprovalScreen + terminal 状态
+- src/ui/footer/approval_readiness.zig 75 行
+- src/core/permissions/approval_prompt.zig 370 行 + approval_decision.zig 381 行 + Agent.approval_prompt 字段 + app_worker_runtime sync 块 + app_input_runtime approval 按键臂
+- 接触面 32 个 src 文件（含测试）
+
+保留（安全边界，与模式无关）: safe_git/direct_command 解析与 repo-config 钩子关闭、command_effect 免审计划、session codec grants/rules 解析容忍、permission_mode/--yolo 配置壳。
+
+### ② 审批请求管道+评估死分支（待拍板）
+
+permission_prompter 83 行 + worker requestPermissionBlocking 三件套（82 处）+ permission_request.zig 750 行 + permissions.zig 非 yolo 求值分支 + grants 机器（once/always 无入口恒空）。开工前先核 /permissions remember 残余调用点。估 3,000 行。
 
 ## 历史（已完工，仅存目）
 
