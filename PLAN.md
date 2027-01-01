@@ -90,9 +90,13 @@ P1 独立小轮 → P2+P3 同轮 conductor（TDD 红先行 + 三签 + 真机门�
 
 落地记录: 红测守门 ca46010097（agents 不得复活审批 prompt）；src 删除+接触面收窄，/permissions remember/revoke 与面板行一并删除；E2E 适配含 --profile main 启动点补齐、Commands 35→36 期望修正、状态行 auto→full access 文案、19 条分类器测试与 auto-mode-reliability 删除（corpus/weights 同步清理）。验证: zig build/fmt/public-surface/四边界/corpus 全 0；tui-resume 75 条全绿（74+1 单跑）、tui-resize 54/0、navigation 39/0、decision-prompts 32/0、file-tool-permissions 2/0；真机 tmux 驱动 /help、/quit 正常。备案: tui-performance skills 3 条在基线 ca46010097 同样失败（预存债，非本波回归）。
 
-### ② 审批请求管道+评估死分支（待拍板）
+### ② 审批请求管道+评估死分支（施工中 2027-01-01，用户「波② 开工吧」）
 
-permission_prompter 83 行 + worker requestPermissionBlocking 三件套（82 处）+ permission_request.zig 750 行 + permissions.zig 非 yolo 求值分支 + grants 机器（once/always 无入口恒空）。开工前先核 /permissions remember 残余调用点。估 3,000 行。
+已核可达性（2027-01-01）: resolveFileMutationPreflightAdmission 把所有 preflight 结果折叠为 .resolved(.once)，FileMutationAdmission.prompt 臂（tool_admission.zig:807-851）生产不可达；生产 preflight 请求全部 permission_mode=.yolo + can_prompt=false（tool_admission.zig:622/:624），.ask/.auto+can_prompt=true 仅存在于测试。remember/revoke 已随波①删除。
+
+删除面: permission_prompter.zig 83 行 + Input.permission_prompter + workerPrompter/requestWorkerPermission + FileMutationAdmission.prompt 臂 + worker requestPermissionBlocking 三件套与 pending_permission_* 状态机（~118 处引用）+ app 侧 submitPermissionResponse 转发/Fake 字段 + permission_request.zig 750 行（ui paint_plan/surface_frame 死导入一并清）+ permissions.zig 非 yolo 求值分支。红测守门: d1c3d90c37（Input 不得携带 permission_prompter）。
+
+保留: session codec grants/rules 解析容忍、permission_mode/--yolo 兼容壳、cli ask 的 --prompt-permissions TTY 提示（cli_ask.zig requestCliPermission 是独立入口，评估后定去留）、safe_git/command_effect。
 
 ## 历史（已完工，仅存目）
 

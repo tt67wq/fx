@@ -51,7 +51,6 @@ const mode_registry = @import("../modes/mode_registry.zig");
 const prompt_policy = @import("../config/prompt_policy.zig");
 const auto_classifier_context = @import("../shared/root_user_context.zig");
 const permission_gate = @import("../permissions/permission_gate.zig");
-const permission_request = @import("../permissions/permission_request.zig");
 const permissions = @import("../permissions/permissions.zig");
 const session_runtime = @import("../session/session.zig");
 const command_replay_store = @import("../session/command_replay_store.zig");
@@ -366,13 +365,6 @@ fn freeToolCallRecords(alloc: Allocator, records: []ToolCallRecord) void {
 }
 
 const WriteFn = *const fn (?*anyopaque, []const u8) anyerror!void;
-const PermissionApprovalPromptResult = enum {
-    approve,
-    deny,
-    unavailable,
-};
-const NotifyAttentionFn = *const fn (?*anyopaque) void;
-const PermissionApprovalPromptFn = *const fn (?*anyopaque, ?*anyopaque, WriteFn, []const u8, ?*anyopaque, NotifyAttentionFn) anyerror!PermissionApprovalPromptResult;
 const IsTtyFn = *const fn (?*anyopaque) bool;
 /// The final `?[]const u8` is the run's --model, which stands in for a provider without a saved model.
 const LoadStartupStateFn = *const fn (Allocator, oauth_transport.Provider, host.SecretStore, []const u8, usize, ?model_provider.ProviderId, ?[]const u8, []const config_runtime.SettingOverride) anyerror!app_lifecycle.StartupState;
@@ -389,10 +381,8 @@ const RunDeps = struct {
     stdin_ctx: ?*anyopaque = null,
     stdout_ctx: ?*anyopaque = null,
     stderr_ctx: ?*anyopaque = null,
-    permission_approval_prompt_ctx: ?*anyopaque = null,
     write_stdout: WriteFn = writeRealStdout,
     write_stderr: WriteFn = writeRealStderr,
-    permission_approval_prompt: PermissionApprovalPromptFn = promptRealPermissionApproval,
     stdin_is_tty: IsTtyFn = realStdinIsTty,
     stdout_is_tty: IsTtyFn = realStdoutIsTty,
     stderr_is_tty: IsTtyFn = realStderrIsTty,
@@ -425,7 +415,6 @@ const OutputMode = enum {
 
 const RunOptions = struct {
     output_mode: OutputMode,
-    prompt_permissions: bool = false,
     images: []const ImageAttachment = &.{},
     command_timeout_ms: ?usize = null,
     save_session: bool = true,
@@ -563,7 +552,6 @@ const AskContext = struct {
     typed_error_code: ?[]const u8 = null,
     auth_failure: ?auth_runtime.FailureSnapshot = null,
     output_mode: OutputMode = .raw,
-    prompt_permissions: bool = false,
     presenter: ?*ask_presentation.Runtime = null,
     pending_tool_progress: std.ArrayList(PendingToolProgress) = .empty,
     deferred_tool_progress: std.ArrayList([]u8) = .empty,
@@ -1191,7 +1179,6 @@ fn runWithDeps(alloc: Allocator, args: []const [:0]const u8, cfg: Config, deps: 
     );
     const result = runPromptInternal(alloc, options.prompt, options.agent.permission, effective_cfg, .{
         .output_mode = output_mode,
-        .prompt_permissions = options.prompt_permissions,
         .images = if (options.images.items.len > 0) options.images.items else &.{},
         .command_timeout_ms = options.timeout_ms,
         .save_session = !options.no_save,
@@ -1463,7 +1450,6 @@ fn runPromptInternal(alloc: Allocator, prompt: []const u8, permission_override: 
     var worker_events_drained = false;
     ctx.workspace_access = startup.takeWorkspaceAccess();
     ctx.output_mode = options.output_mode;
-    ctx.prompt_permissions = options.prompt_permissions;
     ctx.command_timeout_ms = options.command_timeout_ms;
     ctx.model = startup.selected_model;
     ctx.provider = startup.provider;
@@ -2077,12 +2063,6 @@ fn cliAdmissionContext(
         advertised_dynamic_tool_names,
     );
     tool_ctx.permission_review_turn = review_turn;
-    if (cliContextPermissionPromptAllowed(ctx)) {
-        tool_ctx.permission_prompter = .{
-            .context = @ptrCast(ctx),
-            .request_fn = requestCliPermission,
-        };
-    }
     return tool_ctx;
 }
 
@@ -2241,37 +2221,6 @@ fn writeBlockedActionGuidance(
     try ctx.writeStderr(hint);
 }
 
-fn requestCliPermission(
-    raw_ctx: *anyopaque,
-    alloc: Allocator,
-    request: permission_request.PermissionRequest,
-    _: ToolCall,
-    _: ?*const diff_mod.FileReview,
-    _: ?[]const PermissionGrant,
-) anyerror!permission_request.OwnedPermissionResponse {
-    const ctx: *AskContext = @ptrCast(@alignCast(raw_ctx));
-    return switch (try promptCliPermissionApproval(ctx, request.label)) {
-        .approve => permission_request.OwnedPermissionResponse.init(alloc, .once, null),
-        .deny => permission_request.OwnedPermissionResponse.init(alloc, .deny, null),
-        .unavailable => error.PermissionPromptUnavailable,
-    };
-}
-
-fn promptCliPermissionApproval(
-    ctx: *AskContext,
-    label: []const u8,
-) !PermissionApprovalPromptResult {
-    if (!cliContextPermissionPromptAllowed(ctx)) return .unavailable;
-    return try ctx.deps.permission_approval_prompt(
-        ctx.deps.permission_approval_prompt_ctx,
-        ctx.deps.stderr_ctx,
-        ctx.deps.write_stderr,
-        label,
-        ctx,
-        notifyAskPermissionAttention,
-    );
-}
-
 fn notifyAskPermissionAttention(raw: ?*anyopaque) void {
     const ctx: *AskContext = @ptrCast(@alignCast(raw.?));
     ctx.dispatchAttentionRequired(.permission);
@@ -2287,25 +2236,6 @@ fn emitAskNotificationBell(raw: *anyopaque) void {
             .{@errorName(err)},
         );
     };
-}
-
-fn cliPermissionPromptAllowed(
-    output_mode: OutputMode,
-    prompt_permissions: bool,
-    stdin_is_tty: bool,
-) bool {
-    return switch (output_mode) {
-        .raw, .terminal, .terminal_no_color => true,
-        .json, .quiet => prompt_permissions and stdin_is_tty,
-    };
-}
-
-fn cliContextPermissionPromptAllowed(ctx: *const AskContext) bool {
-    return cliPermissionPromptAllowed(
-        ctx.output_mode,
-        ctx.prompt_permissions,
-        ctx.deps.stdin_is_tty(ctx.deps.stdin_ctx),
-    );
 }
 
 fn describeToolAction(raw_ctx: *anyopaque, arena: Allocator, call: ToolCall, display_target: ?[]const u8, advertised_dynamic_tool_names: []const []const u8) ![]const u8 {
@@ -3544,31 +3474,6 @@ fn processQueuedPromptDefault(agent: *agent_runtime.Agent, deps: *const agent_ru
     return agent_runtime.processAgentPrompt(agent, deps, semantic_presentation, lifecycle, config, job);
 }
 
-fn promptRealPermissionApproval(
-    _: ?*anyopaque,
-    stderr_ctx: ?*anyopaque,
-    write_stderr: WriteFn,
-    label: []const u8,
-    attention_ctx: ?*anyopaque,
-    notify_attention: NotifyAttentionFn,
-) !PermissionApprovalPromptResult {
-    const zio = io_mod.getIo();
-    const stdin_tty = std.Io.File.stdin().isTty(zio) catch false;
-    if (!stdin_tty) return .unavailable;
-
-    try write_stderr(stderr_ctx, "fx wants to run:\n  ");
-    try write_stderr(stderr_ctx, label);
-    try write_stderr(stderr_ctx, "\n\nApprove? [y/N] ");
-    notify_attention(attention_ctx);
-
-    var read_buf: [256]u8 = undefined;
-    var reader = std.Io.File.stdin().reader(zio, &read_buf);
-    const line = reader.interface.takeDelimiter('\n') catch return .deny;
-    const answer = std.mem.trim(u8, line orelse "", " \t\r\n");
-    if (answer.len == 1 and (answer[0] == 'y' or answer[0] == 'Y')) return .approve;
-    return .deny;
-}
-
 fn realStderrIsTty(_: ?*anyopaque) bool {
     return std.Io.File.stderr().isTty(io_mod.getIo()) catch false;
 }
@@ -3601,45 +3506,6 @@ const TestCapture = struct {
         try self.bytes.appendSlice(std.testing.allocator, text);
     }
 };
-
-const TestPermissionPrompt = struct {
-    result: PermissionApprovalPromptResult = .unavailable,
-    calls: usize = 0,
-    label: ?[]const u8 = null,
-
-    fn prompt(
-        raw_ctx: ?*anyopaque,
-        stderr_ctx: ?*anyopaque,
-        write_stderr: WriteFn,
-        label: []const u8,
-        attention_ctx: ?*anyopaque,
-        notify_attention: NotifyAttentionFn,
-    ) !PermissionApprovalPromptResult {
-        const self: *@This() = @ptrCast(@alignCast(raw_ctx.?));
-        self.calls += 1;
-        self.label = label;
-        if (self.result != .unavailable) {
-            try write_stderr(stderr_ctx, "fx wants to run:\n  ");
-            try write_stderr(stderr_ctx, label);
-            try write_stderr(stderr_ctx, "\n\nApprove? [y/N] ");
-            notify_attention(attention_ctx);
-        }
-        return self.result;
-    }
-};
-
-/// Default approval prompt for unit tests: always unavailable, so no test
-/// can reach the real stdin reader when the suite runs on a TTY.
-fn testNoPermissionPrompt(
-    _: ?*anyopaque,
-    _: ?*anyopaque,
-    _: WriteFn,
-    _: []const u8,
-    _: ?*anyopaque,
-    _: NotifyAttentionFn,
-) anyerror!PermissionApprovalPromptResult {
-    return .unavailable;
-}
 
 const TestTty = struct {
     fn yes(_: ?*anyopaque) bool {
@@ -4227,9 +4093,6 @@ fn testPromptRunDeps(stdout_capture: *TestCapture, stderr_capture: *TestCapture,
         .context_registry = test_no_context_registry,
         .tool_set = builtin_tools.advertisement_set,
         .process_queued_prompt = testProcessQueuedPrompt,
-        // Unit tests must never touch the real terminal: when the suite runs
-        // on a TTY, the real approval prompt blocks reading stdin forever.
-        .permission_approval_prompt = testNoPermissionPrompt,
         .stdin_is_tty = TestTty.no,
         .stdout_is_tty = TestTty.no,
         .stderr_is_tty = TestTty.no,
@@ -5477,37 +5340,6 @@ test "fx ask registers notification handlers only when configured" {
 
     try std.testing.expect(enabled.lifecycle_view.hasPostTurnEnd());
     try std.testing.expect(enabled.lifecycle_view.hasAttentionRequired());
-}
-
-test "fx ask permission prompt policy requires explicit captured-mode opt in and TTY stdin" {
-    const Case = struct {
-        output_mode: OutputMode,
-        prompt_permissions: bool,
-        stdin_is_tty: bool,
-        expected: bool,
-    };
-    const cases = [_]Case{
-        .{ .output_mode = .raw, .prompt_permissions = false, .stdin_is_tty = false, .expected = true },
-        .{ .output_mode = .terminal, .prompt_permissions = false, .stdin_is_tty = false, .expected = true },
-        .{ .output_mode = .terminal_no_color, .prompt_permissions = false, .stdin_is_tty = false, .expected = true },
-        .{ .output_mode = .json, .prompt_permissions = false, .stdin_is_tty = true, .expected = false },
-        .{ .output_mode = .quiet, .prompt_permissions = false, .stdin_is_tty = true, .expected = false },
-        .{ .output_mode = .json, .prompt_permissions = true, .stdin_is_tty = false, .expected = false },
-        .{ .output_mode = .quiet, .prompt_permissions = true, .stdin_is_tty = false, .expected = false },
-        .{ .output_mode = .json, .prompt_permissions = true, .stdin_is_tty = true, .expected = true },
-        .{ .output_mode = .quiet, .prompt_permissions = true, .stdin_is_tty = true, .expected = true },
-    };
-
-    for (cases) |case| {
-        try std.testing.expectEqual(
-            case.expected,
-            cliPermissionPromptAllowed(
-                case.output_mode,
-                case.prompt_permissions,
-                case.stdin_is_tty,
-            ),
-        );
-    }
 }
 
 test "runWithDeps projects exec-only terminal when saved setup has no capability" {

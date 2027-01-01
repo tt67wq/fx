@@ -18,7 +18,6 @@ const pathing = @import("../workspace/pathing.zig");
 const session_permission_state = @import("../permissions/session_permission_state.zig");
 const terminal_contracts = @import("../terminal/contracts.zig");
 const terminal_managed_observer = @import("../terminal/managed_observer.zig");
-const permission_prompter = @import("../permissions/permission_prompter.zig");
 const permission_request = @import("../permissions/permission_request.zig");
 const permissions = @import("../permissions/permissions.zig");
 const shell_resolver = @import("../terminal/shell_resolver.zig");
@@ -69,7 +68,6 @@ pub const Input = struct {
     session_permission_state_provider: ?SessionPermissionStateProvider = null,
     tool_registry: tool_dispatch.Registry,
     worker: *WorkerRuntime,
-    permission_prompter: ?permission_prompter.Prompter = null,
     context_limits: context_limits.Values = .{},
     terminal_review_context: ?terminal_managed_observer.Context = null,
 };
@@ -552,19 +550,7 @@ fn fileMutationEqualityDisclosureRequiresPrompt(
 
 const FileMutationAdmission = union(enum) {
     resolved: command_admission.PermissionOutcome,
-    prompt: struct {
-        authorization: file_mutation_contract.FileExecutionAuthorization,
-    },
 };
-
-fn fileMutationTargetsContainConfiguredAsk(
-    targets: file_mutation_contract.PolicyEvaluatedFileTargets,
-) bool {
-    for (targets.items) |target| {
-        if (target.rule == .ask and !target.session_grant_allowed) return true;
-    }
-    return false;
-}
 
 fn resolveFileMutationAdmission(
     input: Input,
@@ -797,82 +783,14 @@ pub fn requestPreparedFileMutationPermissionOutcome(
 }
 
 fn requestFileMutationPermissionOutcomeFromAdmission(
-    input: Input,
-    arena: Allocator,
-    call: ToolCall,
+    _: Input,
+    _: Allocator,
+    _: ToolCall,
     admission: FileMutationAdmission,
 ) !command_admission.PermissionOutcome {
     return switch (admission) {
         .resolved => |outcome| outcome,
-        .prompt => |pending| blk: {
-            const unavailable: command_admission.PermissionOutcome = .{
-                .decision = .permission_required,
-                .denial_reason = .permission_required,
-                .requirement = if (fileMutationTargetsContainConfiguredAsk(
-                    pending.authorization.policy_targets,
-                ))
-                    .configured_rule
-                else
-                    .approval_required,
-            };
-            const prompter = input.permission_prompter orelse break :blk unavailable;
-            var authorization = pending.authorization;
-            const request_view = try fileMutationPermissionRequest(
-                "file_mutation",
-                authorization,
-            );
-            const review = if (authorization.prepared) |*prepared|
-                &prepared.review
-            else
-                return error.RequestProjectionTooLarge;
-            var response = prompter.request(
-                std.heap.c_allocator,
-                request_view,
-                call,
-                review,
-                authorization.grant_offer.?.grants,
-            ) catch |err| switch (err) {
-                error.PermissionPromptUnavailable => break :blk unavailable,
-                else => return err,
-            };
-            defer response.deinit();
-            var outcome: command_admission.PermissionOutcome = .{
-                .decision = response.decision,
-                .execution_authority = if (response.decision.isDenied()) null else .{
-                    .file_mutation = authorization,
-                },
-                .human_approval = humanApprovalProvenance(response.decision),
-            };
-            if (response.decision == .deny) {
-                outcome.denial_reason = .user_denied;
-            }
-            outcome.feedback = try copyPermissionFeedback(arena, &response);
-            break :blk outcome;
-        },
     };
-}
-
-fn fileMutationPermissionRequest(
-    label: []const u8,
-    authorization: file_mutation_contract.FileExecutionAuthorization,
-) permission_request.RequestCloneError!permission_request.PermissionRequest {
-    const prepared = authorization.prepared orelse
-        return error.RequestProjectionTooLarge;
-    const offer = authorization.grant_offer orelse
-        return error.RequestProjectionTooLarge;
-    const intent = authorization.approval_intent orelse
-        return error.RequestProjectionTooLarge;
-    const request: permission_request.PermissionRequest = .{
-        .label = label,
-        .file = .{
-            .kind = prepared.kind,
-            .intent = intent,
-            .preview = prepared.preview,
-            .scope = offer.scope,
-        },
-    };
-    _ = try permission_request.fileRequestFootprint(request);
-    return request;
 }
 
 fn ordinaryPermissionOutcome(decision: ToolPermissionDecision) command_admission.PermissionOutcome {
@@ -928,49 +846,6 @@ fn shellPermissionOutcome(
         } } },
     };
 }
-
-fn humanApprovalProvenance(
-    decision: ToolPermissionDecision,
-) command_admission.HumanApprovalProvenance {
-    return switch (decision) {
-        .once => .once,
-        .always => .always,
-        .deny, .policy_denied, .permission_required => .none,
-    };
-}
-
-fn requestWorkerPermission(
-    raw: *anyopaque,
-    alloc: Allocator,
-    request: permission_request.PermissionRequest,
-    _: ToolCall,
-    review: ?*const diff_mod.FileReview,
-    _: ?[]const PermissionGrant,
-) anyerror!permission_request.OwnedPermissionResponse {
-    const worker: *WorkerRuntime = @ptrCast(@alignCast(raw));
-    return worker.requestPermissionBlockingWithReview(alloc, request, review);
-}
-
-pub fn workerPrompter(worker: *WorkerRuntime) permission_prompter.Prompter {
-    return .{
-        .context = @ptrCast(worker),
-        .request_fn = requestWorkerPermission,
-    };
-}
-
-fn copyPermissionFeedback(
-    arena: Allocator,
-    response: *const permission_request.OwnedPermissionResponse,
-) !?[]const u8 {
-    const feedback = response.feedback orelse return null;
-    if (feedback.len == 0) return null;
-    return @as([]const u8, try arena.dupe(u8, feedback));
-}
-
-const unsafe_git_hold_output =
-    "fx did not run this git command. It could not run git here with every program this repository's config " ++
-    "names turned off, and plain git could start them. Inspect files with read_file, glob_files or grep_files, " ++
-    "or ask the user to run git themselves.";
 
 pub fn runCommandContext(
     input: Input,
@@ -1981,38 +1856,6 @@ const test_review_tool_calls = [_]ToolCall{
     .{ .id = "test-review", .name = "shell", .arguments_json = "{\"action\":\"run\",\"command\":\"printf test\"}" },
 };
 const test_review_root_messages = [_][]const u8{"test root request"};
-
-const RecordingPrompter = struct {
-    calls: usize = 0,
-    decision: ToolPermissionDecision = .once,
-    last_call_id: ?[]const u8 = null,
-    last_label_len: usize = 0,
-    last_label: ?[]const u8 = null,
-    last_command: ?[]const u8 = null,
-    last_grant_offer: ?[]const PermissionGrant = null,
-
-    fn request(
-        raw: *anyopaque,
-        alloc: Allocator,
-        request_view: permission_request.PermissionRequest,
-        call: ToolCall,
-        _: ?*const diff_mod.FileReview,
-        grant_offer: ?[]const PermissionGrant,
-    ) anyerror!permission_request.OwnedPermissionResponse {
-        const self: *@This() = @ptrCast(@alignCast(raw));
-        self.calls += 1;
-        self.last_call_id = call.id;
-        self.last_label_len = request_view.label.len;
-        self.last_label = request_view.label;
-        self.last_command = request_view.command;
-        self.last_grant_offer = grant_offer;
-        return permission_request.OwnedPermissionResponse.init(alloc, self.decision, null);
-    }
-
-    fn prompter(self: *@This()) permission_prompter.Prompter {
-        return .{ .context = @ptrCast(self), .request_fn = request };
-    }
-};
 
 test "existing tool approval policies retain the standard default" {
     for (test_admission_registry.tools) |tool| {

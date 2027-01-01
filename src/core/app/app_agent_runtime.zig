@@ -241,7 +241,6 @@ pub fn Runtime(comptime App: type) type {
                 .permission_grants = permission_grants,
                 .permission_rules = permission_rules,
                 .worker = &agent.worker,
-                .permission_prompter = tool_admission.workerPrompter(&agent.worker),
                 .cancel_flag = &agent.worker.worker_cancel_requested,
                 .session_child_capability = child_capability,
                 .terminal_client = if (comptime @hasField(App, "terminal_client"))

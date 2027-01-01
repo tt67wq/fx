@@ -23,7 +23,6 @@ const file_mutation = @import("file_mutation.zig");
 const file_mutation_contract = @import("file_mutation_contract.zig");
 const hooks = @import("../hooks/hooks.zig");
 const glob_pattern = @import("../workspace/glob_pattern.zig");
-const permission_prompter = @import("../permissions/permission_prompter.zig");
 const permission_request = @import("../permissions/permission_request.zig");
 const command_admission = @import("../permissions/command_admission.zig");
 const pathing = @import("../workspace/pathing.zig");
@@ -180,7 +179,6 @@ pub const Context = struct {
     /// prompts: it resolves by rule, automatic review, or fail-closed denial
     /// (e.g. a noninteractive host prompts over its own channel by setting
     /// this).
-    permission_prompter: ?permission_prompter.Prompter = null,
     cancel_flag: ?*std.atomic.Value(bool) = null,
     session: *SessionRuntime,
     session_allocator: Allocator = std.heap.c_allocator,
@@ -247,16 +245,11 @@ pub const Context = struct {
             },
             .tool_registry = self.tool_registry,
             .worker = self.worker,
-            .permission_prompter = self.permission_prompter,
             .context_limits = self.context_limits,
             .terminal_review_context = self.terminalReviewContext(),
         };
         if (self.permission_state_override != null) {
             input.session_permission_state_provider = null;
-        }
-        if (input.permission_prompter) |*prompter| {
-            prompter.observer = observer orelse prompter.observer;
-            prompter.cancel_flag = self.cancel_flag orelse prompter.cancel_flag;
         }
         if (input.permission_review_turn) |*review| review.observer = observer;
         return input;
@@ -2249,10 +2242,6 @@ const TestRuntime = struct {
             .permission_rules = self.permission_rules,
             .tool_registry = self.tool_registry,
             .worker = &self.worker,
-            .permission_prompter = if (self.interactive)
-                tool_admission.workerPrompter(&self.worker)
-            else
-                null,
             .cancel_flag = self.cancel_flag,
             .session = &self.session,
             .session_allocator = self.session_allocator,
@@ -2956,29 +2945,6 @@ test "run command compatibility returns installer failure without shell fallback
     try expectToolErrorField(failure, "type", "tool_execution_failed");
     try expectToolErrorField(failure, "tool_name", "shell");
     try expectToolErrorDetailString(failure, "error", "SkillInstallFailed");
-}
-
-fn unexpectedTestPrompt(
-    _: *anyopaque,
-    _: Allocator,
-    _: permission_request.PermissionRequest,
-    _: ToolCall,
-    _: ?*const diff_mod.FileReview,
-    _: ?[]const types.PermissionGrant,
-) anyerror!permission_request.OwnedPermissionResponse {
-    return error.TestUnexpectedPrompt;
-}
-
-test "admission input represents prompt capability directly" {
-    var rt = TestRuntime{ .interactive = false };
-    defer rt.deinit(std.testing.allocator);
-    var ctx = rt.context();
-
-    try std.testing.expect(ctx.admissionInput().permission_prompter == null);
-
-    ctx.permission_prompter = .{ .context = &rt, .request_fn = unexpectedTestPrompt };
-    const admission = ctx.admissionInput();
-    try std.testing.expect(admission.permission_prompter != null);
 }
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
