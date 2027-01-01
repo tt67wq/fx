@@ -226,7 +226,7 @@ describe.skipIf(!tmuxAvailable())("tui: credits slash command", () => {
 
 describe.skipIf(!tmuxAvailable() || CLIPBOARD_PROGRAM === null)("tui: clipboard host", () => {
   test(
-    "/copy sends exact reply bytes to the host clipboard and reports process failure",
+    "/copy saves the reply to a temp markdown file and copies its path",
     async () => {
       if (CLIPBOARD_PROGRAM === null) throw new Error("unsupported clipboard platform");
 
@@ -265,13 +265,17 @@ describe.skipIf(!tmuxAvailable() || CLIPBOARD_PROGRAM === null)("tui: clipboard 
         await session.waitForText("clipboard host sentinel", 10_000);
         await session.waitForComposer(10_000);
         await session.sendText("/copy");
-        await session.waitForText("Copied to clipboard.", 5_000);
+        await session.waitForText("Reply saved. Path copied to clipboard:", 5_000);
 
-        expect(readFileSync(capturePath, "utf8")).toBe(reply);
+        const copiedPath = readFileSync(capturePath, "utf8");
+        expect(copiedPath).toContain("fx-copy-");
+        expect(copiedPath.endsWith(".md")).toBe(true);
+        expect(readFileSync(copiedPath, "utf8")).toBe(reply);
+        rmSync(copiedPath, { force: true });
 
         writeFileSync(clipboardPath, "#!/bin/sh\nexit 23\n");
         await session.sendText("/copy");
-        await session.waitForText("Failed to copy to clipboard.", 5_000);
+        await session.waitForText("Clipboard unavailable. Reply saved at", 5_000);
         expect(readFileSync(stderrPath, "utf8")).toBe("");
       } finally {
         if (session) {

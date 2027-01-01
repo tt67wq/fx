@@ -1460,19 +1460,34 @@ pub fn Handlers(comptime App: type) type {
                 }, true);
                 return;
             };
-            const copied = app.clipboard().copy(last_reply) catch false;
-            if (!copied) {
+            // The reply goes to a private temp markdown file; the clipboard
+            // carries the file path so it can be pasted into editors and chats.
+            const path = writePrivateMarkdownFile(app.alloc, last_reply, "fx-copy") catch {
                 try app.writeDomainNotice(.{
                     .topic = "clipboard",
                     .tone = .@"error",
-                    .body = "Failed to copy to clipboard.",
+                    .body = "Failed to write the reply file.",
+                }, true);
+                return;
+            };
+            defer app.alloc.free(path);
+            const copied = app.clipboard().copy(path) catch false;
+            if (!copied) {
+                const body = try app.alloc.print("Clipboard unavailable. Reply saved at {s}", .{path});
+                defer app.alloc.free(body);
+                try app.writeDomainNotice(.{
+                    .topic = "clipboard",
+                    .tone = .@"error",
+                    .body = body,
                 }, true);
                 return;
             }
+            const body = try app.alloc.print("Reply saved. Path copied to clipboard: {s}", .{path});
+            defer app.alloc.free(body);
             try app.writeDomainNotice(.{
                 .topic = "clipboard",
                 .tone = .neutral,
-                .body = "Copied to clipboard.",
+                .body = body,
             }, true);
         }
 
@@ -1702,6 +1717,10 @@ fn traceFilePermissions() std.Io.File.Permissions {
 }
 
 fn writeTraceReportFile(alloc: std.mem.Allocator, contents: []const u8) ![]u8 {
+    return writePrivateMarkdownFile(alloc, contents, "fx-trace");
+}
+
+fn writePrivateMarkdownFile(alloc: std.mem.Allocator, contents: []const u8, prefix: []const u8) ![]u8 {
     const tmp_dir = io_mod.getenv("TMPDIR") orelse "/tmp";
     const trimmed = std.mem.trimEnd(u8, tmp_dir, "/");
     const now_ms = io_mod.milliTimestamp();
@@ -1715,8 +1734,9 @@ fn writeTraceReportFile(alloc: std.mem.Allocator, contents: []const u8) ![]u8 {
         var random_bytes: [6]u8 = undefined;
         io_mod.getIo().random(&random_bytes);
         const random_hex = std.fmt.bytesToHex(random_bytes, .lower);
-        const path = try alloc.print("{s}/fx-trace-{d}-{d:0>2}-{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{s}.md", .{
+        const path = try alloc.print("{s}/{s}-{d}-{d:0>2}-{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{s}.md", .{
             trimmed,
+            prefix,
             year_day.year,
             month_day.month.numeric(),
             month_day.day_index + 1,
@@ -3802,6 +3822,7 @@ const ClipboardCommandFakeApp = struct {
         }
     };
 
+    alloc: std.mem.Allocator = std.testing.allocator,
     main_agent: struct {
         session: Session = .{},
     } = .{},
@@ -3822,7 +3843,8 @@ const ClipboardCommandFakeApp = struct {
     fn copy(raw_context: ?*anyopaque, text: []const u8) host.ClipboardError!bool {
         const self: *ClipboardCommandFakeApp = @ptrCast(@alignCast(raw_context.?));
         self.copy_calls += 1;
-        self.copied_text = text;
+        if (self.copied_text) |prev| std.testing.allocator.free(prev);
+        self.copied_text = std.testing.allocator.dupe(u8, text) catch null;
         return switch (self.copy_outcome) {
             .copied => true,
             .unavailable => false,
@@ -3837,7 +3859,8 @@ const ClipboardCommandFakeApp = struct {
     ) !void {
         self.last_topic = notice.topic;
         self.last_tone = notice.tone;
-        self.last_body = notice.body;
+        if (self.last_body) |prev| std.testing.allocator.free(prev);
+        self.last_body = std.testing.allocator.dupe(u8, notice.body) catch null;
     }
 
     pub fn agent(self: anytype) @TypeOf(&self.main_agent) {
@@ -4626,7 +4649,7 @@ test "app_commands routes clear through carry-forward session reset" {
     try std.testing.expectEqual(@as(usize, 0), app.reset_count);
 }
 
-test "copy command routes exact reply bytes through the host clipboard" {
+test "copy command saves exact reply bytes to a temp markdown file and copies its path" {
     var app = ClipboardCommandFakeApp{
         .main_agent = .{ .session = .{ .reply = "reply\nwith exact bytes" } },
     };
@@ -4634,14 +4657,25 @@ test "copy command routes exact reply bytes through the host clipboard" {
     try Handlers(ClipboardCommandFakeApp).commandCopyLast(@ptrCast(&app));
 
     try std.testing.expectEqual(@as(usize, 1), app.copy_calls);
-    try std.testing.expectEqualStrings("reply\nwith exact bytes", app.copied_text.?);
+    defer if (app.copied_text) |p| std.testing.allocator.free(p);
+    defer if (app.last_body) |b| std.testing.allocator.free(b);
+    const path = app.copied_text.?;
+    try std.testing.expect(std.mem.find(u8, path, "fx-copy-") != null);
+    try std.testing.expect(std.mem.endsWith(u8, path, ".md"));
+    defer std.Io.Dir.deleteFileAbsolute(std.testing.io, path) catch {};
+    const contents = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, std.testing.allocator, .limited(4096));
+    defer std.testing.allocator.free(contents);
+    try std.testing.expectEqualStrings("reply\nwith exact bytes", contents);
     try std.testing.expectEqualStrings("clipboard", app.last_topic.?);
     try std.testing.expectEqual(types.NoticeTone.neutral, app.last_tone.?);
-    try std.testing.expectEqualStrings("Copied to clipboard.", app.last_body.?);
+    try std.testing.expect(std.mem.find(u8, app.last_body.?, path) != null);
+    try std.testing.expect(std.mem.startsWith(u8, app.last_body.?, "Reply saved. Path copied to clipboard: "));
 }
 
 test "copy command reports missing replies and host failures" {
     var app = ClipboardCommandFakeApp{};
+    defer if (app.copied_text) |p| std.testing.allocator.free(p);
+    defer if (app.last_body) |b| std.testing.allocator.free(b);
 
     try Handlers(ClipboardCommandFakeApp).commandCopyLast(@ptrCast(&app));
     try std.testing.expectEqual(@as(usize, 0), app.copy_calls);
@@ -4652,12 +4686,16 @@ test "copy command reports missing replies and host failures" {
     for ([_]ClipboardCommandFakeApp.CopyOutcome{ .unavailable, .failed }) |outcome| {
         app.copy_outcome = outcome;
         app.last_tone = null;
+        if (app.last_body) |prev| std.testing.allocator.free(prev);
         app.last_body = null;
 
         try Handlers(ClipboardCommandFakeApp).commandCopyLast(@ptrCast(&app));
 
         try std.testing.expectEqual(types.NoticeTone.@"error", app.last_tone.?);
-        try std.testing.expectEqualStrings("Failed to copy to clipboard.", app.last_body.?);
+        try std.testing.expect(std.mem.startsWith(u8, app.last_body.?, "Clipboard unavailable. Reply saved at "));
+        const saved_path = app.last_body.?["Clipboard unavailable. Reply saved at ".len..];
+        try std.testing.expect(std.mem.find(u8, saved_path, "fx-copy-") != null);
+        std.Io.Dir.deleteFileAbsolute(std.testing.io, saved_path) catch {};
     }
     try std.testing.expectEqual(@as(usize, 2), app.copy_calls);
 }
